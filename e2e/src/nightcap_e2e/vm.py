@@ -245,7 +245,7 @@ class VM:
             "-pidfile", str(self.pidfile), "-daemonize",
         ]  # fmt: skip
         cmd = [
-            "systemd-run", "--user", "--scope", "--quiet", f"--unit={UNIT}", f"--slice={SLICE}",
+            "systemd-run", "--user", "--scope", "--quiet", "--expand-environment=no", f"--unit={UNIT}", f"--slice={SLICE}",
             "--description=Nightcap e2e Windows VM",
             *LOW_PRIORITY, "-p", f"RuntimeMaxSec={max_runtime or self.max_runtime}", "--",
             *NICE, *qemu,

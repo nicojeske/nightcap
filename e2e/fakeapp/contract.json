@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "about": "fakeapp's analysis contract: what each role plays and draws, so e2e checks can decode it from footage. fakeapp reads this file at build time; the e2e harness reads it at run time. t is the time since the role's start (T0), in ms.",
+  "audio": {
+    "sample_rate": 48000,
+    "channels": 2,
+    "amplitude": 0.25,
+    "pulse": {
+      "period_ms": 1000,
+      "on_ms": 250,
+      "ramp_ms": 5,
+      "about": "Each role's tone is on while (t - offset_ms) mod period_ms < on_ms, with raised-cosine ramps of ramp_ms inside the on time. The offsets tile the period, so the Mix holds exactly one tone at a time. The sine's phase is 2*pi*tone_hz*t."
+    }
+  },
+  "roles": {
+    "game": { "tone_hz": 600, "offset_ms": 0, "process": "fakegame", "stream": "Nightcap Fake Game", "window": true },
+    "voice": { "tone_hz": 1000, "offset_ms": 250, "process": "Discord", "stream": "WEBRTC VoiceEngine", "window": false },
+    "other": { "tone_hz": 1500, "offset_ms": 500, "process": "fakemusic", "stream": "Nightcap Fake Music", "window": false },
+    "mic": { "tone_hz": 2200, "offset_ms": 750, "process": "fakemic", "stream": "Nightcap Fake Mic", "window": false }
+  },
+  "video": {
+    "default_size": [2560, 1440],
+    "default_fps": 240,
+    "grid": [32, 18],
+    "black": 0.0,
+    "white": 1.0,
+    "text": 0.6,
+    "about": "The frame is a grid of cols x rows cells, each the frame's size divided evenly (cells need not be square). Everything is grey: only luma carries the code, so chroma subsampling and scaling don't matter. Sample the middle half of each cell.",
+    "calibration": { "row": 0, "about": "Even columns are white, odd columns black: the decoder's threshold is the midpoint of their means." },
+    "payload": {
+      "rows": [1, 2],
+      "about": "64 bits, row 1 then row 2, column 0 first, most significant bit first: white = 1.",
+      "fields": [
+        { "name": "frame", "bits": 32, "about": "frames presented since start, the first is 0; a repeated frame repeats it, a dropped frame skips it" },
+        { "name": "time_ms", "bits": 24, "about": "the frame's render time, t mod 2^24" },
+        { "name": "crc8", "bits": 8, "about": "CRC-8 (poly 0x07, init 0x00, no reflection, no final xor) over the 7 bytes before it, big-endian" }
+      ]
+    },
+    "flash": { "cells": [0, 4, 4, 8], "about": "cols [0,4) x rows [4,8): white while the game role's tone is on at the frame's render time (ramps ignored), else black. For A/V sync." },
+    "sweep": { "row": 17, "about": "One white cell at column frame mod cols, else black: motion for human eyes." },
+    "labels": { "about": "From column 5, rows 4.5-7.5: the render time as HH:MM:SS.mmm; rows 9.5-12.5: the frame number. Seven-segment digits in the text grey, for humans only." }
+  }
+}

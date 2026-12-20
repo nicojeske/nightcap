@@ -1,0 +1,9 @@
+# Nightcap's Cargo workspace. The app and the Vulkan layer join it when they are built.
+[workspace]
+members = ["e2e/fakeapp"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-only"
+authors = ["Nico Jeske"]

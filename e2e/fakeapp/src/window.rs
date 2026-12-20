@@ -1,0 +1,305 @@
+//! The game role's window: draws `frame::layout` with wgpu (Vulkan on Linux, so Nightcap's
+//! layer sees it; DX12 on Windows, WARP in the VM) at a fixed frame rate, and logs frame times.
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow};
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::window::{Window, WindowId};
+
+use crate::frame::{self, Rect};
+
+pub struct Config {
+    pub title: String,
+    pub size: (u32, u32),
+    /// 0: as fast as it goes.
+    pub fps: f64,
+    pub frame_log: Option<PathBuf>,
+    pub t0: Instant,
+    pub until: Option<Instant>,
+    pub stop: Arc<AtomicBool>,
+    pub backend: Option<wgpu::Backends>,
+}
+
+const SHADER: &str = r#"
+struct Rect { @location(0) r: vec4<f32>, @location(1) luma: f32 };
+struct Out { @builtin(position) pos: vec4<f32>, @location(0) luma: f32 };
+@vertex fn vs(@builtin(vertex_index) i: u32, rect: Rect) -> Out {
+    let corner = array<vec2<f32>, 6>(vec2(0., 0.), vec2(1., 0.), vec2(0., 1.), vec2(0., 1.), vec2(1., 0.), vec2(1., 1.))[i];
+    let p = mix(rect.r.xy, rect.r.zw, corner);
+    return Out(vec4(p.x * 2. - 1., 1. - p.y * 2., 0., 1.), rect.luma);
+}
+@fragment fn fs(o: Out) -> @location(0) vec4<f32> { return vec4(o.luma, o.luma, o.luma, 1.); }
+"#;
+
+const MAX_RECTS: u64 = 1024;
+
+struct Gpu {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::RenderPipeline,
+    rects: wgpu::Buffer,
+}
+
+impl Gpu {
+    fn new(window: Arc<Window>, backends: wgpu::Backends) -> Result<Self> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        desc.backends = backends;
+        let instance = wgpu::Instance::new(desc);
+        let surface = instance.create_surface(window.clone())?;
+        let adapter = [false, true]
+            .into_iter()
+            .find_map(|fallback| {
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    force_fallback_adapter: fallback,
+                    compatible_surface: Some(&surface),
+                    ..Default::default()
+                }))
+                .ok()
+            })
+            .ok_or_else(|| anyhow!("no GPU adapter for {backends:?}"))?;
+        let info = adapter.get_info();
+        eprintln!("fakeapp: adapter {} ({:?}, {:?})", info.name, info.backend, info.device_type);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0]);
+        let present_mode = [wgpu::PresentMode::Immediate, wgpu::PresentMode::Mailbox]
+            .into_iter()
+            .find(|m| caps.present_modes.contains(m))
+            .unwrap_or(wgpu::PresentMode::Fifo);
+        eprintln!("fakeapp: surface {format:?}, {present_mode:?}");
+        let size = window.inner_size();
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            color_space: Default::default(),
+        };
+        surface.configure(&device, &config);
+
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Rect>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into())],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let rects = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: MAX_RECTS * size_of::<Rect>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Ok(Self { window, surface, config, device, queue, pipeline, rects })
+    }
+
+    fn resize(&mut self, size: PhysicalSize<u32>) {
+        if size.width > 0 && size.height > 0 {
+            self.config.width = size.width;
+            self.config.height = size.height;
+            self.surface.configure(&self.device, &self.config);
+        }
+    }
+
+    /// Draws and presents one frame. False when the surface had no texture to give.
+    fn draw(&mut self, rects: &[Rect]) -> bool {
+        let tex = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.device, &self.config);
+                return false;
+            }
+            _ => return false,
+        };
+        let n = rects.len().min(MAX_RECTS as usize);
+        self.queue.write_buffer(&self.rects, 0, bytemuck::cast_slice(&rects[..n]));
+        let view = tex.texture.create_view(&Default::default());
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_vertex_buffer(0, self.rects.slice(..));
+            pass.draw(0..6, 0..n as u32);
+        }
+        self.queue.submit([enc.finish()]);
+        self.window.pre_present_notify();
+        self.queue.present(tex);
+        true
+    }
+}
+
+struct App {
+    cfg: Config,
+    gpu: Option<Gpu>,
+    error: Option<anyhow::Error>,
+    frame: u32,
+    next: Instant,
+    log: Option<BufWriter<File>>,
+    last_flush: Instant,
+}
+
+impl App {
+    fn fail(&mut self, el: &ActiveEventLoop, e: anyhow::Error) {
+        self.error = Some(e);
+        el.exit();
+    }
+
+    fn tick(&mut self, el: &ActiveEventLoop) -> Result<()> {
+        let now = Instant::now();
+        if self.cfg.stop.load(Ordering::Relaxed) || self.cfg.until.is_some_and(|u| now >= u) {
+            el.exit();
+            return Ok(());
+        }
+        let Some(gpu) = self.gpu.as_mut() else {
+            return Ok(());
+        };
+        if self.cfg.fps > 0.0 {
+            if now < self.next {
+                std::thread::sleep(self.next - now);
+            }
+            let period = Duration::from_secs_f64(1.0 / self.cfg.fps);
+            self.next += period;
+            // Fell behind by more than a frame: don't burst to catch up.
+            if Instant::now() > self.next + period {
+                self.next = Instant::now() + period;
+            }
+        }
+        let start = Instant::now();
+        let t = start.duration_since(self.cfg.t0);
+        let time_ms = t.as_millis() as u64;
+        if gpu.draw(&frame::layout(self.frame, time_ms)) {
+            let work = start.elapsed();
+            if let Some(log) = self.log.as_mut() {
+                writeln!(log, "{},{},{}", self.frame, t.as_micros(), work.as_micros())?;
+                if self.last_flush.elapsed() > Duration::from_secs(1) {
+                    log.flush()?;
+                    self.last_flush = Instant::now();
+                }
+            }
+            self.frame += 1;
+        }
+        Ok(())
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.gpu.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title(&self.cfg.title)
+            .with_inner_size(PhysicalSize::new(self.cfg.size.0, self.cfg.size.1))
+            .with_resizable(false)
+            .with_decorations(false); // borderless, like most games: the window is exactly `size`
+        let made = el
+            .create_window(attrs)
+            .context("create window")
+            .and_then(|w| Gpu::new(Arc::new(w), self.cfg.backend.unwrap_or(default_backends())));
+        match made {
+            Ok(gpu) => {
+                let s = gpu.window.inner_size();
+                eprintln!("fakeapp: window {}x{}", s.width, s.height);
+                self.gpu = Some(gpu);
+                self.next = Instant::now();
+            }
+            Err(e) => self.fail(el, e),
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(gpu) = self.gpu.as_mut() {
+                    gpu.resize(size);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if let Err(e) = self.tick(el) {
+            self.fail(el, e);
+        }
+    }
+}
+
+fn default_backends() -> wgpu::Backends {
+    if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::VULKAN }
+}
+
+/// Runs the window until `until`, a stop request or the window closing. Returns frames shown.
+pub fn run(cfg: Config) -> Result<u32> {
+    let log = match &cfg.frame_log {
+        Some(p) => {
+            let mut w = BufWriter::new(File::create(p).with_context(|| format!("create {}", p.display()))?);
+            writeln!(w, "frame,t_us,work_us")?;
+            Some(w)
+        }
+        None => None,
+    };
+    let event_loop = EventLoop::new()?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut app = App { cfg, gpu: None, error: None, frame: 0, next: Instant::now(), log, last_flush: Instant::now() };
+    event_loop.run_app(&mut app)?;
+    if let Some(log) = app.log.as_mut() {
+        log.flush()?;
+    }
+    match app.error {
+        Some(e) => Err(e),
+        None => Ok(app.frame),
+    }
+}

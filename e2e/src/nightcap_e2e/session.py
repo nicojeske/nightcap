@@ -119,7 +119,7 @@ class Session:
             layer=self.layer,
         )
         cmd = [
-            "systemd-run", "--user", "--scope", "--quiet",
+            "systemd-run", "--user", "--scope", "--quiet", "--expand-environment=no",
             f"--unit={self.unit}", f"--slice={self.slice}",
             f"--description=Nightcap isolated session {self.name}",
             *LOW_PRIORITY, "-p", f"RuntimeMaxSec={self.max_runtime}", "--",
@@ -168,7 +168,7 @@ class Session:
             raise SessionError("no command")
         pairs = [f"{k}={v}" for k, v in (env or {}).items()]
         return [
-            "systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={self.slice}",
+            "systemd-run", "--user", "--scope", "--quiet", "--expand-environment=no", "--collect", f"--slice={self.slice}",
             *LOW_PRIORITY, "--", *NICE,
             "nsenter", "-t", str(self._init_pid()), "--user", "--preserve-credentials",
             "--mount", "--pid", "--net", "--ipc", "--uts", "--",

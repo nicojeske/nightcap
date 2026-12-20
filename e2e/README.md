@@ -65,6 +65,10 @@ From Python: `with VM() as vm: vm.put(...)`, `vm.console(line)` / `vm.console(li
 
 **Priority.** QEMU runs in the scope `nc-vm.scope` (slice `nc-e2e-vm.slice`, inside `nc-e2e.slice`, so `e2e/session down --all` stops it too) at `CPUWeight=idle`, `IOWeight=10`, `nice 19`, `ionice -c3`, with `RuntimeMaxSec=2h`.
 
+## fakeapp
+
+The synthetic test game and fake apps (Rust, `e2e/fakeapp/`, in the repo's Cargo workspace): `--role game|voice|other|mic`, each under its own process name (`fakegame`, `Discord`, `fakemusic`, `fakemic`) playing its own pulsed tone, the game also drawing a frame code. Its analysis contract is `e2e/fakeapp/contract.json`; `nightcap_e2e.fakeapp` builds it and decodes frames and tones from footage. See `e2e/fakeapp/README.md`.
+
 ## Tests
 
 ```
@@ -74,5 +78,7 @@ uv run ruff check . && uv run ruff format --check .
 ```
 
 `test_vm.py` resumes the real VM (marker `vm`; skipped without the golden image or during a build). It checks the clock, that console tasks run in session 1 (elevated or not), that a program copied in runs on the desktop (`deskprobe`, `windows/deskprobe.c`: its window is on the host-side screenshot and its report comes back), files in and out, the fake Steam and a fake launch, and that the next `up` discards a run. `test_vm_unit.py` covers the pure parts and cross-builds the helpers.
+
+`test_fakeapp.py` checks fakeapp's contract offline (frames and tones decode, also after a lossy encode); `test_fakeapp_live.py` (marker `session`) captures a fake Steam launch of it in the isolated session and decodes the footage.
 
 `test_session.py` checks isolation in both directions, the environment, exit codes, the fake Steam layout and launch, Vulkan on the NVIDIA GPU, the writable runtime, abstract sockets (inside only), the audio devices, a leftover session being replaced, `run` tearing down on SIGTERM, and that the owner's `/run/user`, PipeWire graph and default devices are unchanged afterwards.

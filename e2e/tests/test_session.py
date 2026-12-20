@@ -80,6 +80,8 @@ def test_environment_is_the_sessions_own(session):
     assert "WAYLAND_DISPLAY=wayland-nc" in env.splitlines()
     assert not any(line.startswith(("DISPLAY=", "PULSE_SERVER=")) for line in env.splitlines())
     assert out(session, "printenv", "FOO", env={"FOO": "bar baz"}) == "bar baz"
+    # Arguments arrive as given: systemd-run doesn't expand ${...} in them
+    assert out(session, "bash", "-c", 'a=(x y); echo "${a[@]} ${HOME}"') == f"x y {session.inside_home}"
     assert out(session, "pwd") == session.inside_home
     assert out(session, "pwd", cwd="/tmp") == "/tmp"
 

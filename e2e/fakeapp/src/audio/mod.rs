@@ -1,0 +1,102 @@
+//! Each role's tone, played through the platform's normal audio API and locked to the same
+//! clock (T0) as the game role's frames, or written to a WAV file.
+use std::io::Write;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+
+use crate::contract::{self, CONTRACT, Role};
+
+#[cfg(target_os = "linux")]
+mod pulse;
+#[cfg(windows)]
+mod wasapi;
+
+/// A playback stream taking interleaved f32 frames at the contract's rate and channel count.
+pub trait Sink {
+    /// Blocks until all of `samples` is queued.
+    fn write(&mut self, samples: &[f32]) -> Result<()>;
+    /// How long until the last queued sample is heard.
+    fn latency(&mut self) -> Result<Duration>;
+}
+
+pub struct Stream<'a> {
+    #[cfg_attr(windows, allow(dead_code))] // WASAPI has no client name; the process name is it
+    pub app: &'a str,
+    pub stream: &'a str,
+    pub device: Option<&'a str>,
+}
+
+pub fn open(s: &Stream) -> Result<Box<dyn Sink>> {
+    #[cfg(target_os = "linux")]
+    return Ok(Box::new(pulse::Pulse::open(s)?));
+    #[cfg(windows)]
+    return Ok(Box::new(wasapi::Wasapi::open(s)?));
+}
+
+const CHUNK: usize = 480; // 10 ms
+
+fn fill(role: &Role, buf: &mut Vec<f32>, first: u64, offset_s: f64) {
+    let (rate, ch) = (CONTRACT.audio.sample_rate as f64, CONTRACT.audio.channels as usize);
+    buf.clear();
+    for n in first..first + CHUNK as u64 {
+        let v = contract::sample(role, offset_s + n as f64 / rate);
+        buf.extend(std::iter::repeat_n(v, ch));
+    }
+}
+
+/// Plays the role's tone until `until` or `stop`. The first 10 ms are silence; from the
+/// latency reported after them, sample n is heard at P0 + n/rate and carries the pattern at
+/// that time since `t0`, so the tone lines up with the frames drawn at the same moment.
+pub fn play(
+    role: &Role,
+    sink: &mut dyn Sink,
+    t0: Instant,
+    until: Option<Instant>,
+    stop: &Arc<AtomicBool>,
+) -> Result<()> {
+    let (rate, ch) = (CONTRACT.audio.sample_rate as f64, CONTRACT.audio.channels as usize);
+    let mut buf = vec![0.0; CHUNK * ch];
+    sink.write(&buf)?;
+    let mut n = CHUNK as u64;
+    let heard_last = Instant::now() + sink.latency()?;
+    let p0 = heard_last.checked_sub(Duration::from_secs_f64(n as f64 / rate)).unwrap_or(t0);
+    let offset_s = p0.saturating_duration_since(t0).as_secs_f64();
+    eprintln!("fakeapp: audio sample 0 at t={:.1} ms", offset_s * 1000.0);
+    while !stop.load(Ordering::Relaxed) && until.is_none_or(|u| Instant::now() < u) {
+        fill(role, &mut buf, n, offset_s);
+        sink.write(&buf)?;
+        n += CHUNK as u64;
+    }
+    Ok(())
+}
+
+/// Writes `seconds` of the role's tone, from t = 0, as a 16-bit PCM WAV.
+pub fn write_wav(role: &Role, seconds: f64, path: &Path) -> Result<()> {
+    let (rate, ch) = (CONTRACT.audio.sample_rate, CONTRACT.audio.channels);
+    let frames = (seconds * rate as f64).round() as u64;
+    let data_len = (frames * ch as u64 * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&ch.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * ch as u32 * 2).to_le_bytes());
+    out.extend_from_slice(&(ch * 2).to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for n in 0..frames {
+        let v = (contract::sample(role, n as f64 / rate as f64) * 32767.0).round() as i16;
+        for _ in 0..ch {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    std::fs::File::create(path).and_then(|mut f| f.write_all(&out)).with_context(|| format!("write {}", path.display()))
+}
