@@ -1,0 +1,51 @@
+# Nightcap
+
+Records games in the background in place of Steam recording, keeping the most recent footage with each audio source on its own track, so SteamReplay can find the good moments in it.
+
+Library and Enrichment terms (Clip, Clip Context, Enrichment, Transcript, Gaming night, ...) are Fireshare's (`~/projects/fireshare/GLOSSARY.md`). Recording, Moment and Highlight are SteamReplay's (`~/projects/steamreplay/GLOSSARY.md`).
+
+## Language
+
+**Steam recording**:
+Steam's own background recording (Steam Game Recording), which Nightcap replaces.
+_Avoid_: Steam Game Recording (in running text), GameDVR
+
+**Game**:
+A program launched through Steam, a store game or a non-Steam shortcut, known by its appid. Nightcap records only games.
+_Avoid_: App, title, program
+
+**Skipped game**:
+A **Game** the user told Nightcap never to record.
+_Avoid_: Blacklisted game, excluded game, ignored game
+
+**Buffer**:
+The footage Nightcap keeps on disk: the most recent minutes, up to a set length and size, with the oldest deleted first.
+_Avoid_: Replay buffer, ring buffer, cache
+
+**Track**:
+One audio stream of the footage holding one sound source: the **Game track**, **Mic track**, **Voice track**, **Other track**, or the **Mix**.
+_Avoid_: Channel, stream (in user-facing text)
+
+**Game track**:
+The **Track** with the sound of the **Game** being recorded.
+_Avoid_: Game audio
+
+**Mic track**:
+The **Track** with the user's own microphone.
+_Avoid_: Voice (that is the **Voice track**)
+
+**Voice track**:
+The **Track** with the voice-chat apps, such as Discord: the friends' voices.
+_Avoid_: Chat track, Discord track
+
+**Other track**:
+The **Track** with every other sound on the PC: music, browser, notifications.
+_Avoid_: Desktop audio, system audio
+
+**Mix**:
+The **Track** that holds all the other tracks mixed together, for tools that read a single track.
+_Avoid_: Master, combined track
+
+**Marker**:
+A point in the footage's timeline kept with it, set by the user's marker hotkey or by an achievement.
+_Avoid_: Bookmark, event
