@@ -75,7 +75,7 @@ def steam_runtime(source: Path, cache: Path) -> Path | None:
     return dest
 
 
-def _acf(game: FakeGame) -> str:
+def acf(game: FakeGame) -> str:
     return (
         '"AppState"\n{\n'
         f'\t"appid"\t\t"{game.appid}"\n'
@@ -86,7 +86,8 @@ def _acf(game: FakeGame) -> str:
     )
 
 
-def _libraryfolders(steam: str, games: list[FakeGame]) -> str:
+def libraryfolders(steam: str, games: list[FakeGame]) -> str:
+    """`steam` is the library path as Steam writes it (on Windows with doubled backslashes)."""
     apps = "".join(f'\t\t\t"{g.appid}"\t\t"0"\n' for g in games)
     return f'"libraryfolders"\n{{\n\t"0"\n\t{{\n\t\t"path"\t\t"{steam}"\n\t\t"apps"\n\t\t{{\n{apps}\t\t}}\n\t}}\n}}\n'
 
@@ -142,9 +143,9 @@ def lay_out(
     apps = steam / "steamapps"
     (apps / "common").mkdir(parents=True)
     for g in games:
-        (apps / f"appmanifest_{g.appid}.acf").write_text(_acf(g))
+        (apps / f"appmanifest_{g.appid}.acf").write_text(acf(g))
         (apps / "common" / g.installdir).mkdir()
-    (apps / "libraryfolders.vdf").write_text(_libraryfolders(f"{inside}/{STEAM}", games))
+    (apps / "libraryfolders.vdf").write_text(libraryfolders(f"{inside}/{STEAM}", games))
     # Steam's own symlinks, which Steam discovery code looks for
     (home / ".steam").mkdir()
     for link in ("root", "steam"):

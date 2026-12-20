@@ -1,6 +1,6 @@
 # e2e: Nightcap's validation harness
 
-Runs on the Linux host only (Python via `uv`). It checks Nightcap end to end without disturbing the owner's desktop. The design is in "How is the validation environment set up?" (nicojeske/nightcap#9). This README covers what's built so far: **the isolated Linux session**.
+Runs on the Linux host only (Python via `uv`). It checks Nightcap end to end without disturbing the owner's desktop. The design is in "How is the validation environment set up?" (nicojeske/nightcap#9). This README covers what's built so far: **the isolated Linux session** and **the Windows VM**.
 
 ## The isolated Linux session
 
@@ -37,11 +37,42 @@ Feature checks that need more of Steam's files (userdata, `localconfig.vdf`, ach
 
 **Priority.** Every scope runs at `CPUWeight=idle` and `IOWeight=10`, under `nice 19` and `ionice -c3`. On CachyOS, **ananicy-cpp** re-applies its name-based rules every 15 s, inside the session too: `kwin_wayland` gets `SCHED_RR`, PipeWire/WirePlumber get nice −12, and `bash`/`ffmpeg` get their own classes. The cgroup weights still hold for everything that isn't realtime.
 
+## The Windows VM
+
+```
+e2e/vm build                           # golden image from the ISO, unattended (~20 min)
+e2e/vm up [--no-steam]                 # resume golden: clock set, helpers copied, fake Steam
+e2e/vm run [--bg] [--timeout S] [--limited] -- <cmd.exe line>   # on the desktop; output + exit code
+e2e/vm launch [--appid N] [--bg] -- <cmd.exe line>              # the same, as a fake Steam launch
+e2e/vm put <host path>... <guest dir>  |  e2e/vm get <guest path> <host path>
+e2e/vm ssh [powershell command]        # session 0; no command: interactive
+e2e/vm screenshot <file.ppm>  |  e2e/vm down  |  e2e/vm status
+```
+
+From Python: `with VM() as vm: vm.put(...)`, `vm.console(line)` / `vm.console(line, wait=False).wait()`, `vm.steam_launch(appid, line)`, `vm.ps(script)`, `vm.get(...)`, `vm.screenshot(path)` (`nightcap_e2e.vm`).
+
+**What the VM is.** Plain `qemu-system-x86_64` with KVM, no libvirt, no TPM, no GPU: 8 threads, 8 GB, emulated SATA and an e1000e (inbox drivers, no virtio-win), a basic display at 1920×1080, `-audiodev none` with an output-only HDA codec. Windows 11 Pro from the retail ISO, unactivated, local admin `tester` (throwaway password `nightcap`) logged on automatically. Everything lives in `$NC_VM` (default `/mnt/ssd2tb/nightcap-vm`): the ISO, `disk.qcow2`, `vars.qcow2` (OVMF vars, which also hold the RAM snapshot), `golden.json`, downloads, the SSH key, the helpers' build cache.
+
+**Building** (`e2e/vm build`, `golden.py`) needs `$NC_VM/Win11.iso`, which the owner downloads once (x64, English, multi-edition). The rest is fetched and checked by hash: the Win32-OpenSSH MSI and VB-CABLE. It installs Windows from the ISO plus a config ISO (`windows/Autounattend.xml`: LabConfig bypass, Pro generic key, autologon; `windows/firstlogon.ps1`: OpenSSH with the host's key and `PerSourcePenalties no`, Windows Update, search indexing, sleep, lock screen and UAC prompts off, a Defender exclusion for `C:\nightcap`), installs VB-CABLE silently (the virtual mic: "CABLE Output" is the only and so the default recording device), cold-boots with the final device set, idles a minute and saves the live snapshot `golden`. It builds in `$NC_VM/build/` and replaces the image only after checking that the new one resumes and runs a program on the desktop. `golden.json` records the Windows build, timings, the audio endpoints and a hash of what the image was built from; `up` warns when the harness has changed since. Rebuild when it warns, never on a timer.
+
+**A run.** `up` resumes `golden` with plain `-loadvm` (not `-snapshot`, whose overlays hide the internal snapshot), which reverts disk, vars and RAM: nothing of a run survives the next `up`, a crashed run included. It then sets the guest clock (it resumes at snapshot time; Recordings are named by UTC time), copies the helpers to `C:\nightcap\bin`, and lays out the fake Steam. On a quiet host about 5–8 s to SSH (the spike); with the host swapping, 13–19 s to SSH and up to ~80 s until ready, because QEMU loads the 8 GB RAM snapshot and the VM runs at idle priority. A run has no network beyond the SSH forward (`restrict=on`). `up` stops a VM left running, but refuses while a build runs. The machine's device set must not change without a rebuild: `-loadvm` needs the same one.
+
+**The desktop.** SSH lands in session 0, where nothing can open a window. `console()` / `e2e/vm run` registers a scheduled task (PowerShell's ScheduledTasks cmdlets: `schtasks /tr` quoting doesn't survive Windows PowerShell 5.1) with an interactive logon for `tester` (like `schtasks /it`), elevated unless `--limited`, which lands in session 1, the console. The task runs `ncrun.exe` (`windows/ncrun.c`), which runs the command line from a `.cmd` file without a console window, so nothing covers the game window, and writes its output and exit code back. Windows started this way are visible but not in the foreground: Windows won't hand a task focus. A call takes 2–3 s on a quiet host. On a busy host it takes up to ~15 s, because the VM runs at idle CPU priority.
+
+**The fake Steam.** `C:\Program Files (x86)\Steam` holds a stub `steam.exe` (`windows/steam.c`, does nothing, runs in session 1), `steamapps/appmanifest_4000001.acf` and `libraryfolders.vdf`. The registry has what the research for "How to detect a Steam game starting and stopping, with its appid and processes?" names: `HKCU\Software\Valve\Steam` `SteamPath`, `SteamExe`, `RunningAppID` (0), `ActiveProcess\pid` (the stub's), `Apps\<id>` (`Installed`, `Running`, `Name`), and `HKLM\SOFTWARE\WOW6432Node\Valve\Steam` `InstallPath`. `steam_launch()` / `e2e/vm launch` runs the game with `SteamAppId`, `SteamGameId` and `SteamOverlayGameId` set, and sets `RunningAppID` and `Apps\<id>\Running` while it runs. On real Windows the game is a child of `steam.exe`; here it is a child of the task's `cmd`. Whether real Steam behaves like this on Windows is unverified; feature checks refine it.
+
+**SSH** from the host always uses `IdentitiesOnly=yes`: otherwise the agent's keys hit `MaxAuthTries`, and since every host connection reaches the guest from 10.0.2.2, OpenSSH's penalties would lock the whole host out.
+
+**Priority.** QEMU runs in the scope `nc-vm.scope` (slice `nc-e2e-vm.slice`, inside `nc-e2e.slice`, so `e2e/session down --all` stops it too) at `CPUWeight=idle`, `IOWeight=10`, `nice 19`, `ionice -c3`, with `RuntimeMaxSec=2h`.
+
 ## Tests
 
 ```
-uv run pytest            # tests/test_session.py starts real sessions (bwrap, KWin, PipeWire, an NVIDIA GPU)
+uv run pytest            # test_session.py starts real sessions, test_vm.py the real VM
+uv run pytest -m 'not session and not vm'   # neither
 uv run ruff check . && uv run ruff format --check .
 ```
+
+`test_vm.py` resumes the real VM (marker `vm`; skipped without the golden image or during a build). It checks the clock, that console tasks run in session 1 (elevated or not), that a program copied in runs on the desktop (`deskprobe`, `windows/deskprobe.c`: its window is on the host-side screenshot and its report comes back), files in and out, the fake Steam and a fake launch, and that the next `up` discards a run. `test_vm_unit.py` covers the pure parts and cross-builds the helpers.
 
 `test_session.py` checks isolation in both directions, the environment, exit codes, the fake Steam layout and launch, Vulkan on the NVIDIA GPU, the writable runtime, abstract sockets (inside only), the audio devices, a leftover session being replaced, `run` tearing down on SIGTERM, and that the owner's `/run/user`, PipeWire graph and default devices are unchanged afterwards.

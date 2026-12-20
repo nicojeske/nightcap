@@ -20,4 +20,7 @@ line-length = 120
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["session: starts real isolated sessions (needs bwrap, KWin, PipeWire, an NVIDIA GPU)"]
+markers = [
+    "session: starts real isolated sessions (needs bwrap, KWin, PipeWire, an NVIDIA GPU)",
+    "vm: resumes the real Windows VM (needs KVM and the golden image from `e2e/vm build`)",
+]

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Build, start, use and stop the Windows 11 VM: see `e2e/vm --help`.
+exec uv run --quiet --project "$(dirname "$(realpath "$0")")" python -m nightcap_e2e.vm_cli "$@"
