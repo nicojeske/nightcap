@@ -2,7 +2,7 @@
 
 Records games in the background in place of Steam recording, keeping the most recent footage with each audio source on its own track, so SteamReplay can find the good moments in it.
 
-Library and Enrichment terms (Clip, Clip Context, Enrichment, Transcript, Gaming night, ...) are Fireshare's (`~/projects/fireshare/GLOSSARY.md`). Recording, Moment and Highlight are SteamReplay's (`~/projects/steamreplay/GLOSSARY.md`).
+Library and Enrichment terms (Clip, Clip Context, Enrichment, Transcript, Gaming night, ...) are Fireshare's (`~/projects/fireshare/GLOSSARY.md`). Moment and Highlight are SteamReplay's; Nightcap's **Recording** means the same as SteamReplay's (`~/projects/steamreplay/GLOSSARY.md`).
 
 ## Language
 
@@ -21,6 +21,10 @@ _Avoid_: Blacklisted game, excluded game, ignored game
 **Buffer**:
 The footage Nightcap keeps on disk, one for all **Games** on the PC: the most recent footage, up to a set length of footage and a set size, with the oldest deleted first. Footage leaves the Buffer only when newer footage pushes it out, never because it is old.
 _Avoid_: Replay buffer, ring buffer, cache
+
+**Recording**:
+The footage of one run of a **Game**, from its start to its stop, kept together in the **Buffer**; if recording has to restart, a new one begins. SteamReplay reads it as one of its Recordings.
+_Avoid_: Session, video, clip
 
 **Track**:
 One audio stream of the footage holding one sound source: the **Game track**, **Mic track**, **Voice track**, **Other track**, or the **Mix**.
