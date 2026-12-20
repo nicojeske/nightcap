@@ -1,0 +1,23 @@
+[project]
+name = "nightcap-e2e"
+version = "0.1.0"
+description = "Nightcap's end-to-end validation harness (runs on the Linux host only)"
+requires-python = ">=3.12"
+dependencies = ["numpy>=2"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/nightcap_e2e"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["session: starts real isolated sessions (needs bwrap, KWin, PipeWire, an NVIDIA GPU)"]

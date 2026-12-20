@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Inside the sandbox, under the private D-Bus: PipeWire, KWin (virtual), the
+# portal and the virtual audio devices. Writes the environment that
+# `session exec` sources, then marks the session ready and waits.
+set -uo pipefail
+log=/run/nc/log
+rt=$XDG_RUNTIME_DIR
+ts() { date +%s.%N; }
+mark() { echo "$1 $(ts)" >>"$log/timings"; }
+# wait_for <tries of 50 ms> <command...>
+wait_for() { local n=$1; shift; for _ in $(seq 1 "$n"); do "$@" && return 0; sleep 0.05; done; return 1; }
+
+export XDG_CURRENT_DESKTOP=KDE
+export XDG_SESSION_TYPE=wayland
+export KDE_FULL_SESSION=true
+export WAYLAND_DISPLAY=wayland-nc
+export QT_QPA_PLATFORM=wayland
+mkdir -p "$HOME/.config" "$HOME/.local/share" "$HOME/.cache"
+
+: >"$log/timings"
+mark t_inner
+
+# Private PipeWire + WirePlumber + pipewire-pulse on the private $XDG_RUNTIME_DIR
+pipewire >"$log/pipewire.log" 2>&1 &
+wait_for 100 test -S "$rt/pipewire-0" || { echo "pipewire did not start" >&2; exit 1; }
+wireplumber >"$log/wireplumber.log" 2>&1 &
+pipewire-pulse >"$log/pipewire-pulse.log" 2>&1 &
+mark t_pipewire
+
+# KWin, headless, compositing on the passed-through NVIDIA GPU
+kwin_wayland --virtual --socket "$WAYLAND_DISPLAY" \
+  --width "${NC_WIDTH:-1920}" --height "${NC_HEIGHT:-1080}" \
+  --no-lockscreen --no-global-shortcuts \
+  >"$log/kwin.log" 2>&1 &
+wait_for 200 test -S "$rt/$WAYLAND_DISPLAY" || { echo "kwin did not start" >&2; exit 1; }
+mark t_kwin
+# KWin's D-Bus name means it is ready for the portal
+wait_for 200 busctl --user status org.kde.KWin >/dev/null 2>&1
+dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE \
+  QT_QPA_PLATFORM KDE_FULL_SESSION 2>/dev/null
+
+# Only the KDE backend is started by hand: D-Bus activates the portal frontend
+# (starting both by hand gives two frontends)
+/usr/lib/xdg-desktop-portal-kde >"$log/portal-kde.log" 2>&1 &
+busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop \
+  org.freedesktop.DBus.Peer Ping >/dev/null 2>&1 &
+wait_for 200 busctl --user status org.freedesktop.portal.Desktop >/dev/null 2>&1
+mark t_portal
+
+# Virtual audio: a default null sink for apps to play into, and a virtual mic.
+# Policy never links a playback stream into a source: feed nc-mic with an
+# explicit pw-link to nc-mic:input_MONO.
+wait_for 100 pactl info >/dev/null 2>&1 || { echo "pipewire-pulse did not start" >&2; exit 1; }
+pactl load-module module-null-sink sink_name=nc-speakers \
+  sink_properties=device.description=nc-speakers >/dev/null
+pactl set-default-sink nc-speakers
+pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=nc-mic
+  node.description=nc-mic media.class=Audio/Source/Virtual audio.position=[ MONO ]
+  object.linger=true }' >/dev/null
+wait_for 50 sh -c 'pactl list short sources | grep -q nc-mic'
+pactl set-default-source nc-mic
+mark t_audio
+
+export -p >"$rt/session.env"
+mark t_ready
+touch "$log/ready"
+
+wait

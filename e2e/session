@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Start, use and stop isolated Linux sessions: see `e2e/session --help`.
+exec uv run --quiet --project "$(dirname "$(realpath "$0")")" python -m nightcap_e2e.session_cli "$@"

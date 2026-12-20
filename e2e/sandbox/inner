@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Runs inside the sandbox as pid 2 (bwrap is pid 1). Starts a private D-Bus,
+# then the rest of the session under it.
+set -euo pipefail
+exec dbus-run-session -- /run/nc/sandbox/inner-session

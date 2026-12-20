@@ -1,0 +1,161 @@
+"""The private HOME a session starts from: the fake Steam, the Vulkan layer and
+Steam's runtime.
+
+The HOME is rebuilt from scratch on every `up`, so nothing from an earlier run
+leaks into the next. Feature checks that need more of Steam's files (userdata,
+achievement stats, the timeline) add them here.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+E2E_DIR = Path(__file__).resolve().parents[2]
+SLR_NAME = "SteamLinuxRuntime_sniper"
+STEAM = ".local/share/Steam"
+LAYER_LIB = ".local/lib/nightcap-layer"
+LAYER_MANIFESTS = ".local/share/vulkan/implicit_layer.d"
+
+
+@dataclass(frozen=True)
+class FakeGame:
+    appid: int
+    name: str
+    installdir: str
+
+
+FAKE_GAME = FakeGame(4000001, "Nightcap Fake Game", "NightcapFakeGame")
+
+
+def reaper(cache: Path) -> Path:
+    """The stub reaper, compiled once per source version into the cache."""
+    src = E2E_DIR / "fakesteam/reaper.c"
+    tag = hashlib.sha256(src.read_bytes()).hexdigest()[:12]
+    out = cache / "bin" / f"reaper-{tag}"
+    if not out.exists():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".tmp")
+        subprocess.run(["cc", "-O2", "-Wall", "-o", str(tmp), str(src)], check=True)
+        tmp.rename(out)
+    return out
+
+
+def steam_runtime(source: Path, cache: Path) -> Path | None:
+    """A writable copy of SteamLinuxRuntime_sniper in the cache.
+
+    pressure-vessel writes into the runtime (`.ref` lock files), so the
+    owner's copy can't be bound read-only. The copy is refreshed whenever the
+    source's VERSIONS.txt differs. Returns None when neither exists.
+    """
+    dest = cache / SLR_NAME
+    src_versions = source / "VERSIONS.txt"
+    if not src_versions.exists():
+        if (dest / "VERSIONS.txt").exists():
+            return dest
+        print(f"warning: no {SLR_NAME} at {source}: games can't run through it", file=sys.stderr)
+        return None
+    if (dest / "VERSIONS.txt").exists() and (dest / "VERSIONS.txt").read_bytes() == src_versions.read_bytes():
+        return dest
+    print(f"refreshing {dest} from {source}", file=sys.stderr)
+    new, old = dest.with_name(SLR_NAME + ".new"), dest.with_name(SLR_NAME + ".old")
+    for d in (new, old):
+        shutil.rmtree(d, ignore_errors=True)
+    # var/ holds pressure-vessel's temporary containers: not part of the runtime
+    shutil.copytree(source, new, symlinks=True, ignore=lambda d, _: ["var"] if Path(d) == source else [])
+    if dest.exists():
+        dest.rename(old)
+    new.rename(dest)
+    shutil.rmtree(old, ignore_errors=True)
+    return dest
+
+
+def _acf(game: FakeGame) -> str:
+    return (
+        '"AppState"\n{\n'
+        f'\t"appid"\t\t"{game.appid}"\n'
+        f'\t"name"\t\t"{game.name}"\n'
+        '\t"StateFlags"\t\t"4"\n'
+        f'\t"installdir"\t\t"{game.installdir}"\n'
+        "}\n"
+    )
+
+
+def _libraryfolders(steam: str, games: list[FakeGame]) -> str:
+    apps = "".join(f'\t\t\t"{g.appid}"\t\t"0"\n' for g in games)
+    return f'"libraryfolders"\n{{\n\t"0"\n\t{{\n\t\t"path"\t\t"{steam}"\n\t\t"apps"\n\t\t{{\n{apps}\t\t}}\n\t}}\n}}\n'
+
+
+def install_layer(home: Path, inside: str, layer: Path) -> list[str]:
+    """Install a Vulkan layer into the HOME as an implicit layer.
+
+    `layer` is a directory holding the layer's manifests (`*.json`) next to its
+    libraries, with each manifest's `library_path` relative to the manifest.
+    The directory is copied to ~/.local/lib/nightcap-layer and the manifests go
+    to ~/.local/share/vulkan/implicit_layer.d with absolute paths, because
+    pressure-vessel copies manifests away from their libraries. Returns the
+    layer names.
+    """
+    lib = home / LAYER_LIB
+    shutil.copytree(layer, lib, symlinks=True)
+    manifests = home / LAYER_MANIFESTS
+    manifests.mkdir(parents=True, exist_ok=True)
+    names = []
+    for m in sorted(lib.rglob("*.json")):
+        doc = json.loads(m.read_text())
+        if "layer" not in doc:
+            continue
+        rel = Path(doc["layer"]["library_path"])
+        if not rel.is_absolute():
+            target = (m.parent / rel).resolve()
+            doc["layer"]["library_path"] = f"{inside}/{target.relative_to(home)}"
+        (manifests / m.name).write_text(json.dumps(doc, indent=2) + "\n")
+        names.append(doc["layer"]["name"])
+    if not names:
+        raise ValueError(f"no layer manifest (*.json with a 'layer' key) in {layer}")
+    return names
+
+
+def lay_out(
+    home: Path,
+    inside: str,
+    *,
+    cache: Path,
+    slr_source: Path,
+    games: list[FakeGame],
+    layer: Path | None,
+) -> list[tuple[str, str]]:
+    """Fill a fresh HOME. `inside` is the HOME's path inside the sandbox.
+
+    Returns the writable binds the session needs on top (the runtime copy).
+    """
+    if home.exists():
+        shutil.rmtree(home)
+    steam = home / STEAM
+    (steam / "ubuntu12_32").mkdir(parents=True)
+    shutil.copy2(reaper(cache), steam / "ubuntu12_32/reaper")
+    apps = steam / "steamapps"
+    (apps / "common").mkdir(parents=True)
+    for g in games:
+        (apps / f"appmanifest_{g.appid}.acf").write_text(_acf(g))
+        (apps / "common" / g.installdir).mkdir()
+    (apps / "libraryfolders.vdf").write_text(_libraryfolders(f"{inside}/{STEAM}", games))
+    # Steam's own symlinks, which Steam discovery code looks for
+    (home / ".steam").mkdir()
+    for link in ("root", "steam"):
+        (home / ".steam" / link).symlink_to(f"{inside}/{STEAM}")
+
+    if layer is not None:
+        install_layer(home, inside, layer)
+
+    binds = []
+    slr = steam_runtime(slr_source, cache)
+    if slr is not None:
+        (apps / "common" / SLR_NAME).mkdir()
+        binds.append((str(slr), f"{inside}/{STEAM}/steamapps/common/{SLR_NAME}"))
+    return binds
