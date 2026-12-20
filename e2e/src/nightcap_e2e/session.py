@@ -157,30 +157,33 @@ class Session:
 
     # --- running things inside -------------------------------------------
 
-    def command(self, *cmd: str, env: dict[str, str] | None = None, cwd: str | None = None) -> list[str]:
+    def command(
+        self, *cmd: str, env: dict[str, str] | None = None, cwd: str | None = None, unit: str | None = None
+    ) -> list[str]:
         """The host command line that runs `cmd` inside the session.
 
         It enters the sandbox's namespaces with the session's environment
         (D-Bus, Wayland, PipeWire) plus `env`, in `cwd` (default: HOME), in a
-        scope of its own inside the session's slice.
+        scope of its own inside the session's slice: named `unit` (a `.scope`
+        name, so its cgroup can be read while it runs), else systemd's choice.
         """
         if not cmd:
             raise SessionError("no command")
         pairs = [f"{k}={v}" for k, v in (env or {}).items()]
         return [
             "systemd-run", "--user", "--scope", "--quiet", "--expand-environment=no", "--collect", f"--slice={self.slice}",
-            *LOW_PRIORITY, "--", *NICE,
+            *([f"--unit={unit}"] if unit else []), *LOW_PRIORITY, "--", *NICE,
             "nsenter", "-t", str(self._init_pid()), "--user", "--preserve-credentials",
             "--mount", "--pid", "--net", "--ipc", "--uts", "--",
             "env", "-i", "bash", "--noprofile", "--norc", "-c", EXEC_SCRIPT, "nc-exec",
             f"/run/user/{self.uid}", cwd or "", *pairs, *cmd,
         ]  # fmt: skip
 
-    def run(self, *cmd: str, env=None, cwd=None, check: bool = True, **kw) -> subprocess.CompletedProcess:
-        return subprocess.run(self.command(*cmd, env=env, cwd=cwd), check=check, **kw)
+    def run(self, *cmd: str, env=None, cwd=None, unit=None, check: bool = True, **kw) -> subprocess.CompletedProcess:
+        return subprocess.run(self.command(*cmd, env=env, cwd=cwd, unit=unit), check=check, **kw)
 
-    def popen(self, *cmd: str, env=None, cwd=None, **kw) -> subprocess.Popen:
-        return subprocess.Popen(self.command(*cmd, env=env, cwd=cwd), **kw)
+    def popen(self, *cmd: str, env=None, cwd=None, unit=None, **kw) -> subprocess.Popen:
+        return subprocess.Popen(self.command(*cmd, env=env, cwd=cwd, unit=unit), **kw)
 
     def steam_launch_command(
         self, appid: int, *cmd: str, install: bool = False, runtime: bool = False

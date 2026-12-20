@@ -1,6 +1,6 @@
 # Nightcap's Cargo workspace. The app and the Vulkan layer join it when they are built.
 [workspace]
-members = ["e2e/fakeapp"]
+members = ["e2e/fakeapp", "e2e/standin/windows"]
 resolver = "3"
 
 [workspace.package]

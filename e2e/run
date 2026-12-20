@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Nightcap's end-to-end run: see `e2e/run --help`.
+exec uv run --quiet --project "$(dirname "$(realpath "$0")")" python -m nightcap_e2e.run "$@"

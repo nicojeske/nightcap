@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""nightcap-standin (Linux): a stand-in for Nightcap, so e2e/run can be proven before Nightcap exists.
+
+It does what Nightcap will do, the crude way: it waits for a fake Steam launch (a `reaper SteamLaunch
+AppId=<id>` process), records the game while it runs and writes one Recording in Nightcap's layout:
+`<root>/video/bg_<appid>_<UTC>/` with `init-streamK.m4s`, `chunk-streamK-NNNNN.m4s` (3 s), `session.mpd` and
+`nightcap.json`; stream 0 video, 1 Mix, 2 Game, 3 Mic, 4 Voice, 5 Other (AAC 48 kHz stereo).
+
+Unlike Nightcap it doesn't write while recording. It captures raw and muxes once the game has stopped:
+
+- video: `vkrecv` (next to this script) receives obs-vkcapture's dmabuf from the game and encodes with NVENC
+  at a constant rate; it notes the wall clock of its first frame;
+- audio: one null sink per Track (`nc-standin-game|voice|other`), each app's stream linked into its Track's
+  sink as well (Game: the reaper's descendants; Voice: the voice-chat apps; Other: anything else playing to a
+  sink), the default source as the Mic; one ffmpeg records all four through pipewire-pulse with wall-clock
+  timestamps;
+- at stop, ffmpeg shifts each Track onto the video's clock, mixes the Mix and writes the DASH layout.
+
+Python standard library only: it runs inside the isolated session on the system's python3.
+
+    nightcap-standin [--root DIR] [--fps 60] [--encoder h264_nvenc]
+
+Status for the harness in $XDG_STATE_HOME/nightcap-standin/status.json (pid, state, finished Recordings).
+SIGTERM/SIGINT finish a Recording in progress and quit. NIGHTCAP_STANDIN_BREAK breaks it on purpose, for
+checking the checks: `drop-track:<game|mic|voice|other>` records that Track silent, `drop-frames` drops 1 s
+of video at 75 % of the expected length (NIGHTCAP_STANDIN_EXPECT seconds, default 60).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+HOME = Path.home()
+XDG_DATA = Path(os.environ.get("XDG_DATA_HOME", HOME / ".local/share"))
+XDG_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
+XDG_STATE = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state"))
+XDG_CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
+STEAM_ROOTS = [HOME / ".local/share/Steam", HOME / ".steam/steam"]
+TRACKS = ("game", "mic", "voice", "other")  # streams 2..5
+STREAMS = {"0": "video", "1": "Mix", "2": "Game", "3": "Mic", "4": "Voice", "5": "Other"}
+VOICE_APPS = ("Discord", "discord", "Vesktop", "vesktop", "WEBRTC VoiceEngine")
+RATE = 48000
+FORMAT_VERSION = 1
+
+T0 = time.monotonic()
+stopping = threading.Event()
+
+
+def log(msg: str) -> None:
+    print(f"[standin {time.monotonic() - T0:8.3f}] {msg}", file=sys.stderr, flush=True)
+
+
+def run(*cmd: str, check: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True, check=check)
+
+
+# --- Steam ------------------------------------------------------------------------------------
+
+
+def steam_launches() -> dict[int, int]:
+    """Running fake (or real) Steam launches: reaper pid -> appid. `Install=1` isn't a game start."""
+    found = {}
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            argv = (d / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if not argv or not argv[0].endswith(b"reaper") or b"SteamLaunch" not in argv:
+            continue
+        head = argv[: argv.index(b"--")] if b"--" in argv else argv
+        if b"Install=1" in head:
+            continue
+        for a in head:
+            if a.startswith(b"AppId="):
+                found[int(d.name)] = int(a[6:])
+    return found
+
+
+def descendants_comms(root: int) -> set[str]:
+    """The process names (comm, 15 chars) of `root` and everything below it."""
+    children: dict[int, list[int]] = {}
+    comm = {}
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            stat = (d / "stat").read_text()
+        except OSError:
+            continue
+        name = stat[stat.index("(") + 1 : stat.rindex(")")]
+        ppid = int(stat[stat.rindex(")") + 2 :].split()[1])
+        pid = int(d.name)
+        children.setdefault(ppid, []).append(pid)
+        comm[pid] = name
+    out, todo = set(), [root]
+    while todo:
+        p = todo.pop()
+        if p in comm:
+            out.add(comm[p])
+        todo += children.get(p, [])
+    return out
+
+
+def game_name(appid: int) -> str:
+    for root in STEAM_ROOTS:
+        acf = root / "steamapps" / f"appmanifest_{appid}.acf"
+        if acf.exists():
+            m = re.search(r'"name"\s+"([^"]*)"', acf.read_text(errors="replace"))
+            if m:
+                return m.group(1)
+    return f"App {appid}"
+
+
+# --- audio routing ----------------------------------------------------------------------------
+
+
+def make_sinks() -> list[str]:
+    modules = []
+    for t in ("game", "voice", "other"):
+        r = run("pactl", "load-module", "module-null-sink", f"sink_name=nc-standin-{t}",
+                f"sink_properties=device.description=nc-standin-{t}")  # fmt: skip
+        modules.append(r.stdout.strip())
+    return modules
+
+
+class Router(threading.Thread):
+    """Links every app's playback stream into its Track's sink too, until stopped."""
+
+    def __init__(self, reaper: int, drop: str | None):
+        super().__init__(daemon=True)
+        self.reaper, self.drop = reaper, drop
+        self.done = threading.Event()
+        self.linked: dict[int, str] = {}
+
+    def run(self) -> None:
+        while not self.done.is_set():
+            try:
+                self.route()
+            except Exception as e:  # noqa: BLE001 - keep routing; a transient pw-dump failure is fine
+                log(f"router: {e}")
+            self.done.wait(0.25)
+
+    def route(self) -> None:
+        objs = json.loads(run("pw-dump").stdout or "[]")
+        props = {o["id"]: (o.get("info") or {}).get("props") or {} for o in objs}
+        binary = {i: p.get("application.process.binary", "") for i, p in props.items()}
+        sinks = {i for i, p in props.items() if p.get("media.class") == "Audio/Sink"}
+        mine = {i: p["node.name"].removeprefix("nc-standin-") for i, p in props.items()
+                if p.get("node.name", "").startswith("nc-standin-")}  # fmt: skip
+        to_sink = {o["info"]["output-node-id"] for o in objs if o["type"].endswith("Link")
+                   and o["info"].get("input-node-id") in sinks - set(mine)}  # fmt: skip
+        game = None
+        for i, p in props.items():
+            if p.get("media.class") != "Stream/Output/Audio" or i not in to_sink or i in self.linked:
+                continue
+            name = binary.get(p.get("client.id"), "") or p.get("application.name", "")
+            if game is None:
+                game = descendants_comms(self.reaper)
+            if name[:15] in game:
+                track = "game"
+            elif name in VOICE_APPS or p.get("media.name") in VOICE_APPS:
+                track = "voice"
+            else:
+                track = "other"
+            if track == self.drop:
+                self.linked[i] = track
+                log(f"{name} (node {i}) -> {track}: not linked (drop-track)")
+                continue
+            sink = next((s for s, t in mine.items() if t == track), None)
+            if sink is not None and run("pw-link", str(i), str(sink), check=False).returncode == 0:
+                self.linked[i] = track
+                log(f"{name} (node {i}) -> {track}")
+
+
+# --- one Recording ----------------------------------------------------------------------------
+
+
+class Recording:
+    def __init__(self, appid: int, reaper: int, args: argparse.Namespace, breaks: dict[str, str]):
+        self.appid, self.reaper, self.args = appid, reaper, args
+        self.scratch = XDG_CACHE / "nightcap-standin" / f"{datetime.now(UTC):%Y%m%d_%H%M%S}_{appid}"
+        self.scratch.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        if "drop-frames" in breaks:
+            expect = float(os.environ.get("NIGHTCAP_STANDIN_EXPECT", "60"))
+            env["VKRECV_DROP"] = f"{expect * 0.75:.3f}:1"
+        self.video = self.scratch / "video.h264"
+        with open(self.scratch / "vkrecv.log", "wb") as f:
+            self.vkrecv = subprocess.Popen(
+                [str(HERE / "vkrecv"), str(self.video), "0", str(args.fps), args.encoder, str(args.fps * 3)],
+                stdout=f, stderr=subprocess.STDOUT, env=env,
+            )  # fmt: skip
+        self.router = Router(reaper, breaks.get("drop-track"))
+        self.router.start()
+        inputs = []
+        for t in TRACKS:
+            src = "default" if t == "mic" else f"nc-standin-{t}.monitor"
+            inputs += ["-f", "pulse", "-fragment_size", "3840", "-i", src]
+        self.audio = self.scratch / "audio.nut"
+        with open(self.scratch / "ffmpeg-audio.log", "wb") as f:
+            self.ffmpeg = subprocess.Popen(
+                ["ffmpeg", "-nostdin", "-hide_banner", "-v", "warning", *inputs,
+                 *[a for k in range(len(TRACKS)) for a in ("-map", str(k))],
+                 "-c:a", "pcm_s16le", "-copyts", "-y", str(self.audio)],
+                stdout=f, stderr=subprocess.STDOUT,
+            )  # fmt: skip
+        log(f"recording appid {appid} (reaper {reaper}) into {self.scratch}")
+
+    def stop(self) -> Path | None:
+        """Stop capturing, then write the Recording. Returns its folder."""
+        if self.vkrecv.poll() is None:
+            self.vkrecv.send_signal(signal.SIGINT)
+        try:
+            self.vkrecv.wait(30)
+        except subprocess.TimeoutExpired:
+            self.vkrecv.kill()
+        self.router.done.set()
+        self.ffmpeg.send_signal(signal.SIGINT)
+        try:
+            self.ffmpeg.wait(30)
+        except subprocess.TimeoutExpired:
+            self.ffmpeg.kill()
+        meta = self.video.with_name(self.video.name + ".json")
+        if not meta.exists():
+            log(f"no video (vkrecv exited {self.vkrecv.returncode}): no Recording")
+            return None
+        try:
+            return self.mux(json.loads(meta.read_text()))
+        except (subprocess.SubprocessError, OSError, ValueError) as e:
+            log(f"mux failed ({e}); see {self.scratch / 'ffmpeg-mux.log'}: no Recording")
+            return None
+
+    def mux(self, video: dict) -> Path:
+        starts = audio_starts(self.audio)
+        t_v, fps, frames = video["start_realtime"], video["fps"], video["frames"]
+        n = round(frames / fps * RATE)  # audio samples to match the video
+        start = datetime.fromtimestamp(t_v, UTC)
+        folder = self.args.root / "video" / f"bg_{self.appid}_{start:%Y%m%d_%H%M%S}"
+        while folder.exists():  # never a suffix: Nightcap waits a second instead
+            time.sleep(1)
+            start = datetime.now(UTC)
+            folder = self.args.root / "video" / f"bg_{self.appid}_{start:%Y%m%d_%H%M%S}"
+        folder.mkdir(parents=True)
+        graph, offsets = [], {}
+        for k, t in enumerate(TRACKS):
+            d = starts[k] - t_v  # > 0: the Track starts after the first frame
+            offsets[t] = round(d, 6)
+            shift = f"adelay=delays={round(d * RATE)}S:all=1" if d > 0 else f"atrim=start_sample={round(-d * RATE)}"
+            graph.append(
+                f"[1:a:{k}]aformat=sample_rates={RATE}:channel_layouts=stereo,asetpts=PTS-STARTPTS,{shift},"
+                f"asetpts=PTS-STARTPTS,apad=whole_len={n},atrim=end_sample={n},asplit[t{k}][x{k}]"
+            )
+        graph.append("".join(f"[x{k}]" for k in range(len(TRACKS))) + f"amix=inputs={len(TRACKS)}:normalize=0[mix]")
+        log(f"muxing {frames} frames at {fps} fps; Track offsets vs. video (s): {offsets}")
+        cmd = [
+            "ffmpeg", "-nostdin", "-hide_banner", "-v", "warning",
+            "-r", str(fps), "-f", "h264", "-i", str(self.video), "-i", str(self.audio),
+            "-filter_complex", ";".join(graph),
+            "-map", "0:v", "-map", "[mix]", *[a for k in range(len(TRACKS)) for a in ("-map", f"[t{k}]")],
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-ar", str(RATE), "-ac", "2",
+            "-f", "dash", "-seg_duration", "3", "-use_template", "1", "-use_timeline", "0",
+            "-init_seg_name", "init-stream$RepresentationID$.m4s",
+            "-media_seg_name", "chunk-stream$RepresentationID$-$Number%05d$.m4s",
+            "-adaptation_sets", " ".join(f"id={k},streams={'v' if k == 0 else k}" for k in range(6)),
+            str(folder / "session.mpd"),
+        ]  # fmt: skip
+        with open(self.scratch / "ffmpeg-mux.log", "wb") as f:
+            # A minute of footage muxes in seconds; a stuck mux fails the Recording instead of hanging
+            subprocess.run(
+                cmd, stdout=f, stderr=subprocess.STDOUT, check=True, timeout=120 + video["frames"] / video["fps"]
+            )
+        info = {
+            "format": FORMAT_VERSION,
+            "nightcap": "standin",
+            "appid": self.appid,
+            "game": game_name(self.appid),
+            "start": start.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "streams": STREAMS,
+        }
+        tmp = folder / "nightcap.json.tmp"
+        tmp.write_text(json.dumps(info, indent=2) + "\n")
+        tmp.rename(folder / "nightcap.json")
+        (self.scratch / "mux.json").write_text(json.dumps({"video": video, "audio_starts": starts,
+                                                           "offsets": offsets}, indent=2))  # fmt: skip
+        log(f"finished {folder}")
+        return folder
+
+
+def audio_starts(path: Path) -> list[float]:
+    r = run("ffprobe", "-v", "error", "-show_entries", "stream=index,start_time", "-of", "json", str(path))
+    streams = sorted(json.loads(r.stdout)["streams"], key=lambda s: s["index"])
+    return [float(s["start_time"]) for s in streams]
+
+
+# --- the daemon -------------------------------------------------------------------------------
+
+
+class Status:
+    def __init__(self):
+        self.path = XDG_STATE / "nightcap-standin" / "status.json"
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.data = {"pid": os.getpid(), "state": "starting", "appid": None, "finished": []}
+
+    def set(self, **kw) -> None:
+        self.data.update(kw)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, indent=2))
+        tmp.rename(self.path)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--root", type=Path, default=XDG_DATA / "nightcap")
+    p.add_argument("--fps", type=int, default=60)
+    p.add_argument("--encoder", default="h264_nvenc")
+    args = p.parse_args()
+    breaks = dict((b.split(":", 1) + [""])[:2] for b in os.environ.get("NIGHTCAP_STANDIN_BREAK", "").split(",") if b)
+    if breaks:
+        log(f"broken on purpose: {breaks}")
+
+    for s in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, lambda *_: stopping.set())
+    status = Status()
+    args.root.mkdir(parents=True, exist_ok=True)
+    pointer = XDG_CONFIG / "nightcap" / "root"
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    pointer.write_text(str(args.root) + "\n")
+    modules = make_sinks()
+    log(f"root {args.root}; waiting for a game")
+    status.set(state="idle")
+    rec: Recording | None = None
+    try:
+        while not stopping.is_set():
+            launches = steam_launches()
+            if rec is None and launches:
+                reaper, appid = next(iter(launches.items()))
+                rec = Recording(appid, reaper, args, breaks)
+                status.set(state="recording", appid=appid)
+            elif rec is not None and rec.reaper not in launches:
+                log(f"appid {rec.appid} stopped")
+                status.set(state="finishing")
+                folder = rec.stop()
+                rec = None
+                status.set(state="idle", appid=None,
+                           finished=status.data["finished"] + ([str(folder)] if folder else []))  # fmt: skip
+            stopping.wait(0.25)
+        if rec is not None:
+            log("stopping during a Recording: finishing it")
+            status.set(state="finishing")
+            folder = rec.stop()
+            status.set(finished=status.data["finished"] + ([str(folder)] if folder else []))
+    finally:
+        for m in modules:
+            run("pactl", "unload-module", m, check=False)
+        status.set(state="stopped", appid=None)
+        log("stopped")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

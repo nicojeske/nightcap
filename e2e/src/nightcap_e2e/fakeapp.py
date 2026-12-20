@@ -87,17 +87,24 @@ def decode_frame(gray: np.ndarray) -> FrameCode | None:
     return FrameCode(frame=value >> 32, time_ms=(value >> 8) & 0xFFFFFF, flash=bool(flash))
 
 
-def video_frames(path: Path | str):
-    """Yield each frame of a video as a grey numpy array (ffmpeg decodes)."""
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-         "-of", "json", str(path)],
-        capture_output=True, text=True, check=True,
-    )  # fmt: skip
-    s = json.loads(probe.stdout)["streams"][0]
-    w, h = s["width"], s["height"]
+def video_frames(path: Path | str, size: tuple[int, int] | None = None):
+    """Yield each frame of a video as a grey numpy array (ffmpeg decodes), scaled to `size`
+    (w, h) if given: the frame code survives scaling, and small frames decode much faster."""
+    if size:
+        w, h = size
+        scale = ["-vf", f"scale={w}:{h}:flags=area"]
+    else:
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+             "-of", "json", str(path)],
+            capture_output=True, text=True, check=True,
+        )  # fmt: skip
+        s = json.loads(probe.stdout)["streams"][0]
+        w, h = s["width"], s["height"]
+        scale = []
     proc = subprocess.Popen(
-        ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+        ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0", *scale, "-f", "rawvideo", "-pix_fmt", "gray",
+         "-fps_mode", "passthrough", "-"],
         stdout=subprocess.PIPE,
     )  # fmt: skip
     assert proc.stdout
@@ -111,8 +118,8 @@ def video_frames(path: Path | str):
         proc.wait()
 
 
-def decode_video(path: Path | str) -> list[FrameCode | None]:
-    return [decode_frame(g) for g in video_frames(path)]
+def decode_video(path: Path | str, size: tuple[int, int] | None = None) -> list[FrameCode | None]:
+    return [decode_frame(g) for g in video_frames(path, size)]
 
 
 @dataclass

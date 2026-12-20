@@ -1,7 +1,6 @@
 """fakeapp running for real: a fake Steam launch in the isolated session, captured with the
-stand-in recorder (obs-vkcapture layer + vkrecv to NVENC) and per-app PipeWire capture, then
-decoded. The Windows side runs by hand (see e2e/fakeapp/README.md) until e2e/run has a WGC
-stand-in.
+stand-in recorder's pieces (obs-vkcapture layer + vkrecv to NVENC) and per-app PipeWire capture,
+then decoded. The Windows side is covered by `e2e/run windows`.
 """
 
 import shutil
@@ -10,12 +9,12 @@ import time
 
 import pytest
 
-from nightcap_e2e import fakeapp
+from nightcap_e2e import fakeapp, standin
 from nightcap_e2e.session import ROOT, Session
 
 pytestmark = pytest.mark.session
 
-STANDIN = ROOT / "cache" / "standin"
+CACHE = ROOT / "cache"
 APPID = 4000001
 GAME_DIR = ".local/share/Steam/steamapps/common/NightcapFakeGame"
 
@@ -68,9 +67,8 @@ def exe():
 
 
 def test_fake_steam_launch_is_captured_and_decodes(exe, tmp_path):
-    if not (STANDIN / "vkrecv").exists():
-        pytest.skip(f"stand-in recorder missing from {STANDIN}")
-    with Session("fakeapp", layer=STANDIN / "layer") as s:
+    vkrecv, layer = standin.linux_vkrecv(CACHE), standin.linux_layer(CACHE)
+    with Session("fakeapp", layer=layer) as s:
         game_dir = s.home / GAME_DIR
         game_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(exe, game_dir / "fakeapp")
@@ -80,7 +78,7 @@ def test_fake_steam_launch_is_captured_and_decodes(exe, tmp_path):
         subprocess.run([exe, "tone", "--role", "mic", "--seconds", "20", "--out", ev / "mic-tone.wav"], check=True)
 
         with open(ev / "vkrecv.log", "w") as log:
-            rec = s.popen(str(STANDIN / "vkrecv"), f"{ev_in}/game.h264", "6", "60", "h264_nvenc", stderr=log)
+            rec = s.popen(str(vkrecv), f"{ev_in}/game.h264", "6", "60", "h264_nvenc", stderr=log)
         time.sleep(0.3)
         common = ["--duration", "15"]
         with open(ev / "game.log", "w") as log:

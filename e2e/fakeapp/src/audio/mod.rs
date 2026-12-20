@@ -51,6 +51,13 @@ fn fill(role: &Role, buf: &mut Vec<f32>, first: u64, offset_s: f64) {
 /// Plays the role's tone until `until` or `stop`. The first 10 ms are silence; from the
 /// latency reported after them, sample n is heard at P0 + n/rate and carries the pattern at
 /// that time since `t0`, so the tone lines up with the frames drawn at the same moment.
+///
+/// If the stream underruns (a starved host or VM), later samples are heard later than that: one
+/// stall shifted the sound by over half a second for the rest of a run. So every 100 ms it checks
+/// when the last queued sample will be heard, and late twice in a row it skips ahead by the smaller
+/// lateness: the pulse in flight is cut, but the tone stays locked to the clock. "Late" is 30 ms on
+/// Linux and 150 ms on Windows, where the VM's buffer padding jitters by tens of ms (at 30 ms it cut
+/// hundreds of pulses in one run).
 pub fn play(
     role: &Role,
     sink: &mut dyn Sink,
@@ -66,10 +73,29 @@ pub fn play(
     let p0 = heard_last.checked_sub(Duration::from_secs_f64(n as f64 / rate)).unwrap_or(t0);
     let offset_s = p0.saturating_duration_since(t0).as_secs_f64();
     eprintln!("fakeapp: audio sample 0 at t={:.1} ms", offset_s * 1000.0);
+    let late_after = Duration::from_millis(if cfg!(windows) { 150 } else { 30 });
+    let (mut chunks, mut was_late) = (0u32, None::<Duration>);
     while !stop.load(Ordering::Relaxed) && until.is_none_or(|u| Instant::now() < u) {
         fill(role, &mut buf, n, offset_s);
         sink.write(&buf)?;
         n += CHUNK as u64;
+        chunks += 1;
+        if chunks.is_multiple_of(10) {
+            let heard = Instant::now() + sink.latency()?;
+            let due = p0 + Duration::from_secs_f64(n as f64 / rate);
+            let late = heard.checked_duration_since(due).filter(|l| *l > late_after);
+            if let (Some(now), Some(before)) = (late, was_late) {
+                let skip = now.min(before);
+                n += (skip.as_secs_f64() * rate).round() as u64;
+                eprintln!(
+                    "fakeapp: audio {:.0} ms behind the clock (an underrun): skipped ahead",
+                    skip.as_secs_f64() * 1e3
+                );
+                was_late = None;
+            } else {
+                was_late = late;
+            }
+        }
     }
     Ok(())
 }
