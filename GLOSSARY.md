@@ -51,5 +51,9 @@ The **Track** that holds all the other tracks mixed together, for tools that rea
 _Avoid_: Master, combined track
 
 **Marker**:
-A point in the footage's timeline kept with it, set by the user's marker hotkey or by an achievement.
+A point in a **Recording** kept with its footage, set when the user presses the **Marker hotkey** or when an achievement unlocks in the **Game**. A pressed Marker sits at the moment of the press; an achievement Marker sits at the moment of the unlock.
 _Avoid_: Bookmark, event
+
+**Marker hotkey**:
+The key the user presses to set a **Marker** in every **Recording** running at that moment. Taken over from Steam's own marker key when Nightcap is first set up.
+_Avoid_: Bookmark key, clip key
