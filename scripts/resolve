@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Resolve a wayfinder ticket in one step: post the resolution, close, record on the map.
+
+    scripts/resolve <ticket> <resolution-file> "<gist>" [--map N]     (default map: #1)
+
+Checks first and writes nothing if any check fails:
+  - the ticket is open and the resolution file isn't empty
+  - GLOSSARY.md and docs/adr/ have no uncommitted or unpushed changes, so the
+    resolution's links resolve
+  - `scripts/map-decide --check` passes (gist length, the ticket is on the map and
+    not yet in Decisions so far)
+Then posts <resolution-file> as a comment, closes the ticket, and runs
+`scripts/map-decide`. Handing inputs forward to open tickets stays a separate step.
+"""
+import json
+import pathlib
+import subprocess
+import sys
+import urllib.request
+
+# Read calls send fj's token (stored by `fj auth`, never printed), so they keep working if the repo goes private.
+def _install_auth() -> None:
+    import os
+    keys = os.path.expanduser("~/.local/share/forgejo-cli/keys.json")
+    token = json.load(open(keys))["hosts"]["git.nicojeske.de"]["token"]
+    opener = urllib.request.build_opener()
+    opener.addheaders = [("Authorization", f"token {token}")]
+    urllib.request.install_opener(opener)
+
+
+_install_auth()
+
+API = "https://git.nicojeske.de/api/v1/repos/nicojeske/nightcap"
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+DOMAIN_PATHS = ["GLOSSARY.md", "docs/adr"]
+
+
+def api(path: str):
+    with urllib.request.urlopen(f"{API}/{path}") as r:
+        return json.load(r)
+
+
+def fail(msg: str) -> int:
+    print(msg, file=sys.stderr)
+    return 1
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def run(*cmd: str) -> None:
+    subprocess.run(cmd, cwd=REPO_ROOT, check=True)
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    map_args = []
+    if "--map" in args:
+        i = args.index("--map")
+        map_args = ["--map", args[i + 1]]
+        del args[i : i + 2]
+    if len(args) != 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    ticket, res_path, gist = args[0].lstrip("#"), pathlib.Path(args[1]), args[2]
+
+    if not res_path.is_file() or not res_path.read_text().strip():
+        return fail(f"resolution file {res_path} is missing or empty")
+    if api(f"issues/{ticket}")["state"] != "open":
+        return fail(f"#{ticket} is already closed; record it with scripts/map-decide if the map lacks it")
+    if dirty := git("status", "--porcelain", "--", *DOMAIN_PATHS):
+        return fail(f"commit and push these first, so the resolution's links resolve:\n{dirty}")
+    if unpushed := git("log", "--oneline", "@{u}..HEAD", "--", *DOMAIN_PATHS):
+        return fail(f"push these first, so the resolution's links resolve:\n{unpushed}")
+    check = subprocess.run(
+        [str(REPO_ROOT / "scripts/map-decide"), ticket, gist, "--check", *map_args],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if check.returncode != 0:
+        return fail(check.stderr.strip() or check.stdout.strip())
+
+    run("fj", "issue", "comment", ticket, "--body-file", str(res_path))
+    print(f"#{ticket}: resolution posted")
+    run("fj", "issue", "close", ticket)
+    run(str(REPO_ROOT / "scripts/map-decide"), ticket, gist, *map_args)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

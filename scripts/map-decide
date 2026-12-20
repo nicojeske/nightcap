@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Record a resolved ticket on the wayfinder map: tick its checkbox and append its
+gist to Decisions so far.
+
+    scripts/map-decide <ticket> "<gist>" [--map N] [--check]     (default map: #1)
+
+Writes `- [<ticket title>](<url>): <gist>` as the last line of `## Decisions so far`.
+The gist is one sentence of at most 220 characters, enough to judge relevance; the
+detail stays in the ticket's resolution comment. Refuses a longer gist, a ticket that
+is still open, or one already on the list. Shows the diff, writes through `fj`, and
+verifies the write by reading it back. With --check it runs every check except
+"closed" and writes nothing, so `scripts/resolve` can refuse before it closes anything.
+"""
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import urllib.request
+
+# Read calls send fj's token (stored by `fj auth`, never printed), so they keep working if the repo goes private.
+def _install_auth() -> None:
+    import os
+    keys = os.path.expanduser("~/.local/share/forgejo-cli/keys.json")
+    token = json.load(open(keys))["hosts"]["git.nicojeske.de"]["token"]
+    opener = urllib.request.build_opener()
+    opener.addheaders = [("Authorization", f"token {token}")]
+    urllib.request.install_opener(opener)
+
+
+_install_auth()
+
+API = "https://git.nicojeske.de/api/v1/repos/nicojeske/nightcap"
+WEB = "https://git.nicojeske.de/nicojeske/nightcap/issues"
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+MAX_GIST = 220
+
+
+def api(path: str):
+    with urllib.request.urlopen(f"{API}/{path}") as r:
+        return json.load(r)
+
+
+def norm(text: str) -> str:
+    return text.replace("\r\n", "\n").rstrip("\n")
+
+
+def fail(msg: str) -> int:
+    print(msg, file=sys.stderr)
+    return 1
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    map_no = "1"
+    check_only = "--check" in args
+    if check_only:
+        args.remove("--check")
+    if "--map" in args:
+        i = args.index("--map")
+        map_no = args[i + 1].lstrip("#")
+        del args[i : i + 2]
+    if len(args) != 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    ticket, gist = args[0].lstrip("#"), " ".join(args[1].split())
+    if len(gist) > MAX_GIST:
+        return fail(f"gist is {len(gist)} chars (max {MAX_GIST}); cut it to one sentence, the ticket holds the detail")
+
+    t = api(f"issues/{ticket}")
+    if t["state"] != "closed" and not check_only:
+        return fail(f"#{ticket} is still open; post the resolution comment and close it first")
+
+    body = norm(api(f"issues/{map_no}")["body"])
+    url = f"{WEB}/{ticket}"
+    # Only the Decisions section counts: Notes and Out of scope may link the ticket too.
+    m = re.search(r"^## Decisions so far\n(.*?)(?=^## |\Z)", body, flags=re.M | re.S)
+    if m and re.search(rf"^- \[[^\n]*\]\({re.escape(url)}\)", m.group(1), flags=re.M):
+        return fail(f"#{ticket} is already in Decisions so far; edit that line with scripts/issue-body")
+
+    new, ticked = re.subn(rf"^- \[ \] #{ticket}\b", f"- [x] #{ticket}", body, flags=re.M)
+    if not ticked and not re.search(rf"^- \[[xX]\] #{ticket}\b", body, flags=re.M):
+        return fail(f"#{ticket} is not in map #{map_no}'s task list")
+
+    lines = new.split("\n")
+    try:
+        start = lines.index("## Decisions so far")
+    except ValueError:
+        return fail(f"map #{map_no} has no '## Decisions so far' heading")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    insert = end
+    while insert > start + 1 and not lines[insert - 1].strip():
+        insert -= 1
+    line = f"- [{t['title']}]({url}): {gist}"
+    lines.insert(insert, line)
+    new = "\n".join(lines)
+    if check_only:
+        print(f"#{ticket}: gist and map #{map_no} check out")
+        return 0
+
+    if norm(api(f"issues/{map_no}")["body"]) != body:
+        return fail(f"map #{map_no} changed while this ran; run it again")
+    if ticked:
+        print(f"ticked #{ticket}")
+    print(f"+ {line}")
+    subprocess.run(
+        ["fj", "issue", "edit", map_no, "body", "--", new],
+        cwd=REPO_ROOT,
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    if norm(api(f"issues/{map_no}")["body"]) != new:
+        return fail(f"map #{map_no}: write did not stick; read it back and compare")
+    print(f"map #{map_no}: written and verified")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

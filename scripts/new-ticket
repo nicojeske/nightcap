@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Create a wayfinder ticket as a child of the map, fully wired.
+
+    scripts/new-ticket <type> "<title>" <body-file> [--blocked-by N,N] [--blocks N,N] [--map N] [--dry-run]
+
+<type> is research, prototype, grilling or task. <body-file> holds the ticket's own
+text (its `## Question` section); the script adds the `Part of #<map>` and
+`Blocked by:` lines above it. Then it creates the issue, labels it
+`wayfinder:<type>`, wires native dependencies both ways, adds the new number to the
+`Blocked by:` line of every ticket it --blocks, and lists it in the map's task list:
+just above the first ticket it blocks, otherwise after the last ticket.
+
+Everything is checked before anything is written. Progress goes to stderr; stdout
+is only the new issue number, so `n=$(scripts/new-ticket ...)` works. With
+--dry-run it checks and prints the plan, and writes nothing.
+"""
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+
+# Read calls send fj's token (stored by `fj auth`, never printed), so they keep working if the repo goes private.
+def _install_auth() -> None:
+    import os
+    keys = os.path.expanduser("~/.local/share/forgejo-cli/keys.json")
+    token = json.load(open(keys))["hosts"]["git.nicojeske.de"]["token"]
+    opener = urllib.request.build_opener()
+    opener.addheaders = [("Authorization", f"token {token}")]
+    urllib.request.install_opener(opener)
+
+
+_install_auth()
+
+API = "https://git.nicojeske.de/api/v1/repos/nicojeske/nightcap"
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+TYPES = ("research", "prototype", "grilling", "task")
+TASK = re.compile(r"^- \[([ xX])\] #(\d+)\b")
+BLOCKED = re.compile(r"^Blocked by: (.*)$", re.M)
+
+
+def api(path: str):
+    with urllib.request.urlopen(f"{API}/{path}") as r:
+        return json.load(r)
+
+
+def norm(text: str) -> str:
+    return (text or "").replace("\r\n", "\n").rstrip("\n")
+
+
+def log(msg: str) -> None:
+    print(msg, file=sys.stderr)
+
+
+def fj(*args: str) -> str:
+    """Run fj; return stdout+stderr (fj prints some results, like `created issue #N`, to stderr)."""
+    r = subprocess.run(["fj", *args], cwd=REPO_ROOT, capture_output=True, text=True)
+    out = r.stdout + r.stderr
+    if r.returncode != 0:
+        raise RuntimeError(f"fj {' '.join(args[:3])} failed: {out.strip()}")
+    return out
+
+
+def numbers(value: str) -> list[int]:
+    return [int(x.strip().lstrip("#")) for x in value.split(",") if x.strip()]
+
+
+def with_blocker(body: str, n: int) -> str:
+    """Add #n to a ticket body's `Blocked by:` line, creating the line under `Part of` if missing."""
+    m = BLOCKED.search(body)
+    if m:
+        old = m[1].strip()
+        new = f"#{n}" if old.lower() in ("", "none") else f"{old}, #{n}"
+        return body[: m.start(1)] + new + body[m.end(1) :]
+    lines = body.split("\n")
+    at = 1 if lines and lines[0].startswith("Part of #") else 0
+    lines.insert(at, f"Blocked by: #{n}")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    opts = {"--blocked-by": "", "--blocks": "", "--map": "1"}
+    dry = "--dry-run" in args
+    if dry:
+        args.remove("--dry-run")
+    for flag in opts:
+        if flag in args:
+            i = args.index(flag)
+            if i + 1 >= len(args):
+                log(f"{flag} needs a value")
+                return 2
+            opts[flag] = args[i + 1]
+            del args[i : i + 2]
+    if len(args) != 3:
+        log(__doc__)
+        return 2
+    kind, title, body_path = args[0], " ".join(args[1].split()), pathlib.Path(args[2])
+    map_no = int(opts["--map"].lstrip("#"))
+    blocked_by, blocks = numbers(opts["--blocked-by"]), numbers(opts["--blocks"])
+
+    # --- check everything before writing anything ---
+    if kind not in TYPES:
+        log(f"type must be one of {', '.join(TYPES)}, not {kind!r}")
+        return 2
+    if not body_path.is_file():
+        log(f"no body file {body_path}")
+        return 2
+    text = norm(body_path.read_text()).lstrip("\n")
+    if not text:
+        log(f"{body_path} is empty")
+        return 2
+    if re.search(r"^(Part of #|Blocked by:)", text, re.M):
+        log(f"{body_path} already has a 'Part of' or 'Blocked by:' line; leave them out, the script adds them")
+        return 2
+
+    map_body = norm(api(f"issues/{map_no}")["body"])
+    lines = map_body.split("\n")
+    tasks = [(i, int(m[2]), m[1] != " ") for i, line in enumerate(lines) if (m := TASK.match(line))]
+    if not tasks:
+        log(f"map #{map_no} has no task list")
+        return 1
+    listed = {n: (i, done) for i, n, done in tasks}
+    for line in lines:
+        m = re.match(r"^- \[[ xX]\] #\d+ (.*) \(`\w+`\)$", line)
+        if m and m[1] == title:
+            log(f"map #{map_no} already lists a ticket titled {title!r}")
+            return 1
+
+    others = {}
+    for n in blocked_by + blocks:
+        try:
+            others[n] = api(f"issues/{n}")
+        except urllib.error.HTTPError:
+            log(f"#{n} does not exist")
+            return 1
+    for n in blocks:
+        if others[n]["state"] != "open":
+            log(f"#{n} is closed; a new ticket can't block it")
+            return 1
+        if n not in listed:
+            log(f"#{n} is not in map #{map_no}'s task list")
+            return 1
+
+    header = f"Part of #{map_no}\nBlocked by: " + (", ".join(f"#{n}" for n in blocked_by) or "none")
+    full_body = f"{header}\n\n{text}\n"
+    targets = [listed[n][0] for n in blocks]
+    insert_at = min(targets) if targets else tasks[-1][0] + 1
+    anchor = lines[insert_at] if insert_at < len(lines) else "(end of map)"
+
+    plan = [
+        f"create '{title}' labelled wayfinder:{kind}",
+        *(f"depend: new ticket blocked by #{n}" for n in blocked_by),
+        *(f"depend: #{n} blocked by new ticket, and its 'Blocked by:' line gains it" for n in blocks),
+        f"map #{map_no}: list it " + (f"above: {anchor}" if targets else "after the last ticket"),
+    ]
+    if dry:
+        log("dry run, nothing written. Would:")
+        for p in plan:
+            log(f"  - {p}")
+        log("\nbody:\n" + full_body)
+        return 0
+
+    # --- write ---
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+        f.write(full_body)
+    out = fj("issue", "create", title, "--no-template", "--body-file", f.name)
+    pathlib.Path(f.name).unlink()
+    m = re.search(r"created issue #(\d+)", out)
+    if not m:
+        log(f"could not read the new issue number from fj's output; find it on the tracker:\n{out}")
+        return 1
+    new = int(m[1])
+    log(f"created #{new}: {title}")
+
+    done = [f"created #{new}"]
+    try:
+        fj("issue", "edit", str(new), "labels", "--add", f"wayfinder:{kind}")
+        done.append("labelled")
+        for n in blocked_by:
+            fj("issue", "depend", "add", str(new), str(n))
+            done.append(f"blocked by #{n}")
+        for n in blocks:
+            fj("issue", "depend", "add", str(n), str(new))
+            body = norm(api(f"issues/{n}")["body"])
+            fj("issue", "edit", str(n), "body", "--", with_blocker(body, new))
+            done.append(f"blocks #{n}")
+
+        live = norm(api(f"issues/{map_no}")["body"])
+        if live != map_body:
+            raise RuntimeError(f"map #{map_no} changed while this ran; add `- [ ] #{new} {title} (`{kind}`)` by hand")
+        lines.insert(insert_at, f"- [ ] #{new} {title} (`{kind}`)")
+        new_map = "\n".join(lines)
+        fj("issue", "edit", str(map_no), "body", "--", new_map)
+        if norm(api(f"issues/{map_no}")["body"]) != new_map:
+            raise RuntimeError(f"map #{map_no}: write did not stick; read it back and compare")
+        done.append(f"listed on map #{map_no}")
+    except RuntimeError as e:
+        log(f"stopped part-way. Done: {', '.join(done)}.\n{e}")
+        print(new)
+        return 1
+
+    log(f"#{new}: {', '.join(done[1:])}")
+    print(new)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

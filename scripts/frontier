@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Show the wayfinder map's tickets and its frontier.
+
+    scripts/frontier [map-issue] [--map]      (default map: #1)
+
+With --map it first prints the map's raw body, so one call loads the whole map.
+
+Lists every open ticket in the map's task list, in map order, with its type,
+assignee and open blockers. The frontier is the open tickets with no open blocker
+and no assignee; the first one in map order is the one to claim. Also warns when
+the map's checkboxes disagree with the tickets' state, or when an open issue says
+`Part of #<map>` but is missing from the task list.
+"""
+import json
+import re
+import sys
+import urllib.request
+
+# Read calls send fj's token (stored by `fj auth`, never printed), so they keep working if the repo goes private.
+def _install_auth() -> None:
+    import os
+    keys = os.path.expanduser("~/.local/share/forgejo-cli/keys.json")
+    token = json.load(open(keys))["hosts"]["git.nicojeske.de"]["token"]
+    opener = urllib.request.build_opener()
+    opener.addheaders = [("Authorization", f"token {token}")]
+    urllib.request.install_opener(opener)
+
+
+_install_auth()
+
+API = "https://git.nicojeske.de/api/v1/repos/nicojeske/nightcap"
+USER = "nicojeske"  # `fj whoami` fails: the fj token lacks the read:user scope
+TASK = re.compile(r"^- \[([ xX])\] #(\d+)\b")
+
+
+def api(path: str):
+    with urllib.request.urlopen(f"{API}/{path}") as r:
+        return json.load(r)
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    show_map = "--map" in args
+    if show_map:
+        args.remove("--map")
+    map_no = int(args[0].lstrip("#")) if args else 1
+    map_issue = api(f"issues/{map_no}")
+    if show_map:
+        print(map_issue["body"].replace("\r\n", "\n").rstrip("\n"))
+        print("\n" + "=" * 72 + "\n")
+    order = [(int(m[2]), m[1] != " ") for line in map_issue["body"].splitlines() if (m := TASK.match(line))]
+
+    open_issues = {}
+    page = 1
+    while batch := api(f"issues?state=open&type=issues&limit=50&page={page}"):
+        open_issues.update({i["number"]: i for i in batch})
+        page += 1
+
+    warnings = []
+    listed = {n for n, _ in order}
+    for n, i in sorted(open_issues.items()):
+        if n not in listed and re.search(rf"Part of #{map_no}\b", i.get("body") or ""):
+            warnings.append(f"#{n} says 'Part of #{map_no}' but is not in the map's task list")
+
+    rows, frontier = [], []
+    for n, checked in order:
+        i = open_issues.get(n)
+        if i is None:
+            if not checked:
+                warnings.append(f"#{n} is closed but unchecked on the map")
+            continue
+        if checked:
+            warnings.append(f"#{n} is open but checked on the map")
+        kind = next((l["name"].split(":", 1)[1] for l in i["labels"] if l["name"].startswith("wayfinder:")), "?")
+        who = ",".join(a["login"] for a in i.get("assignees") or []) or "-"
+        blockers = [d["number"] for d in api(f"issues/{n}/dependencies") if d["state"] == "open"]
+        blocked = "blocked by " + ", ".join(f"#{b}" for b in blockers) if blockers else ""
+        if not blockers and who == "-":
+            frontier.append(n)
+        rows.append(f"#{n:<4} {kind:<10} {who:<10} {blocked:<22} {i['title']}")
+
+    print(f"Map #{map_no}: {len(rows)} open tickets (map order)")
+    print("\n".join(rows) or "  (none)")
+    for w in warnings:
+        print(f"warning: {w}")
+    if frontier:
+        first = frontier[0]
+        print(f"\nFrontier: {', '.join(f'#{n}' for n in frontier)}")
+        print(f"Claim the first: fj issue assign {first} {USER}")
+    else:
+        print("\nFrontier is empty: every open ticket is blocked or claimed.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

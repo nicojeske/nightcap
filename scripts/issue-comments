@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Print an issue's comments as raw markdown (no `> ` quoting, unlike `fj issue view N comments`).
+
+    scripts/issue-comments <issue> [--last N]
+
+Each comment is headed `--- <login> <date> (comment <id>)`. Reads the API with fj's token.
+"""
+import json
+import sys
+import urllib.request
+
+# Read calls send fj's token (stored by `fj auth`, never printed), so they keep working if the repo goes private.
+def _install_auth() -> None:
+    import os
+    keys = os.path.expanduser("~/.local/share/forgejo-cli/keys.json")
+    token = json.load(open(keys))["hosts"]["git.nicojeske.de"]["token"]
+    opener = urllib.request.build_opener()
+    opener.addheaders = [("Authorization", f"token {token}")]
+    urllib.request.install_opener(opener)
+
+
+_install_auth()
+
+API = "https://git.nicojeske.de/api/v1/repos/nicojeske/nightcap"
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    last = None
+    if "--last" in args:
+        i = args.index("--last")
+        last = int(args[i + 1])
+        del args[i : i + 2]
+    if len(args) != 1:
+        print(__doc__, file=sys.stderr)
+        return 2
+    issue = args[0].lstrip("#")
+    # This endpoint ignores limit/page and always returns every comment.
+    with urllib.request.urlopen(f"{API}/issues/{issue}/comments") as r:
+        comments = json.load(r)
+    shown = comments[-last:] if last else comments
+    print(f"#{issue}: {len(comments)} comments" + (f", last {len(shown)} shown" if last else ""))
+    for c in shown:
+        body = c["body"].replace("\r\n", "\n").rstrip("\n")
+        print(f"\n--- {c['user']['login']} {c['created_at'][:10]} (comment {c['id']})\n{body}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

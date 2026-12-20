@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Read and write a Forgejo issue body (e.g. the wayfinder map) without clobbering
+someone else's edit.
+
+    scripts/issue-body get <issue> <file>   raw body -> <file>, plus <file>.orig as the base
+    scripts/issue-body put <issue> <file>   write <file> back, if the live body still equals <file>.orig
+
+`put` prints the diff it writes, refuses (exit 1) if the issue changed since `get`
+(re-run `get` and reapply your edit), and verifies the write by reading it back.
+Reads use the API with fj's token; the write goes through `fj`, which holds the token.
+"""
+import difflib
+import json
+import pathlib
+import subprocess
+import sys
+import urllib.request
+
+# Read calls send fj's token (stored by `fj auth`, never printed), so they keep working if the repo goes private.
+def _install_auth() -> None:
+    import os
+    keys = os.path.expanduser("~/.local/share/forgejo-cli/keys.json")
+    token = json.load(open(keys))["hosts"]["git.nicojeske.de"]["token"]
+    opener = urllib.request.build_opener()
+    opener.addheaders = [("Authorization", f"token {token}")]
+    urllib.request.install_opener(opener)
+
+
+_install_auth()
+
+API = "https://git.nicojeske.de/api/v1/repos/nicojeske/nightcap"
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def norm(text: str) -> str:
+    return text.replace("\r\n", "\n").rstrip("\n")
+
+
+def fetch_body(issue: str) -> str:
+    with urllib.request.urlopen(f"{API}/issues/{issue}") as r:
+        return norm(json.load(r)["body"])
+
+
+def diff(a: str, b: str, a_name: str, b_name: str) -> str:
+    return "".join(
+        difflib.unified_diff(
+            (a + "\n").splitlines(keepends=True),
+            (b + "\n").splitlines(keepends=True),
+            a_name,
+            b_name,
+            n=0,
+        )
+    )
+
+
+def get(issue: str, path: pathlib.Path) -> None:
+    body = fetch_body(issue)
+    path.write_text(body + "\n")
+    pathlib.Path(f"{path}.orig").write_text(body + "\n")
+    print(f"#{issue}: {len(body.splitlines())} lines -> {path} (base: {path}.orig)")
+
+
+def put(issue: str, path: pathlib.Path) -> int:
+    orig_path = pathlib.Path(f"{path}.orig")
+    if not orig_path.exists():
+        print(f"no {orig_path}: run `scripts/issue-body get {issue} {path}` first", file=sys.stderr)
+        return 2
+    orig = norm(orig_path.read_text())
+    new = norm(path.read_text())
+    live = fetch_body(issue)
+    if live != orig:
+        print(f"#{issue} changed since your get; nothing written. Their change:", file=sys.stderr)
+        print(diff(orig, live, "your base", "live"), file=sys.stderr)
+        print(f"Re-run get, reapply your edit, then put again.", file=sys.stderr)
+        return 1
+    if new == orig:
+        print(f"#{issue}: no change")
+        return 0
+    print(diff(orig, new, "before", "after"), end="")
+    subprocess.run(
+        ["fj", "issue", "edit", issue, "body", "--", new],
+        cwd=REPO_ROOT,
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    if fetch_body(issue) != new:
+        print(f"#{issue}: write did not stick; read it back and compare", file=sys.stderr)
+        return 1
+    orig_path.write_text(new + "\n")
+    print(f"#{issue}: written and verified")
+    return 0
+
+
+def main() -> int:
+    if len(sys.argv) != 4 or sys.argv[1] not in ("get", "put"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    cmd, issue, path = sys.argv[1], sys.argv[2].lstrip("#"), pathlib.Path(sys.argv[3])
+    if cmd == "get":
+        get(issue, path)
+        return 0
+    return put(issue, path)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
