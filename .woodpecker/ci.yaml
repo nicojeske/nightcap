@@ -1,0 +1,97 @@
+# Nightcap CI: lint, unit tests and the Linux build of the Cargo workspace, a compile-only
+# Windows cross-build (x86_64-pc-windows-gnu with mingw-w64), and lint plus offline tests
+# of the e2e/ Python. The end-to-end checks (e2e/run) need a GPU, a session or the VM, so
+# they run on the owner's PC only.
+# The image is built from ci/Dockerfile; see there for how to bump it (one place: &image).
+when:
+  - event: push
+    branch: main
+  - event: pull_request
+  # "Run pipeline" in Woodpecker, e.g. after bumping the CI image.
+  - event: manual
+
+steps:
+  # Downloads every crate once, for both targets; the cargo steps after it run --frozen,
+  # so parallel steps never write the shared CARGO_HOME at the same time.
+  - name: fetch
+    image: &image git.nicojeske.de/nicojeske/nightcap-ci:2026.12.20@sha256:4cfc8f7b0b731d4e4d68960d4447d41d2d7872d3a44f605bedb6ad62c64b1996
+    environment: &cargo
+      # On the shared workspace volume, so the crate cache survives between steps.
+      CARGO_HOME: /woodpecker/cargo-home
+    commands:
+      - cargo fetch --locked
+
+  - name: fmt
+    image: *image
+    depends_on: []
+    commands:
+      - cargo fmt --all --check
+
+  # The Linux chain runs in sequence: its steps share target/.
+  - name: clippy
+    image: *image
+    depends_on: [fetch]
+    environment: *cargo
+    commands:
+      - cargo clippy --workspace --all-targets --frozen -- -D warnings
+    backend_options: &big
+      # The steps namespace allows at most 6Gi a container and a limit at most 1.5x the
+      # request (ArgoCD: apps/woodpecker/templates/steps-namespace.yaml).
+      kubernetes:
+        resources:
+          requests: { memory: 4Gi }
+          limits: { memory: 6Gi }
+
+  - name: test
+    image: *image
+    depends_on: [clippy]
+    environment: *cargo
+    commands:
+      - cargo test --workspace --frozen
+    backend_options: *big
+
+  - name: build
+    image: *image
+    depends_on: [test]
+    environment: *cargo
+    commands:
+      - cargo build --workspace --frozen
+    backend_options: *big
+
+  # Compile-only: Windows-only code (the windows crate, WGC, WASAPI) must build and pass
+  # clippy. Its own target dir, so it runs alongside the Linux chain.
+  - name: windows
+    image: *image
+    depends_on: [fetch]
+    environment:
+      CARGO_HOME: /woodpecker/cargo-home
+      CARGO_TARGET_DIR: target/windows
+    commands:
+      - cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu --frozen -- -D warnings
+      - cargo build --workspace --target x86_64-pc-windows-gnu --frozen
+    backend_options: *big
+
+  - name: e2e-lint
+    image: *image
+    depends_on: []
+    environment:
+      UV_CACHE_DIR: /woodpecker/uv-cache
+    commands:
+      - cd e2e
+      - uv sync --locked
+      # nightcap-standin has no .py extension, so ruff only covers it when named.
+      - uv run --locked ruff check . standin/linux/nightcap-standin
+      - uv run --locked ruff format --check . standin/linux/nightcap-standin
+
+  # The offline tests only: `session` and `vm` need the owner's GPU, a session or the VM.
+  # test_fakeapp.py builds fakeapp itself, so this waits for the Linux build.
+  - name: e2e-test
+    image: *image
+    depends_on: [build, e2e-lint]
+    environment:
+      CARGO_HOME: /woodpecker/cargo-home
+      CARGO_NET_OFFLINE: "true"
+      UV_CACHE_DIR: /woodpecker/uv-cache
+    commands:
+      - cd e2e
+      - uv run --locked pytest -m 'not session and not vm'
