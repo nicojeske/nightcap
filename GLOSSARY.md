@@ -19,7 +19,7 @@ A **Game** the user told Nightcap never to record.
 _Avoid_: Blacklisted game, excluded game, ignored game
 
 **Buffer**:
-The footage Nightcap keeps on disk: the most recent minutes, up to a set length and size, with the oldest deleted first.
+The footage Nightcap keeps on disk, one for all **Games** on the PC: the most recent footage, up to a set length of footage and a set size, with the oldest deleted first. Footage leaves the Buffer only when newer footage pushes it out, never because it is old.
 _Avoid_: Replay buffer, ring buffer, cache
 
 **Track**:
