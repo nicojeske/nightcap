@@ -1,0 +1,210 @@
+"""The real-desktop overhead run's pure parts, without Steam, games or the desktop: the recording setting in
+localconfig.vdf, the restore journal, the pass order, MangoHud's log, the budget and the condition checks."""
+
+import os
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from nightcap_e2e import mangohud, overhead, realsteam, uinput
+
+LOCALCONFIG = """"UserLocalConfigStore"
+{
+\t"Broadcast"
+\t{
+\t\t"BackgroundRecordMode"\t\t"7"
+\t}
+\t"GameRecording"
+\t{
+\t\t"BackgroundRecordMode"\t\t"1"
+\t\t"VideoBitRate"\t\t"preset_default"
+\t\t"MarkerKey"\t\t"KEY_PAD_MINUS"
+\t}
+}
+"""
+
+
+def test_the_recording_setting_is_read_and_switched_inside_game_recording_only():
+    assert realsteam.record_mode(LOCALCONFIG) == "1"
+    off = realsteam.with_record_mode(LOCALCONFIG, "0")
+    assert realsteam.record_mode(off) == "0"
+    assert '"Broadcast"\n\t{\n\t\t"BackgroundRecordMode"\t\t"7"' in off  # another block's key of the same name
+    assert off.replace('"BackgroundRecordMode"\t\t"0"', '"BackgroundRecordMode"\t\t"1"') == LOCALCONFIG
+    with pytest.raises(ValueError):
+        realsteam.with_record_mode('"UserLocalConfigStore"\n{\n}\n', "0")
+
+
+def test_set_record_mode_keeps_the_rest_of_the_file_and_its_mode(tmp_path: Path):
+    f = tmp_path / "localconfig.vdf"
+    f.write_text(LOCALCONFIG)
+    f.chmod(0o755)
+    realsteam.set_record_mode(f, "0")
+    assert realsteam.record_mode(f.read_text()) == "0"
+    assert f.stat().st_mode & 0o777 == 0o755
+    assert not list(tmp_path.glob("*.nc-tmp"))
+
+
+def test_the_account_is_the_most_recent_login(tmp_path: Path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/loginusers.vdf").write_text(
+        '"users"\n{\n\t"76561198000000001"\n\t{\n\t\t"AccountName"\t\t"a"\n\t\t"MostRecent"\t\t"0"\n\t}\n'
+        '\t"76561198075727628"\n\t{\n\t\t"AccountName"\t\t"b"\n\t\t"MostRecent"\t\t"1"\n\t}\n}\n'
+    )
+    assert realsteam.account_id(tmp_path) == "115461900"
+
+
+class FakeSteam:
+    def __init__(self):
+        self.calls = []
+
+    def shutdown(self):
+        self.calls.append("shutdown")
+
+    def start(self, *a, **k):
+        self.calls.append("start")
+
+
+def test_restore_puts_the_setting_back_and_steam_as_it_was(tmp_path: Path):
+    f = tmp_path / "localconfig.vdf"
+    f.write_text(realsteam.with_record_mode(LOCALCONFIG, "0"))
+    j = realsteam.Journal(tmp_path / "restore.json")
+    j.write({"localconfig": str(f), "record_mode": "1", "steam_was_running": True, "appids": []})
+    steam = FakeSteam()
+    assert overhead.restore(steam, j)
+    assert realsteam.record_mode(f.read_text()) == "1"
+    assert steam.calls == ["shutdown", "start"]
+    assert j.read() is None and overhead.restore(steam, j) is None
+
+    j.write({"localconfig": str(f), "record_mode": "0", "steam_was_running": False, "appids": []})
+    steam = FakeSteam()
+    overhead.restore(steam, j)
+    assert steam.calls == ["shutdown"]  # Steam was closed: it stays closed
+    assert realsteam.record_mode(f.read_text()) == "0"
+
+
+@pytest.mark.parametrize("conditions", [["off", "steam"], ["off", "steam", "nightcap"]])
+def test_the_plan_switches_steam_recording_at_most_once_per_round(conditions):
+    passes = overhead.plan(["cs2", "wukong"], conditions, 3)
+    assert len(passes) == 2 * 3 * len(conditions)
+    for b in ("cs2", "wukong"):
+        for r in (1, 2, 3):
+            assert sorted(c for bb, rr, c in passes if (bb, rr) == (b, r)) == sorted(conditions)
+    assert overhead.switches(passes) <= 6
+    # no condition always runs first in its group
+    firsts = {
+        next(c for bb, rr, c in passes if (bb, rr) == (b, r) and c != "steam") for b in ("cs2",) for r in (1, 2, 3)
+    }
+    assert len(firsts) == len(conditions) - 1
+
+
+def mangohud_csv(path: Path, frametimes_ms: list[float]) -> Path:
+    rows = ["os,cpu,gpu", "CachyOS,cpu,gpu", "fps,frametime,cpu_load,elapsed"]
+    t = 0
+    for ft in frametimes_ms:
+        t += int(ft * 1e6)
+        rows.append(f"{1000 / ft:.3f},{ft},10,{t}")
+    path.write_text("\n".join(rows) + "\n")
+    return path
+
+
+def test_mangohud_log_gives_average_fps_and_the_1_percent_low(tmp_path: Path):
+    ft = [50.0] + [4.0] * 990 + [10.0] * 10  # a first frame from before the log, 1 % of frames at 10 ms
+    s = mangohud.stats(mangohud.frametimes(mangohud_csv(tmp_path / "x.csv", ft)))
+    assert s["frames"] == 1000
+    assert s["avg_fps"] == pytest.approx(1000 / np.mean([4.0] * 990 + [10.0] * 10), abs=0.01)
+    assert 100 <= s["low1_fps"] <= 250
+
+
+def test_mangohud_env_hides_the_hud_and_logs_every_frame(tmp_path: Path):
+    cfg = mangohud.env(tmp_path)["MANGOHUD_CONFIG"].split(",")
+    assert {"no_display", "control=mangohud-%p", "log_interval=0", f"output_folder={tmp_path}"} <= set(cfg)
+
+
+def results(off, steam, nightcap=None, bench="cs2"):
+    out = []
+    for cond, runs in (("off", off), ("steam", steam), ("nightcap", nightcap)):
+        for avg, low in runs or []:
+            out.append({"benchmark": bench, "condition": cond, "avg_fps": avg, "low1_fps": low})
+    return out
+
+
+def lines(rs, conditions):
+    return {name: (status, summary) for status, _, name, summary in overhead.judge(rs, ["cs2"], conditions)}
+
+
+def test_without_nightcap_steam_is_the_reference_and_the_budget_is_skipped():
+    rs = results(off=[(400, 200), (404, 202), (398, 199)], steam=[(380, 180), (382, 181), (379, 178)])
+    j = lines(rs, ["off", "steam"])
+    assert j["cost.steam"][0] == "NOTE" and "(-5.0 %" in j["cost.steam"][1]
+    assert j["parity.steam"][0] == "SKIP"
+
+
+def test_nightcap_meets_the_budget_within_the_noise_of_the_off_runs():
+    off = [(400, 200), (404, 202), (398, 199)]  # avg spread 1.5 %, 1% low spread 1.5 %
+    rs = results(off, steam=[(390, 190)] * 3, nightcap=[(386, 188)] * 3)  # -1.0 % vs Steam: within the noise
+    j = lines(rs, ["off", "steam", "nightcap"])
+    assert j["ceiling.nightcap"][0] == "PASS"
+    assert j["parity.steam"][0] == "PASS"
+
+
+def test_nightcap_misses_parity_beyond_the_noise_and_the_ceiling_beyond_5_percent():
+    off = [(400, 200), (401, 200), (400, 201)]  # spread under 1 %: the 1 % floor applies
+    rs = results(off, steam=[(395, 198)] * 3, nightcap=[(375, 196)] * 3)
+    j = lines(rs, ["off", "steam", "nightcap"])
+    assert j["parity.steam"][0] == "MISS"  # -5 % vs Steam
+    assert j["ceiling.nightcap"][0] == "MISS"  # -6.3 % avg vs off
+    assert overhead.noise(rs, "cs2", "avg_fps") == overhead.NOISE_FLOOR
+
+
+def test_conditions_hold_only_when_steam_wrote_footage_in_its_passes_alone():
+    good = [
+        {"benchmark": "cs2", "round": 1, "condition": "off", "steam_footage_mb": 0},
+        {"benchmark": "cs2", "round": 1, "condition": "steam", "steam_footage_mb": 90.5},
+        {"benchmark": "cs2", "round": 1, "condition": "nightcap", "steam_footage_mb": 0, "nightcap_footage_mb": 88},
+    ]
+    assert overhead.verify_conditions(good) == []
+    bad = [
+        {"benchmark": "cs2", "round": 2, "condition": "off", "steam_footage_mb": 12},
+        {"benchmark": "cs2", "round": 2, "condition": "steam", "steam_footage_mb": 0},
+        {"benchmark": "cs2", "round": 2, "condition": "nightcap", "steam_footage_mb": 0, "nightcap_footage_mb": 0},
+    ]
+    assert len(overhead.verify_conditions(bad)) == 3
+
+
+def test_footage_counts_only_files_written_in_the_window(tmp_path: Path):
+    old, new = tmp_path / "bg_730_1/chunk-old.m4s", tmp_path / "bg_730_1/chunk-new.m4s"
+    old.parent.mkdir()
+    old.write_bytes(b"x" * 1000)
+    new.write_bytes(b"x" * 500)
+    now = time.time()
+    os.utime(old, (now - 100, now - 100))
+    assert overhead.footage_bytes([tmp_path, tmp_path / "missing"], now - 10) == 500
+
+
+def test_the_virtual_mouse_maps_desktop_pixels_onto_its_range():
+    box = (0, 0, 5120, 2520)
+    assert uinput.to_abs(0, 0, box) == (0, 0)
+    assert uinput.to_abs(5119, 2519, box) == (uinput.ABS_MAX, uinput.ABS_MAX)
+    x, y = uinput.to_abs(2560, 720, box)
+    assert abs(x - uinput.ABS_MAX / 2) < 5 and abs(y - 720 / 2519 * uinput.ABS_MAX) < 2
+
+
+def test_cs2_counts_as_in_game_only_from_this_launch_on():
+    from datetime import datetime
+
+    log = (
+        "12/21 01:34:14 ChangeGameUIState: CSGO_GAME_UI_STATE_INVALID -> CSGO_GAME_UI_STATE_MAINMENU\n"
+        "12/21 01:34:37 ChangeGameUIState: CSGO_GAME_UI_STATE_LOADINGSCREEN -> CSGO_GAME_UI_STATE_INGAME\n"
+    )
+    assert overhead.ingame_since(log, datetime(2026, 12, 21, 1, 34, 30))
+    assert not overhead.ingame_since(log, datetime(2026, 12, 21, 1, 35, 0))
+    assert overhead.ingame_since(log.replace("12/21", "12/31"), datetime(2027, 1, 1, 0, 0, 0)) is False
+
+
+def test_only_the_reaper_itself_counts_as_the_game():
+    reaper = b"/home/u/.local/share/Steam/steamrt64/reaper\x00SteamLaunch\x00AppId=730\x00--\x00cs2.sh\x00"
+    client = b"steam-runtime-launch-client\x00--alongside-steam\x00--\x00" + reaper
+    assert realsteam.REAPER.search(reaper).group(1) == b"730"
+    assert realsteam.REAPER.search(client) is None

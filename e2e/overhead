@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# The real-desktop overhead run: see `e2e/overhead --help`. It takes the owner's desktop over: ask first.
+exec uv run --quiet --project "$(dirname "$(realpath "$0")")" python -m nightcap_e2e.overhead "$@"

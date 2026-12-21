@@ -1,0 +1,47 @@
+# Manual checks
+
+Some things the validation environment can't check: a real voice call, a real Windows PC with an NVIDIA GPU, a real evening of play. The owner does these by hand before the MVP ships, and again when a change touches what they cover. The agent-driven real-desktop overhead run is listed here too, because it needs the owner's OK and an idle desktop.
+
+Report each result as a comment on the build issue or PRD it belongs to: what you did, what you saw, and the folder of the Recording if something was wrong. Feature checks that need the real desktop (the Marker hotkey with the Steam overlay open, in a raw-input game; an elevated or anti-cheat game on Windows) come with their build issues and are added here as those issues land.
+
+## Linux: the overhead run (agent-driven)
+
+Decided in "How much overhead may Nightcap add, and how is it measured?" (nicojeske/nightcap#13). The agent runs it after asking you. Close your games first, let Steam's downloads finish, and leave the desktop alone while it runs: about 45 minutes for off vs. Steam recording, about 60 with Nightcap. It brings the games to the front and presses keys and clicks in the Wukong tool: a key you press, or a window you raise, while it runs can throw a pass off.
+
+```
+e2e/overhead --nightcap "<command that starts Nightcap>" --nightcap-root <its root>
+```
+
+It runs the CS2 FPS Benchmark workshop map and the Black Myth: Wukong Benchmark Tool, 3 rounds each of recording off / Steam recording / Nightcap. It switches Steam recording by restarting Steam, clicks the Wukong Start button with a virtual mouse, and at the end puts Steam recording back as you had it. If the run is killed hard, `e2e/overhead --restore` puts Steam back. The report lands in `$NC_E2E_ROOT/overhead/<timestamp>/report.md`. The budget is informative: a `MISS` is a finding, not a blocker.
+
+Needs, once: CS2 and the Wukong Benchmark Tool installed in a Steam library, and a subscription to the CS2 FPS Benchmark workshop map. The Wukong tool's settings are in `b1/Saved/Config/Windows/GameUserSettings.ini` (`UISettingData`): VSync off and the frame rate uncapped are its defaults; frame generation (`InsertFrame`) was turned off there on 2026-12-21, so the frame times are rendered frames.
+
+## Linux and Windows: a real Discord call
+
+The e2e run fakes voice chat with a stand-in named `Discord`. This check uses the real one.
+
+1. Start Nightcap with its default Track setup. Join a Discord voice channel with at least one friend who talks.
+2. Play any Game for about 5 minutes. Talk yourself, let the friend talk, and play some music in a browser or player.
+3. Open the Recording in SteamReplay (a volume per Track) or with `ffprobe` and a player that picks audio streams (`mpv --aid=N`).
+
+Pass when:
+
+- the **Voice track** holds the friend and nothing else: no game sound, no music, not your own voice coming back;
+- the **Mic track** holds your voice, at a normal level, without the friend's voice leaking in through your headset;
+- the **Game track** holds the game only, and the **Other track** the music;
+- the **Mix** holds all of them, and nobody is heard twice (no echo between the Voice track and the Mix).
+
+Note the Discord build (stable, Canary, browser, Vesktop) and, on Linux, whether it ran as a Flatpak: those change the process Nightcap has to find.
+
+## Windows: an evening of play
+
+The Windows VM has no GPU, so it gives no overhead numbers and never touches NVENC. This check covers both.
+
+1. Install Nightcap from its installer on the Windows PC (NVIDIA GPU), as a friend would, and let it start with the system.
+2. Play an evening as usual: several Games, at least one fast-paced one, with Nightcap recording in the background and Steam recording off.
+3. Afterwards check that:
+   - **no stutter**: the Games felt as smooth as without Nightcap. If something stuttered, note the Game, when, and whether it went away with Nightcap closed;
+   - **NVENC works**: Nightcap's log names the NVENC encoder, and Task Manager's GPU page shows "Video Encode" load while a Game runs. The footage is H.264 or HEVC from `h264_nvenc` / `hevc_nvenc` (`ffprobe` shows the encoder in the stream's tags, if Nightcap writes it);
+   - **every Game got a Recording**: one `bg_<appid>_<time>` folder per Game run, and SteamReplay lists them.
+
+Report the GPU, the driver version, the Games played, and anything that stuttered.

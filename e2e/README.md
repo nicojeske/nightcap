@@ -2,6 +2,8 @@
 
 Runs on the Linux host only (Python via `uv`). It checks Nightcap end to end without disturbing the owner's desktop. The design is in "How is the validation environment set up?" (nicojeske/nightcap#9). The entry point is **`e2e/run`**; below it sit **the isolated Linux session**, **the Windows VM**, **fakeapp** (the synthetic game) and, until Nightcap exists, **the stand-in recorder** (`standin/`, see its README).
 
+Apart from them, **`e2e/overhead`** is the one script that does disturb the desktop: the real-desktop overhead run, on the owner's own Steam and games, only after asking.
+
 ## e2e/run
 
 ```
@@ -87,6 +89,44 @@ def marker_lands(ev: Evidence):
 - `platforms=("linux",)` limits a check to one platform. A check that crashes counts as failed.
 - A feature that needs a different scenario (two games at once, an `Install=1` launch, attaching to a running game) adds its own step to `run_linux` / `run_windows`, behind a hook or a flag. Keep the default run one game.
 
+## e2e/overhead: the real-desktop overhead run
+
+```
+e2e/overhead [--yes] [--benchmarks cs2,wukong] [--conditions off,steam,nightcap] [--rounds 3]
+             [--nightcap CMD --nightcap-root DIR] [--no-prime] [--warmup S] [--measure S]
+e2e/overhead --probe cs2|wukong     # one unmeasured pass in the running Steam, a screenshot every 5 s
+e2e/overhead --restore              # put back what a run that died hard left changed
+```
+
+Decided in "How much overhead may Nightcap add, and how is it measured?" (nicojeske/nightcap#13). **It takes the owner's desktop over** for about 45 minutes (off vs. Steam recording) or 60 (with Nightcap); `--rounds 1` takes about 17: the agent asks the owner first, every time, and passes `--yes` only after a yes. It refuses while a game runs, and shares `e2e/run`'s lock. `docs/manual-checks.md` says what the owner prepares.
+
+**The protocol.** Two benchmarks, launched through the owner's Steam (`steam -applaunch`, the command-line form of `steam://rungameid/<appid>//<args>`): the CS2 FPS Benchmark workshop map (CS2 730, workshop 3240880604; `-novid -condebug +fps_max 0 +map_workshop <id> de_dust2`: the map is the first of the item's `addoninfo.txt` maps, whose custom config sets the benchmark up and loads `benchmark_mainmap`; the sequence starts when CS2's console log shows the map in game, about 25-45 s after the launch), and the Black Myth: Wukong Benchmark Tool (3132990): a screenshot every 3 s, each screen recognized by a reference crop in `src/nightcap_e2e/refs/` and given its input through a virtual mouse and keyboard (`uinput.py`, /dev/uinput, nothing installed): a key on the title's "Press Any Button" (once: a second press would start the benchmark through the menu), a click on Benchmark, a click on Confirm, which starts the sequence (about 45-55 s after the launch; about 100 s more on the first start, which compiles shaders). The positions are desktop pixels on the owner's 5120x1440 primary output: a different screen needs new crops and positions (`--probe wukong` shows the screens). Per benchmark, 3 rounds of the conditions **off** (Steam recording off, no Nightcap), **steam** (Steam recording on) and **nightcap** (Steam recording off, Nightcap running in a scope of its own, started per pass by `--nightcap`). Each pass: launch, wait for the sequence, 30 s warm-up (a screenshot 10 s before its end, as evidence), 60 s of frame times, quit the game (SIGTERM, then SIGKILL, to the reaper's descendants; the reaper is the process whose own command line starts with `.../reaper SteamLaunch AppId=`, not `steam-runtime-launch-client`, which carries the same words) and wait until it's gone and 10 s more. Before the first measured pass of each benchmark one unmeasured **priming** pass builds its shader caches.
+
+**The window in front.** A game launched from the command line has no activation token, so KWin leaves it behind the active window, and CS2's fullscreen window then minimizes itself. While a benchmark loads, and again before the window measured, the run activates its window through a one-off KWin script over D-Bus (`kwin.py`), found by caption or class (`Counter-Strike 2`, `b1-Win64-Shipping`): not by pid, because pressure-vessel gives the game a pid namespace of its own.
+
+**Steam.** Steam recording is `GameRecording/BackgroundRecordMode` in `userdata/<account>/config/localconfig.vdf`. Steam rewrites that file when it exits, so the run closes Steam (`steam -shutdown`), edits it, and starts Steam again in a scope of its own with the desktop's environment (`systemctl --user show-environment`, not the harness's) plus MangoHud's, then waits until `logs/connection_log.txt` says it logged on, and 20 s more. The order inside each round starts with the conditions that need the setting as the last round left it, so a round switches it once at most (`plan()`: 6 switches for 2 benchmarks x 3 rounds). Before the first edit, the owner's setting and whether Steam was running go into `$NC_E2E_ROOT/overhead/restore.json`; at the end, also after a failure, a ^C or SIGTERM, the run puts both back. The next run, or `--restore`, finishes the job if the harness itself was killed.
+
+**Frame times** come from MangoHud, which Steam's environment hands to every game (Proton's too): `no_display` (nothing drawn, nothing in a recording), `log_interval=0` (a row per frame) and `control=mangohud-%p`, an abstract socket per process. The run starts and stops the log over that socket (`:logging=1;` / `:logging=0;`, answered by `:LoggingFinished` once the CSV is written), so the window is exact however long a map load or a shader compile takes. Average FPS is frames over time; the 1 % low is the FPS of the 99th-percentile frame time. Logs go to `~/.cache/nightcap-overhead/mangohud` first (pressure-vessel shows games the home directory).
+
+**Resources**, sampled once a second in every pass alike: the GPU's and NVENC's load (nvidia-smi); in the nightcap passes also Nightcap's CPU s/min, peak RSS and VRAM (its scope's cgroup, `metrics.Sampler`). The footage rate is the bytes written in the window under Steam's `gamerecordings/video` and under `--nightcap-root`, against the about 5.7 GB/h of Steam's default 12 Mbit/s.
+
+**The report**, `$NC_E2E_ROOT/overhead/<UTC timestamp>/`: `checks.txt`, `report.md` (per benchmark a table: every pass's average FPS and 1 % low, the medians, GPU and NVENC load, the footage rate, Nightcap's resources), `report.json`, `steam.log`, and per pass `mangohud.csv`, `warmup.png` and `pass.json`. The lines:
+
+| Line | Says |
+|---|---|
+| `run.completes` | every pass logged its window (FAIL if not, or if the run broke down: `error.txt`) |
+| `steam.restored` | Steam recording and Steam's running state are back as they were |
+| `conditions.hold` | Steam recording wrote footage in every steam pass and in no other; Nightcap in its own |
+| `<bench> launch` | every pass saw the benchmark's sequence start, and how long it took |
+| `<bench> cost.steam` | NOTE: what Steam recording costs against off, the reference |
+| `<bench> ceiling.nightcap` | PASS / MISS: Nightcap at most 5 % average FPS and 10 % of the 1 % low below off |
+| `<bench> parity.steam` | PASS / MISS: Nightcap no worse than Steam recording, within the noise (the spread of the off runs, at least 1 %) |
+| `host load`, `footage.*` | NOTE: the load before the passes (ananicy-cpp renices by name every 15 s), the footage rates |
+
+The budget is informative: a `MISS` doesn't fail the run. The exit code is 0 when no line says FAIL, 1 otherwise, 2 if it couldn't start (a game running, something missing, no yes).
+
+**Adding Nightcap** needs no new code: pass `--nightcap "<command>" --nightcap-root <root>`, and the nightcap condition joins the rounds.
+
 ## The isolated Linux session
 
 ```
@@ -163,6 +203,8 @@ uv run ruff check . && uv run ruff format --check .
 ```
 
 `test_run_unit.py` covers e2e/run's pure parts: reading a Recording, the checks on a small Recording made by ffmpeg and on stubbed footage (A/V sign, gaps against game stalls, the Tracks, VM glitches, the lead-in), the baseline comparison, pruning and the lock. `test_run_live.py` (marker `session`) runs `e2e/run linux` three times: the stand-in passes, and a stand-in with the Voice track dropped, or with frames dropped, fails exactly the checks that should catch it. On Windows, run `e2e/run windows [--break ...]` by hand.
+
+`test_overhead_unit.py` covers the overhead run's pure parts: switching the recording setting in `localconfig.vdf`, the restore journal, the pass order, MangoHud's log, the budget, the condition checks and the virtual mouse's mapping. The run itself has no automated test: it needs the owner's desktop.
 
 `test_vm.py` resumes the real VM (marker `vm`; skipped without the golden image or during a build). It checks the clock, that console tasks run in session 1 (elevated or not), that a program copied in runs on the desktop (`deskprobe`, `windows/deskprobe.c`: its window is on the host-side screenshot and its report comes back), files in and out, the fake Steam and a fake launch, and that the next `up` discards a run. `test_vm_unit.py` covers the pure parts and cross-builds the helpers.
 

@@ -45,25 +45,29 @@ def _systemctl_show(unit: str, prop: str) -> str:
     ).stdout.strip()
 
 
-def _gpu() -> tuple[float | None, dict[int, float]]:
-    """NVENC load (%) and VRAM per process (MB, by host pid), from nvidia-smi."""
+def _gpu() -> tuple[float | None, dict[int, float], float | None]:
+    """NVENC load (%), VRAM per process (MB, by host pid) and the GPU's load (%), from nvidia-smi."""
     try:
         xml = subprocess.run(["nvidia-smi", "-q", "-x"], capture_output=True, text=True, timeout=10, check=False).stdout
         root = ET.fromstring(xml)
     except (OSError, subprocess.TimeoutExpired, ET.ParseError):
-        return None, {}
+        return None, {}, None
     gpu = root.find("gpu")
     if gpu is None:
-        return None, {}
-    enc = gpu.findtext("utilization/encoder_util", "")
-    util = float(enc.split()[0]) if enc and enc.split()[0].replace(".", "").isdigit() else None
+        return None, {}, None
+    util, load = (_pct(gpu.findtext(f"utilization/{k}", "")) for k in ("encoder_util", "gpu_util"))
     vram = {}
     for p in gpu.iterfind("processes/process_info"):
         mem = (p.findtext("used_memory") or "").split()
         if mem and mem[0].isdigit():
             pid = int(p.findtext("pid") or 0)
             vram[pid] = vram.get(pid, 0) + float(mem[0])
-    return util, vram
+    return util, vram, load
+
+
+def _pct(text: str) -> float | None:
+    v = text.split()[0] if text.split() else ""
+    return float(v) if v.replace(".", "").isdigit() else None
 
 
 @dataclass
@@ -73,13 +77,15 @@ class Sample:
     rss_mb: float
     vram_mb: float
     nvenc: float | None
+    gpu: float | None = None
 
 
 @dataclass
 class Sampler:
-    """Samples a scope's CPU time and RSS (every process in its cgroup), its VRAM and the NVENC load."""
+    """Samples a scope's CPU time and RSS (every process in its cgroup), its VRAM and the NVENC and GPU load.
+    Without a unit, only the GPU's load (the real-desktop overhead run's conditions without a recorder)."""
 
-    unit: str
+    unit: str | None
     interval: float = 1.0
     samples: list[Sample] = field(default_factory=list)
     marks: dict[str, float] = field(default_factory=dict)
@@ -102,6 +108,11 @@ class Sampler:
     def _loop(self) -> None:
         cg = None
         while not self._stop.is_set():
+            if self.unit is None:
+                util, _, load = _gpu()
+                self.samples.append(Sample(time.monotonic(), 0, 0, 0, util, load))
+                self._stop.wait(self.interval)
+                continue
             if not cg:
                 cg = _systemctl_show(self.unit, "ControlGroup")
             d = Path(f"/sys/fs/cgroup{cg}") if cg else None
@@ -114,8 +125,10 @@ class Sampler:
                     pids, cpu = [], None
                 if cpu is not None:
                     rss = sum(_rss_kb(p) for p in pids) / 1024
-                    util, vram = _gpu()
-                    self.samples.append(Sample(time.monotonic(), cpu, rss, sum(vram.get(p, 0) for p in pids), util))
+                    util, vram, load = _gpu()
+                    self.samples.append(
+                        Sample(time.monotonic(), cpu, rss, sum(vram.get(p, 0) for p in pids), util, load)
+                    )
             self._stop.wait(self.interval)
 
     def window(self, start: str, end: str) -> list[Sample]:
@@ -135,12 +148,14 @@ class Sampler:
         cpu_s = (steady[-1].cpu_us - steady[0].cpu_us) / 1e6
         mins = (steady[-1].t - steady[0].t) / 60
         util = [s.nvenc for s in w if s.nvenc is not None]
+        load = [s.gpu for s in w if s.gpu is not None]
         return {
             "cpu_s_per_min": round(cpu_s / mins, 3) if mins > 0 else None,
             "peak_rss_mb": round(max(s.rss_mb for s in w), 1),
             "mean_rss_mb": round(float(np.mean([s.rss_mb for s in w])), 1),
             "peak_vram_mb": round(max(s.vram_mb for s in w), 1),
             "nvenc_util_pct": round(float(np.mean(util)), 1) if util else None,
+            "gpu_util_pct": round(float(np.mean(load)), 1) if load else None,
         }
 
     def rss_series(self, start: str, end: str) -> list[tuple[float, float]]:
