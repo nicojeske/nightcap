@@ -26,6 +26,8 @@ STEAMID64_BASE = 76561197960265728
 # "How to detect a Steam game starting and stopping, with its appid and processes?")
 # The reaper's own command line starts with it; steam-runtime-launch-client carries the same words further on
 REAPER = re.compile(rb"^[^\x00]*/reaper\x00SteamLaunch\x00AppId=(\d+)\x00")
+# Before a Proton game, Steam runs the game's install script under a reaper of its own for a second or two
+INSTALL_SCRIPT = b"iscriptevaluator.exe"
 
 
 def log(msg: str) -> None:
@@ -113,6 +115,11 @@ def _cmdline(pid: int) -> bytes:
         return b""
 
 
+def cmdline_of(pid: int) -> str:
+    """A process's command line as text, for logs ('' once it's gone)."""
+    return _cmdline(pid).replace(b"\x00", b" ").decode(errors="replace").strip()
+
+
 def _pids() -> list[int]:
     return [int(p) for p in os.listdir("/proc") if p.isdigit()]
 
@@ -138,11 +145,12 @@ def descendants(root: int) -> list[int]:
 
 
 def running_games() -> dict[int, int]:
-    """appid -> reaper pid, for every game Steam runs."""
+    """appid -> reaper pid, for every game Steam runs (not counting Proton's install-script step)."""
     games = {}
     for p in _pids():
-        m = REAPER.search(_cmdline(p))
-        if m:
+        cmd = _cmdline(p)
+        m = REAPER.search(cmd)
+        if m and INSTALL_SCRIPT not in cmd:
             games[int(m.group(1))] = p
     return games
 

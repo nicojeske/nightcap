@@ -20,7 +20,8 @@ EV_SYN, EV_KEY, EV_ABS = 0x00, 0x01, 0x03
 SYN_REPORT = 0
 ABS_X, ABS_Y = 0x00, 0x01
 BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
-KEYS = {"esc": 1, "enter": 28, "space": 57, "tab": 15, "up": 103, "down": 108, "left": 105, "right": 106}
+KEYS = {"esc": 1, "enter": 28, "space": 57, "tab": 15, "up": 103, "down": 108, "left": 105, "right": 106,
+        "shift_l": 42, "f2": 60}  # fmt: skip
 ABS_MAX = 32767
 
 UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_ABSBIT = 0x40045564, 0x40045565, 0x40045567
@@ -107,7 +108,16 @@ class Input:
             time.sleep(0.08)
 
     def key(self, name: str) -> None:
-        for v in (1, 0):
-            self.keyboard.emit(EV_KEY, KEYS[name], v)
+        self.chord(name)
+
+    def chord(self, *names: str) -> None:
+        """Press the keys in order, hold them together, let go in reverse (`chord("shift_l", "f2")`)."""
+        for name in names:
+            self.keyboard.emit(EV_KEY, KEYS[name], 1)
             self.keyboard.sync()
-            time.sleep(0.08)
+            time.sleep(0.05)
+        time.sleep(0.1)
+        for name in reversed(names):
+            self.keyboard.emit(EV_KEY, KEYS[name], 0)
+            self.keyboard.sync()
+            time.sleep(0.05)

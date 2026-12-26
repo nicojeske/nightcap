@@ -6,15 +6,17 @@ Report each result as a comment on the build issue or PRD it belongs to: what yo
 
 ## Linux: the overhead run (agent-driven)
 
-Decided in "How much overhead may Nightcap add, and how is it measured?" (nicojeske/nightcap#13). The agent runs it after asking you. Close your games first, let Steam's downloads finish, and leave the desktop alone while it runs: about 45 minutes for off vs. Steam recording, about 60 with Nightcap. It brings the games to the front and presses keys and clicks in the Wukong tool: a key you press, or a window you raise, while it runs can throw a pass off.
+Decided in "How much overhead may Nightcap add, and how is it measured?" (nicojeske/nightcap#13). The agent runs it after asking you. Close your games first, let Steam's downloads finish, and leave the desktop alone while it runs: about 35 minutes for off vs. Steam recording, about 50 with Nightcap. It brings the games to the front and presses keys and clicks in the Wukong tool: a key you press, or a window you raise, while it runs can throw a pass off.
 
 ```
 e2e/overhead --nightcap "<command that starts Nightcap>" --nightcap-root <its root>
 ```
 
-It runs the CS2 FPS Benchmark workshop map and the Black Myth: Wukong Benchmark Tool, 3 rounds each of recording off / Steam recording / Nightcap. It switches Steam recording by restarting Steam, clicks the Wukong Start button with a virtual mouse, and at the end puts Steam recording back as you had it. If the run is killed hard, `e2e/overhead --restore` puts Steam back. The report lands in `$NC_E2E_ROOT/overhead/<timestamp>/report.md`. The budget is informative: a `MISS` is a finding, not a blocker.
+It runs the CS2 FPS Benchmark workshop map and the Black Myth: Wukong Benchmark Tool, 3 rounds each of recording off / Steam recording / Nightcap. It switches Steam recording by restarting Steam, clicks through the Wukong tool's title, menu and Confirm with a virtual mouse and keyboard, and at the end puts Steam recording back as you had it. If the run is killed hard, `e2e/overhead --restore` puts Steam back. The report lands in `$NC_E2E_ROOT/overhead/<timestamp>/report.md`. The budget is informative: a `MISS` is a finding, not a blocker.
 
 Needs, once: CS2 and the Wukong Benchmark Tool installed in a Steam library, and a subscription to the CS2 FPS Benchmark workshop map. The Wukong tool's settings are in `b1/Saved/Config/Windows/GameUserSettings.ini` (`UISettingData`): VSync off and the frame rate uncapped are its defaults; frame generation (`InsertFrame`) was turned off there on 2026-12-21, so the frame times are rendered frames.
+
+Before each run: the ultrawide is the primary display (after the 2026-12-26 reboot the small one was, and Wukong opened there), the screen doesn't lock while the run goes (the agent wraps it in `kde-inhibit --screenSaver`), and after a graphics driver update each game has been launched once so Steam's "Processing Vulkan shaders" is done. Steam records CS2 but not the Wukong tool (its overlay delivers no video there), so Wukong's off vs. Steam recording is the run's noise; it still counts for Nightcap.
 
 ## Linux and Windows: a real Discord call
 

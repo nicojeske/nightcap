@@ -208,3 +208,43 @@ def test_only_the_reaper_itself_counts_as_the_game():
     client = b"steam-runtime-launch-client\x00--alongside-steam\x00--\x00" + reaper
     assert realsteam.REAPER.search(reaper).group(1) == b"730"
     assert realsteam.REAPER.search(client) is None
+
+
+def test_protons_install_script_step_is_not_the_game(monkeypatch):
+    head = b"/home/u/.local/share/Steam/steamrt64/reaper\x00SteamLaunch\x00AppId=3132990\x00--\x00proton\x00"
+    procs = {
+        10: head + b"run\x00C:\\legacycompat\\iscriptevaluator.exe\x00evaluatorscript_3132990.vdf\x00",
+        11: head + b"waitforexitandrun\x00b1_benchmark.exe\x00",
+    }
+    monkeypatch.setattr(realsteam, "_pids", lambda: list(procs))
+    monkeypatch.setattr(realsteam, "_cmdline", procs.__getitem__)
+    assert realsteam.running_games() == {3132990: 11}
+    del procs[11]
+    assert realsteam.running_games() == {}
+
+
+def test_a_benchmark_steam_does_not_record_counts_as_noise_not_as_steams_cost():
+    rs = [
+        {
+            "benchmark": "wukong",
+            "round": 1,
+            "condition": "off",
+            "steam_footage_mb": 0,
+            "avg_fps": 56.8,
+            "low1_fps": 16.7,
+        },
+        {
+            "benchmark": "wukong",
+            "round": 1,
+            "condition": "steam",
+            "steam_footage_mb": 0,
+            "avg_fps": 56.3,
+            "low1_fps": 17.2,
+        },
+    ]
+    unrecorded = frozenset({"wukong"})
+    assert overhead.verify_conditions(rs, unrecorded) == []
+    assert len(overhead.verify_conditions(rs)) == 1
+    [line] = [x for x in overhead.judge(rs, ["wukong"], ["off", "steam"], unrecorded) if "steam" in x[2]][:1]
+    assert line[:3] == ("NOTE", "wukong", "noise.steam")
+    assert "-0.9 %" in line[3] and "ceiling" not in line[3]

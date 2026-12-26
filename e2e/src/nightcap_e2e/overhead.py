@@ -82,6 +82,13 @@ class Benchmark:
     ready: Callable[[Ctx], float]
     check: Callable[[Steam], str | None]  # what's missing to run it, or None
     window: str  # its window's caption (or class), to bring it to the front
+    # MangoHud's log is started with its hotkey (Shift_L+F2, through the virtual keyboard) instead of its control
+    # socket: for games whose first Vulkan instance takes the socket and a later one presents the frames
+    # (DX12 under Proton: DXVK's DXGI, then vkd3d-proton), so the socket never answers
+    hotkey_log: bool = False
+    # Steam's recording gets its video from the Steam overlay; where the overlay delivers none, Steam opens a
+    # recording session and writes nothing, so off vs steam compares two unrecorded conditions: the run's noise
+    steam_records: bool = True
 
 
 CS2_APPID, CS2_WORKSHOP = 730, 3240880604
@@ -259,7 +266,16 @@ def _wukong_check(steam: Steam) -> str | None:
 
 BENCHMARKS = {
     "cs2": Benchmark("cs2", CS2_APPID, _cs2_args, _cs2_ready, _cs2_check, CS2_WINDOW),
-    "wukong": Benchmark("wukong", WUKONG_APPID, lambda s: [], _wukong_ready, _wukong_check, WUKONG_WINDOW),
+    "wukong": Benchmark(
+        "wukong",
+        WUKONG_APPID,
+        lambda s: [],
+        _wukong_ready,
+        _wukong_check,
+        WUKONG_WINDOW,
+        hotkey_log=True,
+        steam_records=False,
+    ),
 }
 
 
@@ -306,6 +322,25 @@ def _game_sockets(ctx: Ctx) -> list[str]:
     mine = [n for n, pid in socks.items() if pid in tree]
     # in a pid namespace (pressure-vessel can make one) the pid in the name is the inner one
     return mine or [n for n in socks if n not in before]
+
+
+def _start_logs(socks: list[str]) -> list[str]:
+    """Start MangoHud's log over every socket at once; the ones that answer. A process that loads MangoHud
+    but never presents a frame (a launcher, a web helper) accepts the connection and never greets."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def start(name: str) -> str | None:
+        try:
+            mangohud.start_log(name)
+            return name
+        except OSError:
+            return None
+
+    with ThreadPoolExecutor(len(socks)) as pool:
+        live = [n for n in pool.map(start, socks) if n]
+    if not live:
+        raise RuntimeError(f"none of the {len(socks)} MangoHud sockets in the game answered")
+    return live
 
 
 def footage_bytes(dirs: list[Path], since: float, until: float | None = None) -> int:
@@ -367,6 +402,8 @@ def run_pass(steam: Steam, bench: Benchmark, cond: str, pass_dir: Path, warmup: 
     ctx.notes["launched_at"] = datetime.now()
     shooter = _Shooter(pass_dir, shots_every).start() if shots_every else None
     try:
+        if bench.appid in running_games():
+            raise RuntimeError(f"{bench.name} still runs from before: a launch now would only bring it forward")
         log(f"{bench.name} / {cond}: launching")
         steam.launch(bench.appid, bench.args(steam))
         ctx.reaper = wait_until(lambda: running_games().get(bench.appid), 120, 0.5)
@@ -383,20 +420,39 @@ def run_pass(steam: Steam, bench: Benchmark, cond: str, pass_dir: Path, warmup: 
         time.sleep(max(0.0, anchor + warmup - time.monotonic()))
         if measure <= 0:
             return res
-        socks = _game_sockets(ctx)
-        if not socks:
-            raise RuntimeError(f"no MangoHud control socket in {bench.name}'s processes")
         for f in LOGS.glob("*.csv"):
             f.unlink()
-        wall0 = time.time()
-        sampler.mark("start")
-        for s in socks:
-            mangohud.start_log(s)
-        time.sleep(measure)
-        for s in socks:
-            mangohud.stop_log(s)
-        sampler.mark("end")
-        wall1 = time.time()
+        if bench.hotkey_log:
+            from . import uinput
+
+            keep_in_front(ctx, bench.window)
+            with uinput.Input() as keys:
+                time.sleep(0.5)
+                wall0 = time.time()
+                sampler.mark("start")
+                keys.chord("shift_l", "f2")
+                time.sleep(measure)
+                keep_in_front(ctx, bench.window)
+                keys.chord("shift_l", "f2")
+                sampler.mark("end")
+                wall1 = time.time()
+            res["mangohud_logging"] = "hotkey"
+            # MangoHud writes the CSV once the log stops
+            wait_until(lambda: any(not f.name.endswith("_summary.csv") for f in LOGS.glob("*.csv")), 20)
+            time.sleep(2)
+        else:
+            socks = _game_sockets(ctx)
+            if not socks:
+                raise RuntimeError(f"no MangoHud control socket in {bench.name}'s processes")
+            wall0 = time.time()
+            sampler.mark("start")
+            socks = _start_logs(socks)
+            res["mangohud_logging"] = f"socket ({len(socks)})"
+            time.sleep(measure)
+            for s in socks:
+                mangohud.stop_log(s)
+            sampler.mark("end")
+            wall1 = time.time()
         res["window"] = [wall0, wall1]
         logs = [f for f in LOGS.glob("*.csv") if not f.name.endswith("_summary.csv")]
         if not logs:
@@ -420,15 +476,33 @@ def run_pass(steam: Steam, bench: Benchmark, cond: str, pass_dir: Path, warmup: 
             shooter.stop()
         if ctx.reaper:
             log(f"{bench.name} / {cond}: quitting the game")
-            realsteam.kill_tree(ctx.reaper)
-            if not wait_until(lambda: bench.appid not in running_games(), 60):
-                log(f"warning: {bench.name} still runs after SIGKILL")
+            quit_game(bench, res)
             time.sleep(10)  # Proton's wineserver and Steam's bookkeeping wind down before the next launch
         sampler.stop()
         if nightcap:
             nightcap.stop()
         res |= {k: ctx.notes[k] for k in ("wukong_screens", "activate_errors") if ctx.notes.get(k)}
         (pass_dir / "pass.json").write_text(json.dumps(res, indent=2, default=str) + "\n")
+
+
+def quit_game(bench: Benchmark, res: dict) -> None:
+    """Kill the game's process tree and wait until Steam's reaper for it is gone. The reaper is looked up
+    afresh each time: the one first seen at launch may have been a step before the game."""
+    for attempt in range(3):
+        reaper = running_games().get(bench.appid)
+        if not reaper:
+            return
+        if attempt:
+            # something started after kill_tree listed the tree (a crash handler, say), or the reaper
+            # outlived its children: list it again and take the reaper down with it
+            left = [realsteam.cmdline_of(p)[:80] for p in realsteam.descendants(reaper)]
+            log(f"warning: {bench.name} still runs after SIGKILL ({'; '.join(left) or 'only the reaper'}); "
+                "killing the reaper too")  # fmt: skip
+            res.setdefault("quit_leftovers", []).extend(left or ["reaper"])
+        realsteam.kill_tree(reaper, keep_root=not attempt, grace=20 if not attempt else 5)
+        if wait_until(lambda: bench.appid not in running_games(), 20):
+            return
+    raise RuntimeError(f"{bench.name} still runs after three attempts to quit it")
 
 
 class _Shooter:
@@ -470,8 +544,10 @@ def noise(results: list[dict], bench: str, key: str) -> float:
     return max(NOISE_FLOOR, (max(v) - min(v)) / float(np.median(v)))
 
 
-def judge(results: list[dict], benchmarks: list[str], conditions: list[str]) -> list[tuple[str, str, str, str]]:
-    """The budget, per benchmark: (status, scope, check, summary). Status PASS / MISS (informative), NOTE, SKIP."""
+def judge(results: list[dict], benchmarks: list[str], conditions: list[str],
+          unrecorded: frozenset[str] = frozenset()) -> list[tuple[str, str, str, str]]:  # fmt: skip
+    """The budget, per benchmark: (status, scope, check, summary). Status PASS / MISS (informative), NOTE, SKIP.
+    `unrecorded`: benchmarks Steam doesn't record (see Benchmark.steam_records)."""
     lines = []
     for b in benchmarks:
         med = {c: {k: _median(results, b, c, k) for k in CEILING} for c in conditions}
@@ -490,6 +566,9 @@ def judge(results: list[dict], benchmarks: list[str], conditions: list[str]) -> 
                 lines.append(("SKIP", b, f"ceiling.{c}", "; ".join(parts)))
             elif c == "nightcap":
                 lines.append(("MISS" if miss else "PASS", b, "ceiling.nightcap", "; ".join(parts)))
+            elif b in unrecorded:
+                lines.append(("NOTE", b, f"noise.{c}", f"Steam doesn't record {b}, so this is off vs off: "
+                              + "; ".join(p.split(", ceiling")[0] + ")" for p in parts)))  # fmt: skip
             else:  # Steam's own cost: the reference, not a budget
                 lines.append(("NOTE", b, f"cost.{c}", "; ".join(parts)))
         if "nightcap" in conditions and "steam" in conditions:
@@ -510,16 +589,16 @@ def judge(results: list[dict], benchmarks: list[str], conditions: list[str]) -> 
     return lines
 
 
-def verify_conditions(results: list[dict]) -> list[str]:
+def verify_conditions(results: list[dict], unrecorded: frozenset[str] = frozenset()) -> list[str]:
     """What contradicts a pass's condition: Steam recording must have written footage in its passes and only
-    there, and Nightcap in its own."""
+    there (in none for the `unrecorded` benchmarks), and Nightcap in its own."""
     bad = []
     for r in results:
         if "steam_footage_mb" not in r:
             continue
         name = f"{r['benchmark']} r{r.get('round', '?')} {r['condition']}"
         wrote = r["steam_footage_mb"] > 0
-        if steam_recording(r["condition"]) != wrote:
+        if (steam_recording(r["condition"]) and r["benchmark"] not in unrecorded) != wrote:
             bad.append(f"{name}: Steam recording {'wrote' if wrote else 'did not write'} {r['steam_footage_mb']} MB")
         if r["condition"] == "nightcap" and not r.get("nightcap_footage_mb"):
             bad.append(f"{name}: Nightcap wrote nothing to its root")
@@ -751,7 +830,8 @@ def measure_run(steam: Steam, benches: list[Benchmark], conditions: list[str], n
     complete = [r for r in results if r.get("frames", 0) > 0.8 * args.measure * 20]  # at least 20 FPS throughout
     harness.insert(0, ("PASS" if error is None and len(complete) == expected else "FAIL", "run", "run.completes",
                        f"{len(complete)}/{expected} passes logged" + (f"; broke down: {error!r}" if error else "")))  # fmt: skip
-    bad = verify_conditions(results)
+    unrecorded = frozenset(b.name for b in benches if not b.steam_records)
+    bad = verify_conditions(results, unrecorded)
     harness.append(("FAIL" if bad else "PASS", "run", "conditions.hold",
                     "; ".join(bad) or "Steam recording wrote footage in its passes and in no other"))  # fmt: skip
     for b in benches:
@@ -761,13 +841,16 @@ def measure_run(steam: Steam, benches: list[Benchmark], conditions: list[str], n
             harness.append(("PASS" if len(ready) == len(rs) else "FAIL", b.name, "launch",
                             f"sequence started {min(ready):.0f}-{max(ready):.0f} s after launch in {len(ready)} passes"
                             if ready else "never started"))  # fmt: skip
-    budget = judge(results, [b.name for b in benches], conditions)
+    budget = judge(results, [b.name for b in benches], conditions, unrecorded)
     loads = [r["load_before"][0] for r in results if "load_before" in r]
     notes = [("NOTE", "run", "host load", (f"1-min load before the passes {min(loads):.1f}-{max(loads):.1f} on "
               f"{os.cpu_count()} threads; ananicy-cpp renices by name every 15 s"))] if loads else []  # fmt: skip
     for b in benches:
         rates = [r["steam_gb_per_h"] for r in results if r["benchmark"] == b.name and r["condition"] == "steam"]
-        if rates:
+        if rates and not b.steam_records:
+            notes.append(("NOTE", b.name, "footage.steam", ("Steam recording doesn't record it (no video from the "
+                          f"Steam overlay): {np.mean(rates):.2f} GB/h")))  # fmt: skip
+        elif rates:
             notes.append(("NOTE", b.name, "footage.steam", (f"Steam recording wrote {np.mean(rates):.2f} GB/h "
                           f"(expected about {EXPECTED_GB_PER_H})")))  # fmt: skip
         rates = [
