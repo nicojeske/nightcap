@@ -17,8 +17,10 @@ It takes the desktop over (games fullscreen, a virtual mouse clicking), so it as
 owner has already said yes. It shares `e2e/run`'s lock, so no e2e run competes for the GPU.
 
 Writes `$NC_E2E_ROOT/overhead/<UTC timestamp>/`: `checks.txt`, `report.md` (the tables), `report.json`, and
-per pass the MangoHud log, a screenshot from the warm-up and the resources sampled. The budget is informative:
-a miss is a `MISS` line and doesn't fail the run. Exits 0 if the run completed (every launch verified, every
+per pass the MangoHud log, a screenshot from the warm-up and the resources sampled. The budget, parity with
+Steam recording ("Does the overhead budget hold, now that Steam recording costs CS2 8.6 %?", #23), is
+informative: a miss is a `MISS` line and doesn't fail the run; what each condition costs against off is only
+reported. Exits 0 if the run completed (every launch verified, every
 condition seen to hold, Steam's setting restored), 1 if not, 2 if it couldn't start.
 """
 
@@ -52,13 +54,33 @@ JOURNAL = Journal(OUT / "restore.json")
 # MangoHud writes here, inside HOME: pressure-vessel shows games the home directory, not every mount
 LOGS = Path.home() / ".cache/nightcap-overhead/mangohud"
 
-# The budget (#13): Nightcap no worse than Steam recording within the noise of the "off" runs (at least 1 %),
-# and at most 5 % average FPS / 10 % of the 1 % low below recording off.
+# The budget (#13, #23): Nightcap no worse than Steam recording within the noise of the "off" runs (at least
+# 1 %). What either costs against recording off is reported, not judged.
 NOISE_FLOOR = 0.01
-CEILING = {"avg_fps": 0.05, "low1_fps": 0.10}
 METRIC_NAMES = {"avg_fps": "avg FPS", "low1_fps": "1% low"}
-# Steam's recording at its default 12 Mbit/s, about what Nightcap's footage should come to as well
-EXPECTED_GB_PER_H = 5.7
+# The footage rate both should come to (#24): Steam's default and Nightcap's Standard quality scale the video with
+# the game's size, about 3 Mbit/s per megapixel at 60 fps, plus 128 kbit/s per audio track: Steam writes one,
+# Nightcap the Mix and four Tracks (#11). About 10.2 GB/h for Nightcap on the 5120x1440 ultrawide.
+MBIT_PER_MEGAPIXEL = 3.0
+AUDIO_KBIT = 128
+AUDIO_TRACKS = {"steam": 1, "nightcap": 5}
+
+
+def expected_gb_per_h(width: int, height: int, audio_tracks: int) -> float:
+    bits_per_s = width * height / 1e6 * MBIT_PER_MEGAPIXEL * 1e6 + audio_tracks * AUDIO_KBIT * 1e3
+    return bits_per_s / 8 * 3600 / 1e9
+
+
+def primary_output() -> tuple[int, int] | None:
+    """The primary output's size in pixels (the benchmarks run fullscreen on it), or None if unknown."""
+    try:
+        out = subprocess.run(["kscreen-doctor", "-j"], capture_output=True, text=True, check=True, timeout=10)
+        outputs = [o for o in json.loads(out.stdout)["outputs"] if o.get("enabled")]
+        o = min(outputs, key=lambda o: o.get("priority") or 99)
+        mode = next(m for m in o["modes"] if m["id"] == o["currentModeId"])
+        return mode["size"]["width"], mode["size"]["height"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, StopIteration):
+        return None
 
 
 # --- benchmarks --------------------------------------------------------------------------------------
@@ -546,47 +568,72 @@ def noise(results: list[dict], bench: str, key: str) -> float:
 
 def judge(results: list[dict], benchmarks: list[str], conditions: list[str],
           unrecorded: frozenset[str] = frozenset()) -> list[tuple[str, str, str, str]]:  # fmt: skip
-    """The budget, per benchmark: (status, scope, check, summary). Status PASS / MISS (informative), NOTE, SKIP.
-    `unrecorded`: benchmarks Steam doesn't record (see Benchmark.steam_records)."""
+    """The budget, per benchmark: (status, scope, check, summary). `parity.steam` is the one PASS / MISS line
+    (informative); what each condition costs against off is a NOTE. `unrecorded`: benchmarks Steam doesn't record
+    (see Benchmark.steam_records), where off vs steam is the run's noise and parity has nothing to judge against."""
     lines = []
     for b in benchmarks:
-        med = {c: {k: _median(results, b, c, k) for k in CEILING} for c in conditions}
+        med = {c: {k: _median(results, b, c, k) for k in METRIC_NAMES} for c in conditions}
         off = med.get("off", {})
         for c in [c for c in conditions if c != "off"]:
-            parts, miss = [], False
-            for k, limit in CEILING.items():
+            parts = []
+            for k, label in METRIC_NAMES.items():
                 x, o = med[c][k], off.get(k)
                 if x is None or not o:
-                    parts.append(f"{METRIC_NAMES[k]} n/a")
+                    parts.append(f"{label} n/a")
                     continue
-                d = (x - o) / o
-                miss |= d < -limit
-                parts.append(f"{METRIC_NAMES[k]} {x:.1f} vs {o:.1f} ({d * 100:+.1f} %, ceiling -{limit * 100:.0f} %)")
+                parts.append(f"{label} {x:.1f} vs {o:.1f} ({(x - o) / o * 100:+.1f} %)")
+            noise_only = c == "steam" and b in unrecorded
+            name = f"noise.{c}" if noise_only else f"cost.{c}"
             if any("n/a" in p for p in parts):
-                lines.append(("SKIP", b, f"ceiling.{c}", "; ".join(parts)))
-            elif c == "nightcap":
-                lines.append(("MISS" if miss else "PASS", b, "ceiling.nightcap", "; ".join(parts)))
-            elif b in unrecorded:
-                lines.append(("NOTE", b, f"noise.{c}", f"Steam doesn't record {b}, so this is off vs off: "
-                              + "; ".join(p.split(", ceiling")[0] + ")" for p in parts)))  # fmt: skip
-            else:  # Steam's own cost: the reference, not a budget
-                lines.append(("NOTE", b, f"cost.{c}", "; ".join(parts)))
-        if "nightcap" in conditions and "steam" in conditions:
+                lines.append(("SKIP", b, name, "; ".join(parts)))
+            elif noise_only:
+                lines.append(("NOTE", b, name, f"Steam doesn't record {b}, so this is off vs off: " + "; ".join(parts)))
+            else:  # what recording costs against off: reported, not a budget
+                lines.append(("NOTE", b, name, "; ".join(parts)))
+        if b in unrecorded:
+            lines.append(("SKIP", b, "parity.steam", f"Steam doesn't record {b}: no Steam recording to compare with"))
+        elif "nightcap" in conditions and "steam" in conditions:
             parts, miss = [], False
-            for k in CEILING:
+            for k, label in METRIC_NAMES.items():
                 x, s, n = med["nightcap"][k], med["steam"][k], noise(results, b, k)
                 if x is None or s is None:
-                    parts.append(f"{METRIC_NAMES[k]} n/a")
+                    parts.append(f"{label} n/a")
                     continue
                 miss |= x < s * (1 - n)
-                parts.append(
-                    f"{METRIC_NAMES[k]} {x:.1f} vs Steam {s:.1f} ({(x - s) / s * 100:+.1f} %, noise {n * 100:.1f} %)"
-                )
+                parts.append(f"{label} {x:.1f} vs Steam {s:.1f} ({(x - s) / s * 100:+.1f} %, noise {n * 100:.1f} %)")
             status = "SKIP" if any("n/a" in p for p in parts) else "MISS" if miss else "PASS"
             lines.append((status, b, "parity.steam", "; ".join(parts)))
         else:
             lines.append(("SKIP", b, "parity.steam", "needs both the steam and the nightcap condition"))
     return lines
+
+
+def footage_notes(results: list[dict], benches: list[Benchmark], output: tuple[int, int] | None) -> list[tuple]:
+    """The footage rates, against what Steam's default and Nightcap's Standard quality come to at `output`'s size."""
+
+    def expected(cond: str) -> str:
+        if not output:
+            return "expected n/a: the primary output's size is unknown"
+        gbh = expected_gb_per_h(*output, AUDIO_TRACKS[cond])
+        return f"expected about {gbh:.1f} at {output[0]}x{output[1]}"
+
+    notes = []
+    for b in benches:
+        rates = [r["steam_gb_per_h"] for r in results if r["benchmark"] == b.name and r["condition"] == "steam"]
+        if rates and not b.steam_records:
+            notes.append(("NOTE", b.name, "footage.steam", ("Steam recording doesn't record it (no video from the "
+                          f"Steam overlay): {np.mean(rates):.2f} GB/h")))  # fmt: skip
+        elif rates:
+            notes.append(("NOTE", b.name, "footage.steam",
+                          f"Steam recording wrote {np.mean(rates):.2f} GB/h ({expected('steam')})"))  # fmt: skip
+        rates = [
+            r.get("nightcap_gb_per_h") for r in results if r["benchmark"] == b.name and r["condition"] == "nightcap"
+        ]
+        if rates and None not in rates:
+            notes.append(("NOTE", b.name, "footage.nightcap",
+                          f"Nightcap wrote {np.mean(rates):.2f} GB/h ({expected('nightcap')})"))  # fmt: skip
+    return notes
 
 
 def verify_conditions(results: list[dict], unrecorded: frozenset[str] = frozenset()) -> list[str]:
@@ -842,23 +889,11 @@ def measure_run(steam: Steam, benches: list[Benchmark], conditions: list[str], n
                             f"sequence started {min(ready):.0f}-{max(ready):.0f} s after launch in {len(ready)} passes"
                             if ready else "never started"))  # fmt: skip
     budget = judge(results, [b.name for b in benches], conditions, unrecorded)
+    output = primary_output()
     loads = [r["load_before"][0] for r in results if "load_before" in r]
     notes = [("NOTE", "run", "host load", (f"1-min load before the passes {min(loads):.1f}-{max(loads):.1f} on "
               f"{os.cpu_count()} threads; ananicy-cpp renices by name every 15 s"))] if loads else []  # fmt: skip
-    for b in benches:
-        rates = [r["steam_gb_per_h"] for r in results if r["benchmark"] == b.name and r["condition"] == "steam"]
-        if rates and not b.steam_records:
-            notes.append(("NOTE", b.name, "footage.steam", ("Steam recording doesn't record it (no video from the "
-                          f"Steam overlay): {np.mean(rates):.2f} GB/h")))  # fmt: skip
-        elif rates:
-            notes.append(("NOTE", b.name, "footage.steam", (f"Steam recording wrote {np.mean(rates):.2f} GB/h "
-                          f"(expected about {EXPECTED_GB_PER_H})")))  # fmt: skip
-        rates = [
-            r.get("nightcap_gb_per_h") for r in results if r["benchmark"] == b.name and r["condition"] == "nightcap"
-        ]
-        if rates and None not in rates:
-            notes.append(("NOTE", b.name, "footage.nightcap", (f"Nightcap wrote {np.mean(rates):.2f} GB/h "
-                          f"(expected about {EXPECTED_GB_PER_H})")))  # fmt: skip
+    notes += footage_notes(results, benches, output)
 
     lines = [f"{s:5} {scope:8} {name:18} {summary}" for s, scope, name, summary in harness + budget + notes]
     passed = all(s != "FAIL" for s, *_ in harness)
@@ -868,7 +903,8 @@ def measure_run(steam: Steam, benches: list[Benchmark], conditions: list[str], n
                                    + "\n```\n\n" + tables(results, [b.name for b in benches], conditions))  # fmt: skip
     (dir / "report.json").write_text(json.dumps({
         "started": started.isoformat(timespec="seconds"), "finished": datetime.now(UTC).isoformat(timespec="seconds"),
-        "argv": sys.argv[1:], "conditions": conditions, "plan": passes, "steam_restarts": steam.starts,
+        "argv": sys.argv[1:], "primary_output": output, "conditions": conditions, "plan": passes,
+        "steam_restarts": steam.starts,
         "passes": results, "checks": [dict(zip(("status", "scope", "check", "summary"), x)) for x in harness + budget + notes],
         "passed": passed,
     }, indent=2, default=str) + "\n")  # fmt: skip

@@ -145,17 +145,37 @@ def test_nightcap_meets_the_budget_within_the_noise_of_the_off_runs():
     off = [(400, 200), (404, 202), (398, 199)]  # avg spread 1.5 %, 1% low spread 1.5 %
     rs = results(off, steam=[(390, 190)] * 3, nightcap=[(386, 188)] * 3)  # -1.0 % vs Steam: within the noise
     j = lines(rs, ["off", "steam", "nightcap"])
-    assert j["ceiling.nightcap"][0] == "PASS"
     assert j["parity.steam"][0] == "PASS"
+    assert j["cost.nightcap"][0] == "NOTE" and "(-3.5 %" in j["cost.nightcap"][1]
 
 
-def test_nightcap_misses_parity_beyond_the_noise_and_the_ceiling_beyond_5_percent():
+def test_nightcap_misses_parity_beyond_the_noise_and_its_cost_against_off_is_only_reported():
     off = [(400, 200), (401, 200), (400, 201)]  # spread under 1 %: the 1 % floor applies
     rs = results(off, steam=[(395, 198)] * 3, nightcap=[(375, 196)] * 3)
     j = lines(rs, ["off", "steam", "nightcap"])
     assert j["parity.steam"][0] == "MISS"  # -5 % vs Steam
-    assert j["ceiling.nightcap"][0] == "MISS"  # -6.3 % avg vs off
+    assert j["cost.nightcap"][0] == "NOTE" and "(-6.2 %" in j["cost.nightcap"][1]  # past the old 5 % ceiling
     assert overhead.noise(rs, "cs2", "avg_fps") == overhead.NOISE_FLOOR
+    assert not any("ceiling" in name or "ceiling" in summary for name, (_, summary) in j.items())
+
+
+def test_the_expected_footage_rate_follows_the_games_size():
+    assert overhead.expected_gb_per_h(5120, 1440, overhead.AUDIO_TRACKS["nightcap"]) == pytest.approx(10.2, abs=0.1)
+    assert overhead.expected_gb_per_h(1920, 1080, overhead.AUDIO_TRACKS["nightcap"]) == pytest.approx(3.0, abs=0.1)
+    # Steam's default on the ultrawide: 22 Mbit/s; the 2026-12-26 run measured 10.4 GB/h
+    assert overhead.expected_gb_per_h(5120, 1440, overhead.AUDIO_TRACKS["steam"]) == pytest.approx(10.0, abs=0.1)
+
+
+def test_footage_notes_name_the_expectation_at_the_outputs_size():
+    benches = [overhead.Benchmark("cs2", 730, lambda s: [], lambda c: 0.0, lambda s: None, "x")]
+    rs = [
+        {"benchmark": "cs2", "condition": "steam", "steam_gb_per_h": 10.4},
+        {"benchmark": "cs2", "condition": "nightcap", "steam_gb_per_h": 0, "nightcap_gb_per_h": 10.1},
+    ]
+    notes = {n[2]: n[3] for n in overhead.footage_notes(rs, benches, (5120, 1440))}
+    assert notes["footage.steam"] == "Steam recording wrote 10.40 GB/h (expected about 10.0 at 5120x1440)"
+    assert notes["footage.nightcap"] == "Nightcap wrote 10.10 GB/h (expected about 10.2 at 5120x1440)"
+    assert "expected n/a" in overhead.footage_notes(rs, benches, None)[0][3]
 
 
 def test_conditions_hold_only_when_steam_wrote_footage_in_its_passes_alone():
@@ -248,3 +268,13 @@ def test_a_benchmark_steam_does_not_record_counts_as_noise_not_as_steams_cost():
     [line] = [x for x in overhead.judge(rs, ["wukong"], ["off", "steam"], unrecorded) if "steam" in x[2]][:1]
     assert line[:3] == ("NOTE", "wukong", "noise.steam")
     assert "-0.9 %" in line[3] and "ceiling" not in line[3]
+
+
+def test_nightcap_is_not_judged_on_a_benchmark_steam_does_not_record_only_its_cost_reported():
+    rs = results(off=[(56.8, 16.7)] * 3, steam=[(56.3, 17.2)] * 3, nightcap=[(52.0, 15.0)] * 3, bench="wukong")
+    j = {name: (st, summ) for st, _, name, summ in overhead.judge(rs, ["wukong"], ["off", "steam", "nightcap"],
+                                                                  frozenset({"wukong"}))}  # fmt: skip
+    assert j["parity.steam"][0] == "SKIP" and "doesn't record wukong" in j["parity.steam"][1]
+    assert j["cost.nightcap"][0] == "NOTE" and "(-8.5 %" in j["cost.nightcap"][1]
+    assert j["noise.steam"][0] == "NOTE"
+    assert {st for st, _ in j.values()} <= {"NOTE", "SKIP"}
