@@ -14,6 +14,10 @@ _Avoid_: Steam Game Recording (in running text), GameDVR
 A program launched through Steam, a store game or a non-Steam shortcut, known by its appid. Nightcap records only games.
 _Avoid_: App, title, program
 
+**Game window**:
+The window of a **Game** whose picture Nightcap records: the largest of the Game's windows that is showing the game's frames. When it closes, or a larger one starts showing frames (a launcher, then the game), a new **Recording** begins. A minimized Game window is still the Game window.
+_Avoid_: Frame source, capture target
+
 **Skipped game**:
 A **Game** the user told Nightcap never to record.
 _Avoid_: Blacklisted game, excluded game, ignored game
@@ -23,7 +27,7 @@ The footage Nightcap keeps on disk, one for all **Games** on the PC: the most re
 _Avoid_: Replay buffer, ring buffer, cache
 
 **Recording**:
-The footage of one run of a **Game**, from its start to its stop, kept together in the **Buffer**; if recording has to restart (after sleep, for example), a new one begins. Only one Recording runs at a time: when a newer Game starts, it takes over. SteamReplay reads it as one of its Recordings.
+The footage of one run of a **Game**, from the first frame of its **Game window** to its stop, kept together in the **Buffer**; if recording has to restart (after sleep, for example) or the Game window changes, a new one begins. Only one Recording runs at a time: when a newer Game starts, it takes over. SteamReplay reads it as one of its Recordings.
 _Avoid_: Session, video, clip
 
 **Track**:
