@@ -19,11 +19,11 @@ A **Game** the user told Nightcap never to record.
 _Avoid_: Blacklisted game, excluded game, ignored game
 
 **Buffer**:
-The footage Nightcap keeps on disk, one for all **Games** on the PC: the most recent footage, up to a set length of footage and a set size, with the oldest deleted first. Footage leaves the Buffer only when newer footage pushes it out, never because it is old.
+The footage Nightcap keeps on disk, one for all **Games** on the PC: the most recent footage, up to a set length of footage and a set size, with the oldest deleted first. It also keeps some space free on its disk, deleting the oldest footage sooner when the disk fills up. Apart from that, footage leaves the Buffer only when newer footage pushes it out, never because it is old.
 _Avoid_: Replay buffer, ring buffer, cache
 
 **Recording**:
-The footage of one run of a **Game**, from its start to its stop, kept together in the **Buffer**; if recording has to restart, a new one begins. SteamReplay reads it as one of its Recordings.
+The footage of one run of a **Game**, from its start to its stop, kept together in the **Buffer**; if recording has to restart (after sleep, for example), a new one begins. Only one Recording runs at a time: when a newer Game starts, it takes over. SteamReplay reads it as one of its Recordings.
 _Avoid_: Session, video, clip
 
 **Track**:
@@ -55,5 +55,5 @@ A point in a **Recording** kept with its footage, set when the user presses the 
 _Avoid_: Bookmark, event
 
 **Marker hotkey**:
-The key the user presses to set a **Marker** in every **Recording** running at that moment. Taken over from Steam's own marker key when Nightcap is first set up.
+The key the user presses to set a **Marker** in the **Recording** running at that moment. Taken over from Steam's own marker key when Nightcap is first set up.
 _Avoid_: Bookmark key, clip key
