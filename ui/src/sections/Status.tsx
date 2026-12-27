@@ -1,9 +1,9 @@
-import type { BufferInfo, SectionId, State } from "../api";
+import type { BufferInfo, Probe, SectionId, State } from "../api";
 import { duration } from "../model";
 import { BufferStrip } from "./BufferStrip";
 
 interface Props {
-  status: Pick<State["status"], "recording" | "warnings">;
+  status: Pick<State["status"], "recording" | "warnings" | "probe">;
   buffer?: BufferInfo | null;
   /** The warning the tray's line led to. */
   highlight: string | null;
@@ -12,7 +12,7 @@ interface Props {
 }
 
 export function Status({ status, buffer, highlight, onGo, onOpenLog }: Props) {
-  const { recording, warnings } = status;
+  const { recording, warnings, probe } = status;
   return (
     <>
       <h2>Status</h2>
@@ -25,6 +25,7 @@ export function Status({ status, buffer, highlight, onGo, onOpenLog }: Props) {
           "Waiting for a game"
         )}
       </div>
+      <p className="muted">Encoder: {encoder(probe)}</p>
       {warnings.map((w) => (
         <section key={w.id} className={`card${w.id === highlight ? " highlight" : ""}`} ref={w.id === highlight ? scrollTo : undefined}>
           <h3>{w.title}</h3>
@@ -49,6 +50,12 @@ export function Status({ status, buffer, highlight, onGo, onOpenLog }: Props) {
       )}
     </>
   );
+}
+
+function encoder(probe: Probe | null): string {
+  if (!probe) return "checking…";
+  const codecs = [probe.hevc && "HEVC", probe.av1 && "AV1"].filter(Boolean).join(" and ") || "no NVENC";
+  return probe.gpu ? `${probe.gpu}, ${codecs}` : codecs;
 }
 
 const scrollTo = (element: HTMLElement | null) => element?.scrollIntoView({ block: "nearest" });

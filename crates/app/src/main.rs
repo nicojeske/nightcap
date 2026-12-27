@@ -4,13 +4,16 @@
 // A release build opens no console window when it is started from Explorer or the Run key.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Context as _, Result, bail};
+#[cfg(target_os = "linux")]
+use anyhow::Context as _;
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use nightcap::buffer::{self, Buffer};
 use nightcap::config::{BufferPrefs, Paths};
@@ -23,9 +26,10 @@ use nightcap::markers::Markers;
 #[cfg(target_os = "linux")]
 use nightcap::markers::key::Binder;
 use nightcap::markers::key::Hotkeys;
+use nightcap::removal::{self, Footage};
 #[cfg(windows)]
 use nightcap::windows::daemon;
-use nightcap::{logfile, shell, steam_recording, supervisor};
+use nightcap::{autostart, logfile, probe, settings, shell, steam_recording, supervisor};
 
 /// Records your Steam games in the background.
 #[derive(Parser)]
@@ -63,9 +67,21 @@ enum Command {
     InstallUpdate,
     /// Never record the Game that is running (the tray's "Don't record <Game>")
     Skip,
-    /// Exits successfully if `av1_nvenc` opens here (the main process asks this)
+    /// Take Nightcap off this PC: autostart (and on Linux the Vulkan layer); footage and settings if asked
+    Uninstall {
+        /// Also delete the recordings and settings
+        #[arg(long, conflicts_with = "keep_footage")]
+        delete_footage: bool,
+        /// Keep them, without asking
+        #[arg(long)]
+        keep_footage: bool,
+    },
+    /// The size of all footage (the Windows uninstaller asks this)
     #[command(hide = true)]
-    ProbeAv1,
+    FootageSize,
+    /// Print what this PC records with (the main process asks this at start)
+    #[command(hide = true)]
+    Probe,
     /// Record one Game run (the main process starts this)
     #[command(hide = true)]
     Worker {
@@ -101,7 +117,11 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     nightcap::windows::real_pixels();
     let cli = Cli::parse();
-    let path = logfile::this_users();
+    // an uninstall may delete the log, which Windows doesn't allow for an open file
+    let path = match cli.command {
+        Some(Command::Uninstall { .. }) => Err(anyhow::anyhow!("not while uninstalling")),
+        _ => logfile::this_users(),
+    };
     // only a starting Nightcap moves the log: its workers and the commands append to it
     if cli.command.is_none()
         && let Ok(path) = &path
@@ -135,7 +155,7 @@ fn main() -> ExitCode {
 fn attach_to_the_terminal() {
     use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
-    if std::env::args_os().nth(1).is_some_and(|arg| arg != "main" && arg != "worker") {
+    if std::env::args_os().nth(1).is_some_and(|arg| !["main", "worker", "probe"].iter().any(|own| arg == *own)) {
         // SAFETY: no arguments to keep valid; it fails when the parent has no console, which is fine
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
@@ -158,6 +178,10 @@ fn run(cli: Cli) -> Result<()> {
                 match &status.recording {
                     Some(r) => println!("Recording {} ({})", r.game, r.appid),
                     None => println!("Waiting for a game"),
+                }
+                match &status.probe {
+                    Some(probe) => println!("Encoder: {}", probe.line()),
+                    None => println!("Encoder: still checking"),
                 }
                 for warning in &status.warnings {
                     println!("Warning: {}. {}", warning.title, warning.body);
@@ -185,7 +209,12 @@ fn run(cli: Cli) -> Result<()> {
             ipc::send(&Endpoint::of_this_user()?, Request::InstallUpdate)?;
             Ok(())
         }
-        Some(Command::ProbeAv1) => probe_av1(),
+        Some(Command::Uninstall { delete_footage, keep_footage }) => uninstall(delete_footage, keep_footage),
+        Some(Command::FootageSize) => {
+            print!("{}", Footage::of(&Paths::load()?).size());
+            Ok(())
+        }
+        Some(Command::Probe) => probe_worker(),
         #[cfg(target_os = "linux")]
         Some(Command::Worker { root, appid, game, gpu, reaper }) => worker(root, appid, game, &gpu, reaper),
         #[cfg(windows)]
@@ -210,13 +239,47 @@ fn wait_for_the_old_version() -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn probe_av1() -> Result<()> {
-    nightcap::linux::probe_av1()
+fn probe_worker() -> Result<()> {
+    nightcap::linux::probe()
 }
 
 #[cfg(windows)]
-fn probe_av1() -> Result<()> {
-    nightcap::windows::probe_av1()
+fn probe_worker() -> Result<()> {
+    println!("{}", serde_json::to_string(&nightcap::windows::probe())?);
+    Ok(())
+}
+
+/// Quits a running Nightcap, so its Recording is written, and removes it. Without either flag the footage
+/// question is asked at a terminal; elsewhere the footage stays.
+fn uninstall(delete_footage: bool, keep_footage: bool) -> Result<()> {
+    let endpoint = Endpoint::of_this_user()?;
+    if ipc::send(&endpoint, Request::Quit).is_ok() {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ipc::send(&endpoint, Request::Status).is_ok() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(100));
+        }
+        // it stops listening a moment before it is gone, with the log still open
+        thread::sleep(Duration::from_millis(500));
+    }
+    let paths = Paths::load()?;
+    let delete = delete_footage || (!keep_footage && asks_to_delete(&Footage::of(&paths))?);
+    removal::run(&paths, &logfile::this_users()?, delete)?;
+    println!("{}", if delete { "Removed, with the recordings and settings." } else { "Removed." });
+    if cfg!(target_os = "linux") {
+        println!("Delete the AppImage to finish.");
+    }
+    Ok(())
+}
+
+fn asks_to_delete(footage: &Footage) -> Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        return Ok(false);
+    }
+    print!("Also delete recordings ({}) and settings? [y/N] ", footage.size());
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
 
 fn supervise() -> Result<()> {
@@ -244,6 +307,8 @@ fn main_process(after_a_crash: bool) -> Result<()> {
     if after_a_crash {
         hub.raise(restarted());
     }
+    probe::start(hub.clone())?;
+    start_with_the_system(&paths);
     let steam_root = paths.steam_root.clone();
     let buffer = Arc::new(Buffer::open(&paths, BufferPrefs::load()?)?);
     hub.set_buffer(buffer.clone());
@@ -261,7 +326,24 @@ fn main_process(after_a_crash: bool) -> Result<()> {
     let serving = hub.clone();
     let settings = files.settings.clone();
     thread::Builder::new().name("ipc".into()).spawn(move || serving.serve(&server, &settings))?;
-    shell::run(hub, files, move |hub| recorder.run(hub))
+    let log = files.log.clone();
+    shell::run(hub.clone(), files, move |hub| recorder.run(hub))?;
+    if let Some(delete_footage) = hub.removal() {
+        // not an error to end with: the supervisor would take it for a crash and start Nightcap again
+        match Paths::load().and_then(|paths| removal::run(&paths, &log, delete_footage)) {
+            Ok(()) => log::info!("removed Nightcap from this PC"),
+            Err(e) => log::error!("can't remove Nightcap: {e:#}"),
+        }
+    }
+    Ok(())
+}
+
+/// Puts the autostart entry the way the settings say, anew each time: the program may have moved.
+fn start_with_the_system(paths: &Paths) {
+    let applied = settings::load_autostart(&paths.settings).and_then(|on| autostart::apply(&paths.config_home, on));
+    if let Err(e) = applied {
+        log::warn!("can't set up starting with the system: {e:#}");
+    }
 }
 
 /// Sweeps the Buffer, and moves its footage after the root changed, each on its own thread: a move takes
@@ -303,11 +385,7 @@ fn set_up_markers(hub: &Arc<Hub>, paths: &Paths, buffer: Arc<Buffer>) -> Result<
         }
     })?;
 
-    // an AppImage's own binary is in a temporary mount
-    let exe = match std::env::var_os("APPIMAGE") {
-        Some(image) => PathBuf::from(image),
-        None => std::env::current_exe().context("finding Nightcap's own binary")?,
-    };
+    let exe = autostart::own_exe()?;
     let command = format!("\"{}\" marker", exe.display());
     let (hub, paths) = (hub.clone(), (paths.settings.clone(), paths.steam_root.clone(), paths.data_home.clone()));
     // the portal may take a while to answer: Nightcap doesn't wait for it

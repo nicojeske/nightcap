@@ -17,6 +17,7 @@
 //!
 //! - `beta_updates`: the Beta updates switch. Absent: false.
 //! - `update_notified`: the newest version a notification was shown for.
+//! - `autostart`: Start with the system. Absent: true.
 //! - `quality`: `low`, `standard` (absent) or `high`.
 //! - `codec`: `hevc` (absent) or `av1`.
 //!
@@ -108,6 +109,18 @@ pub fn save_root(path: &Path, root: &Path, move_from: Option<&Path>) -> Result<(
             Some(from) => settings.insert("root_move_from".into(), text(from)?.into()),
             None => settings.remove("root_move_from"),
         };
+        Ok(())
+    })
+}
+
+/// Whether Nightcap starts with the system (absent: yes).
+pub fn load_autostart(path: &Path) -> Result<bool> {
+    Ok(read(path)?.get("autostart").and_then(Value::as_bool).unwrap_or(true))
+}
+
+pub fn save_autostart(path: &Path, on: bool) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("autostart".into(), on.into());
         Ok(())
     })
 }
@@ -217,6 +230,15 @@ mod tests {
         let saved = load_marker(&path).unwrap();
         assert_eq!(saved, MarkerSettings { hotkey: Some(Some("F9".into())), sound: false, confirmed: true });
         assert!(std::fs::read_to_string(&path).unwrap().contains("\"root\""));
+    }
+
+    #[test]
+    fn starting_with_the_system_is_on_until_switched_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert!(load_autostart(&path).unwrap());
+        save_autostart(&path, false).unwrap();
+        assert!(!load_autostart(&path).unwrap());
     }
 
     #[test]

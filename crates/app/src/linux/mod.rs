@@ -15,9 +15,15 @@ mod skips;
 pub mod worker;
 mod x11;
 
-/// Exits successfully if `av1_nvenc` opens on this PC.
-pub fn probe_av1() -> ! {
-    gpu::probe_av1()
+/// Prints what this PC records with and leaves the process without the driver's teardown: see `worker::run`.
+pub fn probe() -> ! {
+    use std::io::Write as _;
+
+    let probe = serde_json::to_string(&gpu::probe()).unwrap_or_default();
+    let mut out = std::io::stdout();
+    let written = writeln!(out, "{probe}").and_then(|()| out.flush());
+    // SAFETY: flushed above; the log isn't buffered
+    unsafe { libc::_exit(i32::from(written.is_err())) }
 }
 
 #[path = "../../../layer/src/protocol.rs"]

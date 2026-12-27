@@ -17,9 +17,9 @@ pub mod worker;
 
 pub use tracks::devices;
 
-/// Ok if `av1_nvenc` opens on this PC.
-pub fn probe_av1() -> anyhow::Result<()> {
-    frames::probe_av1()
+/// What this PC records with: a few frames go through each encoder.
+pub fn probe() -> crate::probe::Probe {
+    frames::probe()
 }
 
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};

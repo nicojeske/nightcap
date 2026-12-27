@@ -44,7 +44,7 @@ export function App() {
           <button className="link" onClick={api.openLog}>
             Open log
           </button>
-          <button className={`version${view.section === "about" ? " active" : ""}`} onClick={() => go("about")}>
+          <button className="link muted" onClick={() => go("about")}>
             Nightcap {state.version}
             {state.status.update.available && <span className="dot" aria-label="update available" />}
           </button>
@@ -70,15 +70,7 @@ function section(view: View, state: State, go: (section: SectionId) => void, buf
     case "buffer":
       return <Buffer info={buffer} />;
     case "about":
-      return (
-        <About
-          version={state.version}
-          update={state.status.update}
-          onCheck={() => void api.checkUpdate()}
-          onInstall={() => void api.installUpdate()}
-          onBeta={(beta) => void api.setBetaUpdates(beta)}
-        />
-      );
+      return <About version={state.version} update={state.status.update} />;
     default:
       return (
         <>

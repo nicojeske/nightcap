@@ -23,6 +23,8 @@ MANIFESTS = ".local/share/vulkan/implicit_layer.d"
 # The layer that says it speaks an older protocol, next to Nightcap for the scenario that installs it
 OLD_LAYER = ".local/opt/nightcap-old-layer.so"
 LIBRARY = "libnightcap_layer.so"
+AUTOSTART = ".config/autostart/de.nicojeske.nightcap.desktop"
+PORTAL_ENTRY = ".local/share/applications/de.nicojeske.nightcap.desktop"
 I686 = "i686-unknown-linux-gnu"
 
 
@@ -130,7 +132,36 @@ class LinuxNightcap:
         raise TimeoutError(f"Nightcap didn't {what} in {timeout:.0f} s (status {self.status()})")
 
     def wait_ready(self, timeout: float = 30) -> None:
-        self._wait("answer", lambda st: st["recording"] is None, timeout)
+        # with the probe answered: that is when the first start after an install is over
+        self._wait("answer and probe", lambda st: st["recording"] is None and st["probe"], timeout)
+
+    def uninstall(self, s, log: Path, launch) -> dict:
+        """`nightcap uninstall`, keeping the footage, of a running Nightcap, and what it left. `launch` runs a
+        Game with the Vulkan loader's log, and returns that log: before (the control) and after."""
+        self.start(s, log)
+        self.wait_ready()
+        entry = s.home / AUTOSTART
+        left = {
+            "autostart_entry": entry.read_text() if entry.exists() else None,
+            "exe": self.exe,
+            "layer_loaded_before": "NIGHTCAP" in launch(),
+        }
+        root = self.root()
+        r = s.run(self.exe, "uninstall", check=False, capture_output=True, text=True, timeout=60)
+        left["exit"], left["said"] = r.returncode, r.stdout + r.stderr
+        try:
+            self.proc.wait(30)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        self.stop()
+        files = [AUTOSTART, PORTAL_ENTRY, *(f"{MANIFESTS}/nightcap_{bits}.json" for bits in ("64", "32"))]
+        left["files_left"] = [f for f in [*files, LAYER] if (s.home / f).exists()]
+        left["pointer_kept"] = self.pointer() is not None
+        left["footage_kept"] = bool(root) and any(root.glob("video/bg_*/*.m4s"))
+        log_after = launch()
+        left["game_ran"] = "Vulkan" in log_after or "Layer" in log_after
+        left["layer_loaded_after"] = "NIGHTCAP" in log_after
+        return left
 
     def wait_recording(self, timeout: float = GAME_START_S) -> None:
         self._wait("start recording", lambda st: st["recording"] is not None, timeout)
@@ -179,6 +210,7 @@ WINDOWS_TARGET = "x86_64-pc-windows-gnu"
 GUEST_LOCAL = r"C:\Users\tester\AppData\Local"
 GUEST_ROAMING = r"C:\Users\tester\AppData\Roaming"
 UNINSTALL_KEY = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Nightcap"
+RUN_KEY = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 
 
 @dataclass
@@ -241,24 +273,43 @@ class WindowsNightcap:
             entry = vm.ps(f"(Get-ItemProperty '{UNINSTALL_KEY}').InstallLocation").stdout
             self.dir = entry.strip().strip('"')
         self.exe = f"{self.dir}\\nightcap.exe"
+        self.setup = setup if self.installer else None
         if self.fast or self.files:
             vm.ps(f"New-Item -ItemType Directory -Force '{self.dir}' | Out-Null")
             vm.put(*self.files, inbox)
             vm.ps(f"Copy-Item '{inbox}\\*' '{self.dir}' -Force")
 
     def uninstall(self) -> dict:
-        """The silent uninstall of what was installed, and what it left behind."""
+        """The silent uninstall of what was installed, and what it left behind: first keeping the footage, then
+        (installed again) with the option that takes it."""
         root = self.pointer()
-        self.vm.ps(f"Start-Process -FilePath '{self.dir}\\uninstall.exe' -ArgumentList '/S' -Wait")
+        run_entry = self._run_entry()
+        self._silent_uninstall()
+        left = {
+            "run_entry_was_the_program": run_entry.strip('"').lower() == self.exe.lower(),
+            "entry_gone": not self._exists(UNINSTALL_KEY),
+            "run_entry_gone": not self._run_entry(),
+            "program_gone": not any(self._exists(f"{self.dir}\\{f}") for f in ("nightcap.exe", "uninstall.exe")),
+            "footage_kept": bool(root) and self._exists(f"{root}\\video"),
+            "pointer_kept": self.pointer() == root,
+        }
+        self.vm.ps(f"Start-Process -FilePath '{self.setup}' -ArgumentList '/S' -Wait")
+        self._silent_uninstall("/DELETEAPPDATA")
+        left["option_removes_footage"] = bool(root) and not self._exists(f"{root}\\video")
+        left["option_removes_pointer"] = self.pointer() is None
+        left["option_removes_settings"] = not self._exists(f"{GUEST_ROAMING}\\Nightcap\\settings.json")
+        return left
+
+    def _silent_uninstall(self, *options: str) -> None:
+        arguments = ",".join(f"'{a}'" for a in ("/S", *options))
+        self.vm.ps(f"Start-Process -FilePath '{self.dir}\\uninstall.exe' -ArgumentList {arguments} -Wait")
         # the uninstaller runs on from a copy of itself in %TEMP%: wait for it to remove its registry entry
         deadline = time.monotonic() + 60
         while self._exists(UNINSTALL_KEY) and time.monotonic() < deadline:
             time.sleep(1)
-        return {
-            "entry_gone": not self._exists(UNINSTALL_KEY),
-            "program_gone": not any(self._exists(f"{self.dir}\\{f}") for f in ("nightcap.exe", "uninstall.exe")),
-            "footage_kept": bool(root) and self._exists(f"{root}\\video"),
-        }
+
+    def _run_entry(self) -> str:
+        return self.vm.ps(f"(Get-ItemProperty '{RUN_KEY}' -ErrorAction SilentlyContinue).Nightcap").stdout.strip()
 
     def _exists(self, path: str) -> bool:
         return self.vm.ps(f"Test-Path '{path}'").stdout.strip() == "True"
@@ -295,7 +346,7 @@ class WindowsNightcap:
         raise TimeoutError(f"Nightcap didn't {what} in {timeout:.0f} s (status {st})")
 
     def wait_ready(self, timeout: float = 60) -> None:
-        self._wait("answer", lambda st: st["recording"] is None, timeout)
+        self._wait("answer and probe", lambda st: st["recording"] is None and st["probe"], timeout)
 
     def wait_recording(self, timeout: float = 60) -> None:
         self._wait("start recording", lambda st: st["recording"] is not None, timeout)

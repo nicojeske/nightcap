@@ -13,6 +13,7 @@ use zbus::blocking::{Connection, MessageIterator, Proxy};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::{MatchRule, message};
 
+use crate::autostart::desktop_exec;
 use crate::hotkey::Hotkey;
 use crate::hub::Hub;
 use crate::markers::key::{Binder, Kind};
@@ -96,17 +97,21 @@ fn register(connection: &Connection, new_file: bool) -> Result<()> {
     Ok(())
 }
 
-/// Writes Nightcap's desktop file unless one is installed; true if it did.
+/// Writes Nightcap's desktop file, and again when the program has moved, unless the system has one; true if
+/// it did.
 fn write_desktop_file(data_home: &Path, exe: &Path) -> Result<bool> {
     let name = format!("applications/{APP_ID}.desktop");
     let file = data_home.join(&name);
-    if file.exists() || PathBuf::from("/usr/share").join(&name).exists() {
+    if PathBuf::from("/usr/share").join(&name).exists() {
+        return Ok(false);
+    }
+    let exec = desktop_exec(exe);
+    let text = format!("[Desktop Entry]\nType=Application\nName=Nightcap\nExec={exec}\nNoDisplay=true\n");
+    if std::fs::read_to_string(&file).is_ok_and(|installed| installed == text) {
         return Ok(false);
     }
     let dir = file.parent().context("no folder")?;
     std::fs::create_dir_all(dir)?;
-    let exec = exe.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
-    let text = format!("[Desktop Entry]\nType=Application\nName=Nightcap\nExec=\"{exec}\"\nNoDisplay=true\n");
     std::fs::write(&file, text).with_context(|| format!("writing {}", file.display()))?;
     Ok(true)
 }
@@ -286,5 +291,20 @@ impl Binder for Binding {
 
     fn watch(&self, changed: Changed) {
         let _ = self.0.changed.set(changed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_desktop_file_follows_a_program_that_moved() {
+        let data = tempfile::tempdir().unwrap();
+        let file = data.path().join("applications/de.nicojeske.nightcap.desktop");
+        assert!(write_desktop_file(data.path(), Path::new("/a/Nightcap.AppImage")).unwrap());
+        assert!(!write_desktop_file(data.path(), Path::new("/a/Nightcap.AppImage")).unwrap());
+        assert!(write_desktop_file(data.path(), Path::new("/b/Nightcap.AppImage")).unwrap());
+        assert!(std::fs::read_to_string(file).unwrap().contains("Exec=\"/b/Nightcap.AppImage\""));
     }
 }
