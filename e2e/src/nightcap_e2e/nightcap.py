@@ -9,7 +9,7 @@ import os
 import shutil
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .home import cargo_target
@@ -35,6 +35,8 @@ def _build_window() -> None:
 @dataclass
 class LinuxNightcap:
     cache: Path
+    # A built AppImage to test instead of the loose binaries. The session has no FUSE, so it runs unpacked.
+    appimage: Path | None = None
     name: str = "nightcap"
     unit: str = ""
     tracks: frozenset[str] = frozenset({"mix", "game", "mic", "voice", "other"})
@@ -63,6 +65,12 @@ class LinuxNightcap:
             (self.bundle / "layer" / bits).mkdir(parents=True)
             shutil.copy2(built / LIBRARY, self.bundle / "layer" / bits / LIBRARY)
         shutil.copy2(cargo_target() / "test-old-layer/release" / LIBRARY, self.old_layer)
+        if self.appimage:
+            shutil.rmtree(self.bundle)
+            unpacked = out / "squashfs-root"
+            extract = [self.appimage.resolve(), "--appimage-extract"]
+            subprocess.run(extract, cwd=out, check=True, stdout=subprocess.DEVNULL)
+            unpacked.rename(self.bundle)
 
     def layer(self) -> None:
         """None: Nightcap installs its own."""
@@ -70,7 +78,11 @@ class LinuxNightcap:
     def deliver(self, s) -> None:
         shutil.copytree(self.bundle, s.home / INSTALL, symlinks=True)
         shutil.copy2(self.old_layer, s.home / OLD_LAYER)
-        self.exe = f"{s.inside_home}/{INSTALL}/nightcap"
+        self.exe = f"{s.inside_home}/{INSTALL}/{'AppRun' if self.appimage else 'nightcap'}"
+        # the layers Nightcap installs from, beside its binary
+        self.bundled_layer = "usr/bin/layer" if self.appimage else "layer"
+        # the main process's whole command line, for pgrep -f: AppRun execs the binary by its name alone
+        self.main_pattern = "^nightcap$" if self.appimage else f"^{self.exe}$"
 
     def start(self, s, log: Path, env: dict[str, str] | None = None) -> None:
         """`env` is added to Nightcap's environment, which its workers inherit."""
@@ -151,30 +163,43 @@ class LinuxNightcap:
 WINDOWS_TARGET = "x86_64-pc-windows-gnu"
 GUEST_LOCAL = r"C:\Users\tester\AppData\Local"
 GUEST_ROAMING = r"C:\Users\tester\AppData\Roaming"
+UNINSTALL_KEY = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Nightcap"
 
 
 @dataclass
 class WindowsNightcap:
-    """Nightcap in the VM: the cross-built binary with FFmpeg's DLLs beside it, under
-    %LOCALAPPDATA%\\Programs, run on the desktop as the user (not elevated). It is built with libx264
-    (the VM has no GPU) and set up with nothing: its default root and the registry's Steam."""
+    """Nightcap in the VM, installed by the NSIS installer's silent mode and run on the desktop as the user
+    (not elevated). It is built with libx264 (the VM has no GPU) and set up with nothing: its default root and
+    the registry's Steam. `fast` copies the bare binary with FFmpeg's DLLs beside it instead of installing.
+
+    `installer` is another build's setup.exe (a release draft's): it is installed as it is, then this repo's
+    libx264 binary replaces its own, which has no encoder that opens in the VM."""
 
     cache: Path
+    fast: bool = False
+    installer: Path | None = None
     name: str = "nightcap"
     tracks: frozenset[str] = frozenset({"mix", "game", "mic", "voice", "other"})
     fps: int = 60
+    files: list[Path] = field(default_factory=list)
 
     def provision(self) -> None:
         subprocess.run([REPO / "scripts/fetch-ffmpeg", REPO / ".ffmpeg", "win64"], check=True)
         ffmpeg = REPO / ".ffmpeg/win64"
-        _build_window()
-        build = ["cargo", "build", "-q", "--release", "-p", "nightcap", "--target", WINDOWS_TARGET,
-                 "--features", "nightcap/e2e-cpu-encoder"]  # fmt: skip
-        subprocess.run(build, cwd=REPO, check=True, env=os.environ | {"FFMPEG_DIR": str(ffmpeg)})
+        release = cargo_target() / WINDOWS_TARGET / "release"
+        features = ["--features", "nightcap/e2e-cpu-encoder"]
+        if self.fast or self.installer:
+            _build_window()
+            build = ["cargo", "build", "-q", "--release", "-p", "nightcap", "--target", WINDOWS_TARGET, *features]
+            subprocess.run(build, cwd=REPO, check=True, env=os.environ | {"FFMPEG_DIR": str(ffmpeg)})
+        else:
+            shutil.rmtree(release / "bundle/nsis", ignore_errors=True)
+            subprocess.run([REPO / "scripts/bundle", "windows", *features], check=True)
+            (self.installer,) = (release / "bundle/nsis").glob("*-setup.exe")
+            return
         out = self.cache / "nightcap-windows"
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir(parents=True)
-        release = cargo_target() / WINDOWS_TARGET / "release"
         self.files = [out / "nightcap.exe"]
         shutil.copy2(release / "nightcap.exe", self.files[0])
         # the window's loader, which a gnu build can't link in
@@ -182,17 +207,44 @@ class WindowsNightcap:
             self.files.append(out / dll.name)
             shutil.copy2(dll, self.files[-1])
 
-    def deliver(self, vm, fast: bool = False) -> None:
-        """Copies the bare binary both ways, until there is an installer to run."""
+    def deliver(self, vm) -> None:
         from .vm import GUEST_DIR
 
-        self.dir = f"{GUEST_LOCAL}\\Programs\\Nightcap"
-        self.exe = f"{self.dir}\\nightcap.exe"
-        inbox = f"{GUEST_DIR}\\in\\nightcap"
-        vm.ps(f"New-Item -ItemType Directory -Force '{inbox}', '{self.dir}' | Out-Null")
-        vm.put(*self.files, inbox)
-        vm.ps(f"Copy-Item '{inbox}\\*' '{self.dir}' -Force")
         self.vm = vm
+        self.dir = f"{GUEST_LOCAL}\\Programs\\Nightcap"
+        inbox = f"{GUEST_DIR}\\in\\nightcap"
+        vm.ps(f"New-Item -ItemType Directory -Force '{inbox}' | Out-Null")
+        if self.installer:
+            setup = f"{GUEST_DIR}\\in\\{self.installer.name}"
+            vm.put(self.installer, setup)
+            vm.ps(
+                f"$p = Start-Process -FilePath '{setup}' -ArgumentList '/S' -Wait -PassThru\n"
+                'if ($p.ExitCode -ne 0) { throw "the silent install failed: $($p.ExitCode)" }'
+            )
+            entry = vm.ps(f"(Get-ItemProperty '{UNINSTALL_KEY}').InstallLocation").stdout
+            self.dir = entry.strip().strip('"')
+        self.exe = f"{self.dir}\\nightcap.exe"
+        if self.fast or self.files:
+            vm.ps(f"New-Item -ItemType Directory -Force '{self.dir}' | Out-Null")
+            vm.put(*self.files, inbox)
+            vm.ps(f"Copy-Item '{inbox}\\*' '{self.dir}' -Force")
+
+    def uninstall(self) -> dict:
+        """The silent uninstall of what was installed, and what it left behind."""
+        root = self.pointer()
+        self.vm.ps(f"Start-Process -FilePath '{self.dir}\\uninstall.exe' -ArgumentList '/S' -Wait")
+        # the uninstaller runs on from a copy of itself in %TEMP%: wait for it to remove its registry entry
+        deadline = time.monotonic() + 60
+        while self._exists(UNINSTALL_KEY) and time.monotonic() < deadline:
+            time.sleep(1)
+        return {
+            "entry_gone": not self._exists(UNINSTALL_KEY),
+            "program_gone": not any(self._exists(f"{self.dir}\\{f}") for f in ("nightcap.exe", "uninstall.exe")),
+            "footage_kept": bool(root) and self._exists(f"{root}\\video"),
+        }
+
+    def _exists(self, path: str) -> bool:
+        return self.vm.ps(f"Test-Path '{path}'").stdout.strip() == "True"
 
     def start(self, vm, env: dict[str, str] | None = None) -> None:
         """`env` is added to Nightcap's environment, which its workers inherit."""
@@ -201,7 +253,8 @@ class WindowsNightcap:
 
     def status(self) -> dict:
         """What `nightcap status --json` says; {} while it doesn't answer."""
-        r = self.vm.ps(f"& '{self.exe}' status --json", check=False)
+        # piped, so PowerShell waits for the windows-subsystem exe and gets what it prints
+        r = self.vm.ps(f"& '{self.exe}' status --json | Out-String; exit $LASTEXITCODE", check=False)
         try:
             return json.loads(r.stdout) if r.returncode == 0 else {}
         except ValueError:
@@ -235,7 +288,7 @@ class WindowsNightcap:
         self._wait(f"finish {count} Recording(s)", done, timeout)
 
     def stop(self) -> None:
-        self.vm.ps(f"& '{self.exe}' quit", check=False)
+        self.vm.ps(f"& '{self.exe}' quit | Out-String", check=False)
         try:
             self.task.wait(60)
         except Exception as e:  # noqa: BLE001 - the run's end stops the VM anyway

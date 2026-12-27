@@ -7,7 +7,7 @@ Apart from them, **`e2e/overhead`** is the one script that does disturb the desk
 ## e2e/run
 
 ```
-e2e/run linux|windows|all [--duration S] [--fast] [--recorder R] [--break B] [--soak] [--update-baseline] [--keep N] [--wait]
+e2e/run linux|windows|all [--duration S] [--fast] [--installer SETUP] [--appimage APPIMAGE] [--recorder R] [--break B] [--soak] [--update-baseline] [--keep N] [--wait]
 ```
 
 Linux takes about 2 minutes, Windows about 4 (most of it resuming the VM). The agent may run it at any time without asking: everything runs at idle priority, and a lock (`$NC_E2E_ROOT/run.lock`) allows one run at a time (`--wait` waits for it instead of giving up).
@@ -16,7 +16,7 @@ Linux takes about 2 minutes, Windows about 4 (most of it resuming the VM). The a
 
 1. Build fakeapp and the recorder for the platform (Nightcap is a release build of this repo, with the pinned FFmpeg of `scripts/fetch-ffmpeg`; on Windows it is cross-built with the `e2e-cpu-encoder` feature, which records with libx264 because the VM has no GPU. The stand-in's pieces are fetched and built into the cache). The recorder is Nightcap; `--recorder standin` picks the stand-in, and so does `--break`.
 2. Start the isolated session (2560×1440 output) or resume the VM, and put fakeapp under the fake Steam library.
-3. Deliver the recorder. On Windows the bare binary (with FFmpeg's DLLs, for Nightcap) is copied: Nightcap has no installer yet, and once it does, only `--fast` will copy.
+3. Deliver the recorder. On Windows Nightcap is installed by its NSIS installer's silent mode (`scripts/bundle windows` with the e2e encoder; needs `makensis` or Docker) and uninstalled after the run, which `install.uninstall` judges. `--fast` copies the bare binary with FFmpeg's DLLs instead. `--installer SETUP` installs another build's `setup.exe` (a release draft's) and then copies the e2e binary over its `nightcap.exe`. On Linux the binaries are copied as the AppImage lays them out; `--appimage FILE` unpacks and runs that AppImage instead.
 4. Start it and wait until it's idle. On Linux it then idles 10 s (its idle numbers), and fakeapp runs 12 s with `NIGHTCAP_DISABLE=1` (frame times without the layer).
 5. Start the world around the game: the voice-chat app (`Discord`) and the music player (`fakemusic`) already playing, and someone at the mic (Linux: a `fakeapp tone` WAV linked into `nc-mic`; Windows: `--role mic` into VB-CABLE).
 6. Fake a Steam launch of fakeapp's game for `--duration` seconds (default 60). Linux: through pressure-vessel, 2560×1440 at 240 fps. Windows: 1280×720 at 30 fps, because the VM's compositor tops out at about 43. There the game and Nightcap run as the desktop user, not elevated, and the other apps run from a folder outside the Steam library.

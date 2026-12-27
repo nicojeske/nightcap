@@ -99,7 +99,8 @@ def _marker(r) -> tuple[datetime, datetime]:
     """Runs `nightcap marker`; returns the recorder's clock just before and just after."""
     if r.platform == "windows":
         now = "[DateTime]::UtcNow.ToString('o')"
-        out = r.vm.ps(f"{now}; & '{r.recorder.exe}' marker; {now}").stdout.split()
+        # piped: PowerShell doesn't wait for a windows-subsystem exe by itself
+        out = r.vm.ps(f"{now}; & '{r.recorder.exe}' marker | Out-Null; {now}").stdout.split()
         return datetime.fromisoformat(out[0]), datetime.fromisoformat(out[1])
     before = datetime.now(UTC)
     r.session.run(r.recorder.exe, "marker")

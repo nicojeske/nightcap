@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# The check functions are called through check().
+# shellcheck disable=SC2329
+# Checks what releasing needs (docs/releasing.md) and changes nothing. Needs gh (logged in as nicojeske).
+#   scripts/check-release-setup
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit
+repo=nicojeske/nightcap
+forgejo=https://git.nicojeske.de/api/v1/repos/$repo
+failed=0
+check() { # check <what> <command...>
+  if "${@:2}" >/dev/null 2>&1; then echo "ok      $1"; else echo "MISSING $1"; failed=1; fi
+}
+is() { [ "$($1 2>/dev/null)" = "$2" ]; }
+features() { gh api "repos/$repo" --jq '[.private, .has_issues, .has_wiki, .has_pull_requests] | any'; }
+forgejo_actions() { curl -sSf "$forgejo" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["has_actions"])'; }
+secret() { grep -qx "$1" <<<"$(gh secret list --repo "$repo" --json name --jq '.[].name')"; }
+
+check "github.com/$repo is public, with issues, wiki and pull requests off" is features false
+check "Forgejo Actions is off (it would run the release workflow itself)" is forgejo_actions False
+check "secret TAURI_SIGNING_PRIVATE_KEY" secret TAURI_SIGNING_PRIVATE_KEY
+check "secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD" secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+check "the updater's public key in crates/app/tauri.conf.json" grep -q '"pubkey": "[^"]' crates/app/tauri.conf.json
+check "tag 'feeds' on Forgejo (git tag feeds main && git push origin feeds)" \
+  git ls-remote --exit-code origin refs/tags/feeds
+check "GitHub's main is Forgejo's (the push mirror works)" \
+  test "$(gh api "repos/$repo/commits/main" --jq .sha 2>/dev/null)" = "$(git ls-remote origin refs/heads/main | cut -f1)"
+exit $failed

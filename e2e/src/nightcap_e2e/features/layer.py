@@ -71,7 +71,7 @@ def _warned(r, game) -> list[str]:
 def _old_layer(r) -> dict:
     s, rec = r.session, r.recorder
     installed = s.home / nightcap.LAYER / "64" / nightcap.LIBRARY
-    current = (s.home / nightcap.INSTALL / "layer/64" / nightcap.LIBRARY).read_bytes()
+    current = (s.home / nightcap.INSTALL / rec.bundled_layer / "64" / nightcap.LIBRARY).read_bytes()
     app = f"{s.inside_home}/{STEAM}/steamapps/common/{FAKE_GAME.installdir}/fakeapp"
     # as an install does it: by rename
     tmp = installed.with_suffix(".old")

@@ -319,7 +319,7 @@ class WindowsStandin:
     def provision(self) -> None:
         self.files = windows_bundle(self.cache)
 
-    def deliver(self, vm, fast: bool = False) -> None:
+    def deliver(self, vm) -> None:
         """The stand-in has no installer, so both ways copy the bare binary (Nightcap's adapter installs
         silently unless `fast`)."""
         from .vm import GUEST_DIR

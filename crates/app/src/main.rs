@@ -1,5 +1,8 @@
 //! `nightcap`: one binary for the main process (no arguments), its workers, and the commands to it.
 
+// A release build opens no console window when it is started from Explorer or the Run key.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -75,6 +78,8 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    attach_to_the_terminal();
     // windows' sizes and places in real pixels, whatever the screen's scale
     #[cfg(windows)]
     nightcap::windows::real_pixels();
@@ -103,6 +108,19 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
+    }
+}
+
+/// A command typed in a terminal (`nightcap status`, `--help`) prints there: a windows-subsystem build has
+/// no console of its own. Output that is redirected stays where it was sent, and the main process and its
+/// workers, which log to the file, stay detached.
+#[cfg(windows)]
+fn attach_to_the_terminal() {
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+
+    if std::env::args_os().nth(1).is_some_and(|arg| arg != "worker") {
+        // SAFETY: no arguments to keep valid; it fails when the parent has no console, which is fine
+        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
 }
 

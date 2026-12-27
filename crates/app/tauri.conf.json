@@ -13,6 +13,14 @@
   },
   "bundle": {
     "active": false,
-    "icon": ["icons/icon.png", "icons/icon.ico"]
+    "icon": ["icons/icon.png", "icons/icon.ico"],
+    "category": "Video",
+    "shortDescription": "Records your Steam games in the background",
+    "license": "GPL-3.0-only"
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY4RTQ3NDcyMDY2NDhCQkIKUldTN2kyUUdjblRrYUFzdW9hWDdSeTFkejZQQzBYVkIwWTlxK1RZWU9ETmtHTEFCTFREd0VDRk0K"
+    }
   }
 }

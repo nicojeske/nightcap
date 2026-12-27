@@ -40,6 +40,7 @@ class Recorder:
     """Never records and never warns."""
 
     name = "nightcap"
+    bundled_layer = "layer"
 
     def __init__(self):
         self.restarts = 0

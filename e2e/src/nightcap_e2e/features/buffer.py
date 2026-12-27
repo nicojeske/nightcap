@@ -132,7 +132,7 @@ class Windows:
             raise AssertionError(f"the Game exited with {res.rc}")
 
     def marker(self) -> None:
-        self.vm.ps(f"& '{self.r.recorder.exe}' marker")
+        self.vm.ps(f"& '{self.r.recorder.exe}' marker | Out-Null")
 
     def snapshot(self, root: str, dest) -> None:
         self.vm.get(root, dest)
