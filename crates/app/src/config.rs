@@ -39,7 +39,13 @@ impl Paths {
         let env = |k: &str| std::env::var(k).ok();
         let config = dirs(&|k| env(k).map(PathBuf::from))?.config;
         let settings = read_or_empty(&config.join("settings.json"))?;
-        Paths::new(env, &settings)
+        #[allow(unused_mut)]
+        let mut paths = Paths::new(env, &settings)?;
+        #[cfg(windows)]
+        if paths.steam_root.is_none() {
+            paths.steam_root = crate::windows::registry::steam_path();
+        }
+        Ok(paths)
     }
 
     /// Writes the pointer file, so a reader finds the root.
@@ -79,7 +85,7 @@ fn dirs(var: &impl Fn(&str) -> Option<PathBuf>) -> Result<Dirs> {
 fn dirs(var: &impl Fn(&str) -> Option<PathBuf>) -> Result<Dirs> {
     let data = var("LOCALAPPDATA").context("LOCALAPPDATA isn't set")?.join("Nightcap");
     let config = var("APPDATA").context("APPDATA isn't set")?.join("Nightcap");
-    // Steam's place comes from the registry, which the Windows tracer reads
+    // Steam's place comes from the registry (Paths::load)
     Ok(Dirs { data, config, steam: None })
 }
 

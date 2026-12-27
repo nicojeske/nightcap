@@ -6,9 +6,10 @@ Result: `pass`, `fail` (the run fails), `warn` (reported, doesn't fail) or `skip
 
 **Adding a feature check** (a PRD build issue does this): write a function taking the run's `Evidence` and
 returning a `Result`, register it with `@check("area.name")`, and if the feature needs something done during
-the run, give the check `prepare` (before the recorder starts: e.g. write files into the fake Steam) and/or
-`during` (while the game runs and the recorder records: e.g. call `nightcap marker` at a known frame) hooks.
-Both get the live `Run` (see run.py) and may stash what they need on `run.notes`. Put feature checks in
+the run, give the check `prepare` (before the recorder starts: e.g. write files into the fake Steam),
+`during` (while the game runs and the recorder records: e.g. call `nightcap marker` at a known frame) and/or
+`after` (once that Recording is finished, the recorder still running: e.g. launch a second game) hooks.
+All get the live `Run` (see run.py) and may stash what they need on `run.notes`. Put feature checks in
 their own module under `nightcap_e2e/features/`; run.py imports every module there. See e2e/README.md.
 """
 
@@ -16,7 +17,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import cached_property
 from pathlib import Path
@@ -68,19 +69,21 @@ class Check:
     judge: Callable[[Evidence], Result]
     platforms: tuple[str, ...] = ("linux", "windows")
     # Optional hooks into the run, for feature checks: prepare(run) before the recorder starts,
-    # during(run) while the game runs and is being recorded
+    # during(run) while the game runs and is being recorded, after(run) once that Recording is finished
+    # (the recorder still runs: e.g. launch a second game)
     prepare: Callable | None = None
     during: Callable | None = None
+    after: Callable | None = None
 
 
 CHECKS: list[Check] = []
 
 
-def check(name: str, platforms: tuple[str, ...] = ("linux", "windows"), prepare=None, during=None):
+def check(name: str, platforms: tuple[str, ...] = ("linux", "windows"), prepare=None, during=None, after=None):
     def register(fn: Callable[[Evidence], Result]) -> Callable[[Evidence], Result]:
         if any(c.name == name for c in CHECKS):
             raise ValueError(f"check {name!r} registered twice")
-        CHECKS.append(Check(name, fn, platforms, prepare, during))
+        CHECKS.append(Check(name, fn, platforms, prepare, during, after))
         return fn
 
     return register
@@ -101,17 +104,20 @@ class Expect:
     decode_size: tuple[int, int] = (640, 360)
 
 
-# Nightcap writes 60 fps on both (docs/format.md); windows' 30 is the stand-in's rate, for its adapter only.
+# Nightcap writes 60 fps on both (docs/format.md).
 # Linux: fakeapp at 240 fps captured at 60: every footage frame is a new game frame, 16.7 ms apart. The
 # session runs at idle priority on a shared desktop, so a hitch of a few frames happens; a gap is longer.
 # Windows VM: fakeapp at 30 fps, WGC on a GPU-less VM jitters (the spike: max interval ~78 ms, ~9 % repeats).
+# Nightcap's 60 fps footage of it shows each game frame twice, so at most half its frames are new ones; the
+# stand-in records at 30.
 # The VM runs at idle priority, so a busy host stalls it now and then: every playback stream in it underruns
 # at once (fakeapp's sound shifts, 100-250 ms) and the game stops drawing for a while. A stall in the game's
 # drawing isn't a gap (video.gaps reads the frame log); a stall or two in its sound only warns.
 EXPECT = {
     "linux": Expect(fps=60, startup_s=5, max_gap_ms=100, min_new=0.97, sync_ms=45),
-    "windows": Expect(fps=30, startup_s=15, max_gap_ms=200, min_new=0.7, sync_ms=80, audio_glitches=2),
+    "windows": Expect(fps=60, startup_s=15, max_gap_ms=200, min_new=0.35, sync_ms=80, audio_glitches=2),
 }
+WINDOWS_STANDIN_EXPECT = replace(EXPECT["windows"], fps=30, min_new=0.7)
 
 
 # --- the evidence a run hands the checks ------------------------------------------------------------

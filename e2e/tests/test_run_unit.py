@@ -283,14 +283,15 @@ def test_av_sync_is_judged_against_the_mix_without_tracks(tmp_path):
         ("linux", None, None, "nightcap"),
         ("linux", "standin", None, "standin"),
         ("linux", None, "drop-frames", "standin"),  # only the stand-in can be broken on purpose
-        ("windows", None, None, "standin"),  # Nightcap for Windows doesn't exist yet
+        ("windows", None, None, "nightcap"),
+        ("windows", None, "drop-frames", "standin"),
     ],
 )
 def test_recorder_choice(platform, asked, breaks, want):
     assert R.recorder_name(platform, asked, breaks) == want
 
 
-@pytest.mark.parametrize(("platform", "breaks"), [("linux", "drop-frames"), ("windows", None)])
+@pytest.mark.parametrize(("platform", "breaks"), [("linux", "drop-frames"), ("windows", "drop-frames")])
 def test_recorder_choice_refuses_what_cant_be(platform, breaks):
     with pytest.raises(ValueError):
         R.recorder_name(platform, "nightcap", breaks)
