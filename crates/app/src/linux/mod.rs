@@ -10,6 +10,11 @@ pub mod procs;
 mod routing;
 pub mod worker;
 
+/// Exits successfully if `av1_nvenc` opens on this PC.
+pub fn probe_av1() -> ! {
+    gpu::probe_av1()
+}
+
 #[path = "../../../layer/src/protocol.rs"]
 pub mod protocol;
 

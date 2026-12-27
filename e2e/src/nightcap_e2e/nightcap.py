@@ -81,10 +81,11 @@ class LinuxNightcap:
         # the main process's whole command line, for pgrep -f: AppRun execs the binary by its name alone
         self.main_pattern = "^nightcap$" if self.appimage else f"^{self.exe}$"
 
-    def start(self, s, log: Path) -> None:
+    def start(self, s, log: Path, env: dict[str, str] | None = None) -> None:
+        """`env` is added to Nightcap's environment, which its workers inherit."""
         self.s = s
         self.unit = f"nc-rec-{s.name}.scope"
-        env = {
+        env = (env or {}) | {
             "NIGHTCAP_ROOT": f"{s.inside_home}/Videos/nightcap",
             "NIGHTCAP_STEAM_ROOT": f"{s.inside_home}/.local/share/Steam",
         }

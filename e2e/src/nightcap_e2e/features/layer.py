@@ -11,34 +11,16 @@ from __future__ import annotations
 import shutil
 import subprocess
 import time
-import traceback
-from dataclasses import replace
-from datetime import UTC, datetime
 
-from .. import checks, fakeapp, nightcap
-from ..checks import CHECKS, Evidence, Result, check, fail, ok, skip
+from .. import fakeapp, nightcap
+from ..checks import Evidence, Result, check, fail, ok, skip
 from ..home import FAKE_GAME, FAKE_GAME32, STEAM
+from . import again
 
 GAME_S = 20
 OLD_GAME_S = 30
 WARNING = f"Restart {FAKE_GAME.name} to record it"
 SIZE = ("--size", "2560x1440", "--fps", "240")
-
-
-def _scenario(r, key: str, run) -> None:
-    """Runs `run(r)` into r.notes[key]; a scenario that breaks down fails its checks, not the whole run."""
-    if r.recorder.name != "nightcap":
-        return
-    try:
-        r.notes[key] = run(r)
-    except Exception as e:  # noqa: BLE001
-        (r.dir / f"{key}.txt").write_text(traceback.format_exc())
-        r.notes[key] = {"error": f"{type(e).__name__}: {e}"}
-
-
-def _recordings(r) -> list[str]:
-    root = r.recorder.root()
-    return sorted(p.name for p in root.glob("video/bg_*")) if root else []
 
 
 def _install_game(r, game, exe) -> str:
@@ -54,56 +36,16 @@ def _install_game(r, game, exe) -> str:
 def _record_32bit(r) -> dict:
     exe = fakeapp.build(fakeapp.LINUX32, audio=False)
     app = _install_game(r, FAKE_GAME32, exe)
-    s = r.session
-    out = r.dir / "game32"
-    out.mkdir()
-    before = len(_recordings(r))
-    launched = datetime.now(UTC)
-    with open(r.dir / "logs/game32.log", "w") as log:
-        game = s.steam_launch(
-            FAKE_GAME32.appid, app, *SIZE, "--duration", str(GAME_S), "--no-audio",
-            "--frame-log", f"{s.inside_home}/e2e/frames32.csv", runtime=True, stderr=log,
-        )  # fmt: skip
-        r.recorder.wait_recording(30)
-        rc = game.wait(GAME_S + 120)
-    exited = datetime.now(UTC)
-    r.recorder.wait_finished(before + 1, timeout=180)
-    shutil.copy2(s.home / "e2e/frames32.csv", out / "frames.csv")
-    return {"rc": rc, "launched": launched, "exited": exited}
+    args = (*SIZE, "--no-audio")
+    return again.launch(r, "game32", FAKE_GAME32.appid, app, GAME_S, *args)
 
 
 def _after_32bit(r) -> None:
-    _scenario(r, "game32", _record_32bit)
+    again.scenario(r, "game32", _record_32bit)
 
 
-def _evidence_32bit(ev: Evidence) -> Evidence:
-    seen = ev.notes["game32"]
-    if "evidence" not in seen:
-        seen["evidence"] = replace(
-            ev, dir=ev.dir / "game32", appid=FAKE_GAME32.appid, launched=seen["launched"],
-            exited=seen["exited"], frame_log=ev.dir / "game32/frames.csv",
-        )  # fmt: skip
-    return seen["evidence"]
-
-
-def _judge_32bit(original) -> None:
-    """The 32-bit Game's Recording passes the same check as the 64-bit one's."""
-
-    @check(f"game32.{original.name}", platforms=("linux",), after=_after_32bit)
-    def judge(ev: Evidence) -> Result:
-        seen = ev.notes.get("game32")
-        if seen is None:
-            return skip("only Nightcap is tried with a 32-bit Game")
-        if "error" in seen:
-            return fail(seen["error"])
-        if seen["rc"] != 0:
-            return fail(f"the 32-bit Game exited with {seen['rc']}")
-        return original.judge(_evidence_32bit(ev))
-
-
-for _original in [c for c in CHECKS if c.judge.__module__ == checks.__name__]:
-    if _original.name.startswith(("recording.", "video.")):
-        _judge_32bit(_original)
+for _original in again.recording_checks():
+    again.judge_again("game32", "game32", _original, _after_32bit)
 
 
 # --- an older layer, and replacing it under a running Game ------------------------------------------------
@@ -133,7 +75,7 @@ def _old_layer(r) -> dict:
     tmp = installed.with_suffix(".old")
     shutil.copy2(s.home / nightcap.OLD_LAYER, tmp)
     tmp.rename(installed)
-    before = _recordings(r)
+    before = again.recordings(r)
     with open(r.dir / "logs/game-old-layer.log", "w") as log:
         game = s.steam_launch(
             FAKE_GAME.appid, app, *SIZE, "--duration", str(OLD_GAME_S), "--no-audio",
@@ -150,12 +92,12 @@ def _old_layer(r) -> dict:
         time.sleep(3)
         seen["recording"] = rec.status().get("recording")
         seen["rc"] = game.wait(OLD_GAME_S + 120)
-    seen["new_recordings"] = sorted(set(_recordings(r)) - set(before))
+    seen["new_recordings"] = sorted(set(again.recordings(r)) - set(before))
     return seen
 
 
 def _after_old_layer(r) -> None:
-    _scenario(r, "old_layer", _old_layer)
+    again.scenario(r, "old_layer", _old_layer)
 
 
 @check("layer.installed", platforms=("linux",))
