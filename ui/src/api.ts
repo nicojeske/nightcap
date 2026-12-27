@@ -36,7 +36,23 @@ export interface Devices {
   apps: string[];
 }
 
+export interface Game {
+  appid: number;
+  name: string;
+  shortcut: boolean;
+  anti_cheat: string | null;
+  skipped: boolean;
+  opted_out: boolean;
+}
+
+export interface Games {
+  games: Game[];
+  anti_cheat_opt_out: boolean;
+}
+
 export const api = {
+  games: (search: string) => invoke<Games>("games", { search }),
+  setSkipped: (appid: number, skipped: boolean) => invoke<void>("set_skipped", { appid, skipped }),
   state: () => invoke<State>("state"),
   takeView: () => invoke<View | null>("take_view"),
   audio: () => invoke<Audio>("audio"),

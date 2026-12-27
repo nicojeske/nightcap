@@ -132,8 +132,12 @@ fn main_process() -> Result<()> {
     }
     let server = Server::bind(&endpoint)?;
     let paths = Paths::load()?;
-    let files =
-        shell::Files { settings: paths.settings.clone(), root: paths.root.clone(), log: logfile::this_users()? };
+    let files = shell::Files {
+        settings: paths.settings.clone(),
+        steam_root: paths.steam_root.clone(),
+        root: paths.root.clone(),
+        log: logfile::this_users()?,
+    };
     let hub = Arc::new(Hub::default());
     let steam_root = paths.steam_root.clone();
     // everything a Game needs is in place before `status` is answered
