@@ -15,6 +15,7 @@ pub mod recording;
 pub mod settings;
 pub mod shell;
 pub mod steam;
+pub mod steam_recording;
 pub mod tray;
 pub mod warnings;
 #[cfg(windows)]

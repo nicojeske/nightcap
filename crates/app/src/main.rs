@@ -14,7 +14,7 @@ use nightcap::ipc::{self, Endpoint, Reply, Request, Server};
 use nightcap::linux::daemon;
 #[cfg(windows)]
 use nightcap::windows::daemon;
-use nightcap::{logfile, shell};
+use nightcap::{logfile, shell, steam_recording};
 
 /// Records your Steam games in the background.
 #[derive(Parser)]
@@ -135,8 +135,16 @@ fn main_process() -> Result<()> {
     let files =
         shell::Files { settings: paths.settings.clone(), root: paths.root.clone(), log: logfile::this_users()? };
     let hub = Arc::new(Hub::default());
+    let steam_root = paths.steam_root.clone();
     // everything a Game needs is in place before `status` is answered
     let recorder = daemon::prepare(paths)?;
+    steam_recording::watch(hub.clone(), move || {
+        // on Windows Steam may be installed while Nightcap runs
+        let found = steam_root.clone();
+        #[cfg(windows)]
+        let found = found.or_else(nightcap::windows::registry::steam_path);
+        found
+    })?;
     let serving = hub.clone();
     let settings = files.settings.clone();
     thread::Builder::new().name("ipc".into()).spawn(move || serving.serve(&server, &settings))?;
