@@ -214,7 +214,8 @@ impl Daemon<'_> {
         if self.failed.contains(&id) {
             return;
         }
-        let Some(window) = switch_to(None, window::largest(&pids.iter().copied().collect(), None)) else { return };
+        let largest = window::largest(&pids.iter().copied().collect(), None).map(|window| (window, window.1));
+        let Some(window) = switch_to(None, largest) else { return };
         let game = self.name_of(&steam_root, appid);
         if !self.buffer.ready(self.hub, &game) {
             log::warn!("not recording this run of {game}");
@@ -325,7 +326,9 @@ impl Daemon<'_> {
         self.hub.raise(warning);
     }
 
-    fn spawn(&self, window: isize, run: u64, appid: u32, game: &str, pids: Vec<u32>) -> Result<Worker> {
+    /// `window` is the Game window and its area: another takes over from it only if it is larger.
+    fn spawn(&self, window: (isize, u64), run: u64, appid: u32, game: &str, pids: Vec<u32>) -> Result<Worker> {
+        let (window, area) = window;
         let exe = std::env::current_exe().context("finding Nightcap's own binary")?;
         let mut command = Command::new(exe);
         command.arg("worker").arg("--root").arg(self.buffer.root());
@@ -350,7 +353,8 @@ impl Daemon<'_> {
             pids,
             stopping: false,
             hwnd: window,
-            area: 0,
+            // also while it shows nothing but black, and so isn't recorded yet
+            area,
             black: false,
             since: None,
             watchdog: Watchdog::new(Instant::now()),

@@ -36,7 +36,8 @@ def _size(platform: str) -> tuple[int, int]:
 class Game:
     """A fake Game launched through the fake Steam, on either platform."""
 
-    def __init__(self, r, game: FakeGame, args: str, duration: float, name: str, elevated=False):
+    def __init__(self, r, game: FakeGame, args: str, duration: float, name: str, elevated=False, second=""):
+        """`second`: (Windows) the arguments of a second window the Game opens beside its own."""
         self.r, self.appid = r, game.appid
         w, h = _size(r.platform)
         fps = 60 if r.platform == "linux" else 30
@@ -61,6 +62,8 @@ class Game:
                 f"New-Item -ItemType Directory -Force '{folder}' | Out-Null\nCopy-Item '{r.companion}' '{exe}' -Force"
             )
             line = f'"{exe}" {" ".join(args)}'
+            if second:
+                line = f'start /b "" "{exe}" {second} & {line}'
             self.process = r.vm.steam_launch(game.appid, line, elevated=elevated)
         self.launched = time.monotonic()
         self.launched_utc = datetime.now(UTC)
@@ -343,6 +346,34 @@ def _dropped(ev, seen, made) -> list[str]:
 
 
 _register("window.gone_two_minutes", "dropped", _run_dropped, _dropped)
+
+
+# --- a second window while the first is black (Windows) ------------------------------------------------------
+
+
+def _run_black_pair(r) -> dict:
+    second = "--size 640x360 --fps 30 --duration 30 --no-picture 20 --no-audio"
+    game = Game(r, SCENARIO_GAME, "--no-picture 20 --no-audio", 30, "black-pair", second=second)
+    log = f"{r.recorder.pointer()}\\logs\\nightcap.log"
+    switches = f"(Select-String -Path '{log}' -Pattern 'has another window now').Count"
+    before = r.vm.ps(switches).stdout.strip()
+    status = _watch(r, game)
+    game.wait()
+    _settle(r)
+    return {"status": status, "switches": [before, r.vm.ps(switches).stdout.strip()]}
+
+
+def _black_pair(ev, seen, made) -> list[str]:
+    before, after = seen["switches"]
+    problems = [] if before == after else [f"Nightcap switched windows {int(after or 0) - int(before or 0)} times"]
+    if problems_count := _count(made, 1):
+        return problems + problems_count
+    if made[0]["size"] != WINDOWS_SIZE:
+        problems.append(f"recorded at {made[0]['size']}, not the larger window")
+    return problems
+
+
+_register("window.black_beside_another", "black_pair", _run_black_pair, _black_pair, platforms=("windows",))
 
 
 # --- another size: a new Recording, and each Marker in the Recording it happened in --------------------------
