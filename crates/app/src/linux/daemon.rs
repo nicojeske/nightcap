@@ -137,7 +137,7 @@ impl Daemon {
             .as_deref()
             .and_then(|steam| game_name(steam, launch.appid))
             .unwrap_or_else(|| format!("App {}", launch.appid));
-        match self.spawn(&client, launch.appid, &game) {
+        match self.spawn(&client, launch, &game) {
             Ok(child) => self.worker = Some(Worker { child, launch, game, stopping: false }),
             Err(e) => {
                 log::error!("can't start a worker for {game}: {e:#}");
@@ -170,12 +170,13 @@ impl Daemon {
         }
     }
 
-    fn spawn(&self, client: &Client, appid: u32, game: &str) -> Result<Child> {
+    fn spawn(&self, client: &Client, launch: Launch, game: &str) -> Result<Child> {
         let exe = std::env::current_exe().context("finding Nightcap's own binary")?;
         let gpu: String = client.gpu.iter().map(|b| format!("{b:02x}")).collect();
         let mut command = Command::new(exe);
         command.arg("worker").arg("--root").arg(&self.paths.root);
-        command.args(["--appid", &appid.to_string(), "--game", game, "--gpu", &gpu]);
+        command.args(["--appid", &launch.appid.to_string(), "--game", game, "--gpu", &gpu]);
+        command.args(["--reaper", &launch.pid.to_string()]);
         let (socket, parent) = (client.socket.as_raw_fd(), std::process::id());
         // SAFETY: only async-signal-safe calls between fork and exec
         unsafe {
