@@ -5,5 +5,7 @@ pub mod audio;
 pub mod config;
 pub mod encode;
 pub mod ipc;
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod recording;
 pub mod steam;

@@ -12,5 +12,5 @@ name = "nightcap_layer"
 crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ash = { version = "0.38", default-features = false }
+vulkanalia-sys = { version = "0.35", default-features = false }
 libc = { version = "0.2", default-features = false }

@@ -116,7 +116,7 @@ fn read_line(stream: &mut Stream) -> Result<String> {
 pub fn send(endpoint: &Endpoint, request: Request) -> Result<Reply> {
     let mut stream = Stream::connect(endpoint.name()?).context("Nightcap isn't running")?;
     writeln!(stream, "{}", serde_json::to_string(&request)?)?;
-    Ok(serde_json::from_str(&read_line(&mut stream)?).context("Nightcap didn't answer")?)
+    serde_json::from_str(&read_line(&mut stream)?).context("Nightcap didn't answer")
 }
 
 #[cfg(test)]
