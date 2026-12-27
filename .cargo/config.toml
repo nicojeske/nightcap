@@ -1,0 +1,6 @@
+# FFmpeg is BtbN's pinned build (ci/ffmpeg.pins), unpacked by scripts/fetch-ffmpeg. An FFMPEG_DIR set in the
+# environment wins (CI, e2e, the Windows cross-build: FFMPEG_DIR=.ffmpeg/win64).
+[env]
+FFMPEG_DIR = { value = ".ffmpeg/linux64", relative = true }
+# bindgen for the Windows target: keep windows.h's AMX intrinsics, which don't bind, out of the headers
+BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu = "-D__AMX_AVX512INTRIN_H -D__AMX_COMPLEXINTRIN_H -D__AMX_FP16INTRIN_H -D__AMXFP8INTRIN_H -D__AMXINTRIN_H -D__AMXMOVRSINTRIN_H"
