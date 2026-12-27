@@ -5,10 +5,12 @@ use std::sync::PoisonError;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager as _, State};
+use tauri_plugin_dialog::DialogExt as _;
 use tauri_plugin_opener::OpenerExt as _;
 
 use super::{Shell, View};
-use crate::config::{AudioSettings, VideoPrefs};
+use crate::buffer::{self, Buffer};
+use crate::config::{AudioSettings, BufferPrefs, VideoPrefs};
 use crate::devices::{self, Devices};
 use crate::hotkey::Hotkey;
 use crate::ipc::Status;
@@ -30,7 +32,12 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + '
         marker,
         set_marker_hotkey,
         confirm_marker_hotkey,
-        set_marker_sound
+        set_marker_sound,
+        buffer,
+        buffer_preview,
+        set_buffer_limits,
+        pick_folder,
+        change_root
     ]
 }
 
@@ -45,14 +52,11 @@ pub(super) fn open(app: &AppHandle, path: &Path) {
 struct Window {
     status: Status,
     version: &'static str,
-    /// The folder Recordings go into.
-    root: String,
 }
 
 #[tauri::command]
 fn state(shell: State<Shell>) -> Window {
-    let root = shell.files.root.display().to_string();
-    Window { status: shell.hub.status(), version: env!("CARGO_PKG_VERSION"), root }
+    Window { status: shell.hub.status(), version: env!("CARGO_PKG_VERSION") }
 }
 
 /// Where this new window should start.
@@ -64,7 +68,7 @@ fn take_view(shell: State<Shell>) -> Option<View> {
 #[tauri::command]
 async fn video(shell: State<'_, Shell>) -> Result<VideoInfo, String> {
     let prefs = settings::load_video(&shell.files.settings).map_err(|e| format!("{e:#}"))?;
-    let (root, recording) = (shell.files.root.clone(), shell.hub.status().recording);
+    let (root, recording) = (the_buffer(&shell)?.root(), shell.hub.status().recording);
     tauri::async_runtime::spawn_blocking(move || {
         let window = recording.and_then(|r| video_info::recorded_size(&root, r.appid));
         VideoInfo::new(prefs, video_info::av1_opens(), window)
@@ -153,6 +157,57 @@ fn open_log(app: AppHandle, shell: State<Shell>) {
 }
 
 #[tauri::command]
-fn open_root(app: AppHandle, shell: State<Shell>) {
-    open(&app, &shell.files.root);
+fn open_root(app: AppHandle, shell: State<Shell>) -> Result<(), String> {
+    open(&app, &the_buffer(&shell)?.root());
+    Ok(())
+}
+
+fn the_buffer(shell: &Shell) -> Result<std::sync::Arc<Buffer>, String> {
+    shell.hub.buffer().cloned().ok_or_else(|| "Nightcap is still starting".into())
+}
+
+/// Runs `work` with the Buffer off the window's thread: it reads and deletes files.
+async fn with_buffer<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&Buffer, &Shell) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let shell = app.state::<Shell>();
+        let buffer = the_buffer(&shell)?;
+        work(&buffer, &shell).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn buffer(app: AppHandle) -> Result<buffer::Info, String> {
+    with_buffer(app, |buffer, _| Ok(buffer.info())).await
+}
+
+/// What these limits would delete.
+#[tauri::command]
+async fn buffer_preview(app: AppHandle, prefs: BufferPrefs) -> Result<buffer::Preview, String> {
+    with_buffer(app, move |buffer, _| Ok(buffer.preview(prefs))).await
+}
+
+#[tauri::command]
+async fn set_buffer_limits(app: AppHandle, prefs: BufferPrefs) -> Result<(), String> {
+    with_buffer(app, move |buffer, shell| buffer.set_limits(&shell.hub, prefs)).await
+}
+
+/// The system's folder picker; None if it was closed without a choice.
+#[tauri::command]
+async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let folder = app.dialog().file().set_title("Where should Nightcap keep the footage?").blocking_pick_folder();
+        folder.and_then(|f| f.into_path().ok()).map(|p| p.display().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn change_root(app: AppHandle, root: String, discard: bool) -> Result<(), String> {
+    with_buffer(app, move |buffer, shell| buffer.change_root(&shell.hub, Path::new(&root), discard)).await
 }

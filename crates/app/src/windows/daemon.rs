@@ -5,6 +5,7 @@ use std::io::Write as _;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,8 +20,9 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::core::PCWSTR;
 
 use super::{procs, registry, window};
+use crate::buffer::{Buffer, DISK_FULL};
 use crate::config::Paths;
-use crate::encode::NO_NVENC_EXIT;
+use crate::encode::{DISK_FULL_EXIT, NO_NVENC_EXIT};
 use crate::hub::{Hub, NO_NVENC, Section, Warning, no_nvenc};
 use crate::steam::names::{game_folder, game_name};
 use crate::steam::runs::Runs;
@@ -44,6 +46,7 @@ struct Worker {
 struct Daemon<'a> {
     hub: &'a Hub,
     paths: Paths,
+    buffer: Arc<Buffer>,
     /// Once Steam is found.
     runs: Option<Runs>,
     worker: Option<Worker>,
@@ -57,22 +60,21 @@ struct Daemon<'a> {
 /// A recorder that is ready for Games, and doesn't record yet.
 pub struct Recorder {
     paths: Paths,
+    buffer: Arc<Buffer>,
 }
 
-/// Makes the root.
-pub fn prepare(paths: Paths) -> Result<Recorder> {
-    std::fs::create_dir_all(&paths.root).with_context(|| format!("creating {}", paths.root.display()))?;
-    paths.write_pointer()?;
-    Ok(Recorder { paths })
+pub fn prepare(paths: Paths, buffer: Arc<Buffer>) -> Result<Recorder> {
+    Ok(Recorder { paths, buffer })
 }
 
 impl Recorder {
     /// Records until the hub is told to quit.
     pub fn run(self, hub: &Hub) -> Result<()> {
-        log::info!("waiting for a Game; recording into {}", self.paths.root.display());
+        log::info!("waiting for a Game; recording into {}", self.buffer.root().display());
         let mut daemon = Daemon {
             hub,
             paths: self.paths,
+            buffer: self.buffer,
             runs: None,
             worker: None,
             job: kill_on_close_job().context("making the workers' job")?,
@@ -126,6 +128,13 @@ impl Daemon<'_> {
             if worker.since.elapsed() >= WORKING_AFTER {
                 self.hub.clear(WORKER_FAILED);
                 self.hub.clear(NO_NVENC);
+                self.hub.clear(DISK_FULL);
+            }
+            if self.buffer.must_end() && !worker.stopping {
+                log::warn!("ending the Recording of {}: the Buffer can't take more", worker.game);
+                drop(worker.child.stdin.take());
+                worker.stopping = true;
+                self.failed.insert(worker.run);
             }
             match newest.filter(|n| n.id == worker.run) {
                 Some(run) if !worker.stopping => worker.tell(sorted(run.pids())),
@@ -146,6 +155,11 @@ impl Daemon<'_> {
         let (id, appid) = (run.id, run.appid);
         let game = game_name(&steam_root, appid).unwrap_or_else(|| format!("App {appid}"));
         let pids = sorted(run.pids());
+        if !self.buffer.ready(self.hub, &game) {
+            log::warn!("not recording this run of {game}");
+            self.failed.insert(id);
+            return;
+        }
         match self.spawn(hwnd, appid, &game, &pids) {
             Ok(child) => {
                 self.hub.recording_started(appid, &game);
@@ -161,7 +175,7 @@ impl Daemon<'_> {
     fn spawn(&self, hwnd: isize, appid: u32, game: &str, pids: &[u32]) -> Result<Child> {
         let exe = std::env::current_exe().context("finding Nightcap's own binary")?;
         let mut command = Command::new(exe);
-        command.arg("worker").arg("--root").arg(&self.paths.root);
+        command.arg("worker").arg("--root").arg(self.buffer.root());
         command.args(["--appid", &appid.to_string(), "--game", game, "--hwnd", &hwnd.to_string()]);
         command.args(["--pids", &pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")]);
         command.stdin(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
@@ -197,6 +211,14 @@ impl Daemon<'_> {
                 log::error!("no NVENC: this run of {} isn't recorded", worker.game);
                 self.failed.insert(worker.run);
                 self.hub.raise(no_nvenc(&worker.game));
+            }
+            Some(status)
+                if status.code() == Some(i32::from(DISK_FULL_EXIT))
+                    || (!worker.stopping && self.buffer.disk_is_full()) =>
+            {
+                log::error!("the disk is full: the Recording of {} ended", worker.game);
+                self.failed.insert(worker.run);
+                self.buffer.out_of_space(self.hub, &worker.game);
             }
             Some(status) if !worker.stopping => {
                 log::error!("the worker for {} failed ({status})", worker.game);

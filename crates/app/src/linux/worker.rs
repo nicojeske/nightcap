@@ -17,7 +17,7 @@ use super::now_us;
 use super::protocol::{self, Msg, Received};
 use crate::audio::Mixer;
 use crate::config::{AudioSettings, VideoPrefs};
-use crate::encode::{self, NO_NVENC_EXIT, NoNvenc, VideoEncoder, VideoSettings};
+use crate::encode::{self, DISK_FULL_EXIT, NO_NVENC_EXIT, NoNvenc, VideoEncoder, VideoSettings};
 use crate::recording::muxer::Muxer;
 use crate::recording::writer::{NewRecording, SAMPLE_RATE, Writer};
 
@@ -81,7 +81,13 @@ pub fn run(job: Job) -> ! {
         Ok(()) => 0,
         Err(e) => {
             log::error!("recording {} failed: {e:#}", job.game);
-            if e.downcast_ref::<NoNvenc>().is_some() { i32::from(NO_NVENC_EXIT) } else { 1 }
+            if e.downcast_ref::<NoNvenc>().is_some() {
+                i32::from(NO_NVENC_EXIT)
+            } else if encode::disk_full(&e) {
+                i32::from(DISK_FULL_EXIT)
+            } else {
+                1
+            }
         }
     };
     // SAFETY: everything worth flushing is written; see above

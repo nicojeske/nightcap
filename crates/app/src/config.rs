@@ -12,6 +12,10 @@ use crate::encode::{Codec, Quality};
 #[derive(Deserialize, Default)]
 struct Settings {
     root: Option<PathBuf>,
+    /// The root before the last change, while its footage is moved.
+    root_move_from: Option<PathBuf>,
+    buffer_hours: Option<f64>,
+    buffer_gb: Option<f64>,
     steam_root: Option<PathBuf>,
     voice_apps: Option<Vec<String>>,
     mic: Option<String>,
@@ -69,11 +73,51 @@ impl VideoPrefs {
     }
 }
 
+/// The Buffer's limits: the length of the footage and its size. `NIGHTCAP_BUFFER_HOURS` and
+/// `NIGHTCAP_BUFFER_GB` win over the settings.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct BufferPrefs {
+    pub hours: f64,
+    pub gb: f64,
+}
+
+impl Default for BufferPrefs {
+    fn default() -> Self {
+        BufferPrefs { hours: 6.0, gb: 64.0 }
+    }
+}
+
+impl BufferPrefs {
+    pub fn new(env: impl Fn(&str) -> Option<String>, settings: &str) -> Result<BufferPrefs> {
+        let settings: Settings = serde_json::from_str(settings).context("the settings file")?;
+        let var = |name: &str| env(name).and_then(|v| v.parse::<f64>().ok()).filter(|v| *v > 0.0);
+        let set = |v: Option<f64>| v.filter(|v| *v > 0.0);
+        let default = BufferPrefs::default();
+        Ok(BufferPrefs {
+            hours: var("NIGHTCAP_BUFFER_HOURS").or(set(settings.buffer_hours)).unwrap_or(default.hours),
+            gb: var("NIGHTCAP_BUFFER_GB").or(set(settings.buffer_gb)).unwrap_or(default.gb),
+        })
+    }
+
+    /// From this process's environment and settings file.
+    pub fn load() -> Result<BufferPrefs> {
+        BufferPrefs::new(|k| std::env::var(k).ok(), &settings_text()?)
+    }
+
+    pub fn valid(&self) -> bool {
+        self.hours.is_finite() && self.gb.is_finite() && self.hours > 0.0 && self.gb > 0.0
+    }
+}
+
 /// Where Nightcap's files are.
 #[derive(Debug)]
 pub struct Paths {
     /// Recordings go into `video/` under here.
     pub root: PathBuf,
+    /// The root when nothing sets one.
+    pub default_root: PathBuf,
+    /// The root before the last change, while its footage is moved.
+    pub move_from: Option<PathBuf>,
     /// The Steam installation, if one is set or found.
     pub steam_root: Option<PathBuf>,
     /// The user's data folder (`$XDG_DATA_HOME`), where the Vulkan loader looks for layers.
@@ -90,11 +134,15 @@ impl Paths {
         let settings: Settings = serde_json::from_str(settings).context("the settings file")?;
         let var = |name: &str| env(name).filter(|v| !v.is_empty()).map(PathBuf::from);
         let base = dirs(&var)?;
-        let root = var("NIGHTCAP_ROOT").or(settings.root).unwrap_or(base.data);
+        let set_root = var("NIGHTCAP_ROOT");
+        // the move belongs to the root in the settings, not to one the environment names
+        let move_from = settings.root_move_from.filter(|_| set_root.is_none());
+        let default_root = base.data.clone();
+        let root = set_root.or(settings.root).unwrap_or(base.data);
         let steam_root = var("NIGHTCAP_STEAM_ROOT").or(settings.steam_root).or(base.steam);
         let pointer = base.config.join("root");
         let settings = base.config.join("settings.json");
-        Ok(Paths { root, steam_root, data_home: base.data_home, pointer, settings })
+        Ok(Paths { root, default_root, move_from, steam_root, data_home: base.data_home, pointer, settings })
     }
 
     /// From this process's environment and settings file.
@@ -106,14 +154,6 @@ impl Paths {
             paths.steam_root = crate::windows::registry::steam_path();
         }
         Ok(paths)
-    }
-
-    /// Writes the pointer file, so a reader finds the root.
-    pub fn write_pointer(&self) -> Result<()> {
-        let dir = self.pointer.parent().context("the pointer file has no folder")?;
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        let root = std::path::absolute(&self.root)?;
-        crate::recording::writer::write_atomically(&self.pointer, format!("{}\n", root.display()))
     }
 }
 
@@ -189,6 +229,25 @@ mod tests {
         let e = env(&[("HOME", "/home/a"), ("NIGHTCAP_ROOT", "/tmp/r"), ("NIGHTCAP_STEAM_ROOT", "/tmp/s")]);
         let p = Paths::new(e, settings).unwrap();
         assert_eq!((p.root, p.steam_root), (PathBuf::from("/tmp/r"), Some(PathBuf::from("/tmp/s"))));
+    }
+
+    #[test]
+    fn the_buffers_limits_default_to_6_h_and_64_gb_and_the_environment_wins() {
+        let none = env(&[]);
+        assert_eq!(BufferPrefs::new(&none, "{}").unwrap(), BufferPrefs { hours: 6.0, gb: 64.0 });
+        let settings = r#"{"buffer_hours": 2, "buffer_gb": 0}"#;
+        assert_eq!(BufferPrefs::new(&none, settings).unwrap(), BufferPrefs { hours: 2.0, gb: 64.0 });
+        let tiny = env(&[("NIGHTCAP_BUFFER_HOURS", "0.01"), ("NIGHTCAP_BUFFER_GB", "0.5")]);
+        assert_eq!(BufferPrefs::new(&tiny, settings).unwrap(), BufferPrefs { hours: 0.01, gb: 0.5 });
+    }
+
+    #[test]
+    fn a_root_from_the_environment_has_no_move_to_finish() {
+        let settings = r#"{"root": "/new", "root_move_from": "/old"}"#;
+        let p = Paths::new(env(&[("HOME", "/home/a")]), settings).unwrap();
+        assert_eq!(p.move_from, Some(PathBuf::from("/old")));
+        let p = Paths::new(env(&[("HOME", "/home/a"), ("NIGHTCAP_ROOT", "/e")]), settings).unwrap();
+        assert_eq!((p.move_from, p.default_root), (None, PathBuf::from("/home/a/.local/share/nightcap")));
     }
 
     #[test]

@@ -25,6 +25,24 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    /// Reads back a `session.mpd` of ours.
+    pub fn parse(text: &str) -> Option<Manifest> {
+        // the video's Representation comes first, so its attributes are the first of their names
+        let value = |name: &str| text.split_once(&format!(" {name}=\""))?.1.split_once('"').map(|v| v.0);
+        let number = |name: &str| value(name)?.parse::<u64>().ok();
+        let video = VideoRepresentation {
+            codecs: value("codecs")?.to_string(),
+            bandwidth: number("bandwidth")?,
+            width: u32::try_from(number("width")?).ok()?,
+            height: u32::try_from(number("height")?).ok()?,
+        };
+        Some(Manifest {
+            start_number: u32::try_from(number("startNumber")?).ok()?,
+            duration_ms: parse_duration(value("mediaPresentationDuration")?)?,
+            video,
+        })
+    }
+
     pub fn render(&self) -> String {
         let start = iso_duration(u64::from(self.start_number - 1) * CHUNK_MS);
         let v = &self.video;
@@ -138,6 +156,16 @@ mod tests {
         assert_eq!(footage_end_ms("<MPD/>"), None);
     }
     use crate::recording::test_contract::example;
+
+    #[test]
+    fn a_manifest_of_ours_is_read_back() {
+        let m = Manifest { start_number: 3, duration_ms: 7_250, ..example_manifest() };
+        let read = Manifest::parse(&m.render()).unwrap();
+        assert_eq!((read.start_number, read.duration_ms), (3, 7_250));
+        let v = read.video;
+        assert_eq!((v.codecs.as_str(), v.bandwidth, v.width, v.height), ("hev1.1.6.L123.B0", 6_220_800, 1920, 1080));
+        assert!(Manifest::parse("<MPD/>").is_none());
+    }
 
     /// XML compared as XML for our purposes: whitespace between tags doesn't matter.
     fn normal(xml: &str) -> String {
