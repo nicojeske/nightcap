@@ -53,6 +53,23 @@ pub struct Video {
     pub payload: Payload,
     pub flash: Cells,
     pub sweep: Row,
+    pub noise: Cells,
+    pub patches: Patches,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Patches {
+    pub paper_white_nits: f32,
+    pub rows: [u32; 2],
+    pub width: u32,
+    pub items: Vec<Patch>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Patch {
+    pub col: u32,
+    /// Linear BT.709 light relative to SDR white.
+    pub linear: [f32; 3],
 }
 
 #[derive(Debug, Deserialize)]

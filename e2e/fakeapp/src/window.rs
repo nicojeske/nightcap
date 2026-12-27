@@ -14,6 +14,8 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
+use crate::colour;
+use crate::contract::CONTRACT;
 use crate::frame::{self, Rect};
 
 pub struct Config {
@@ -26,17 +28,60 @@ pub struct Config {
     pub until: Option<Instant>,
     pub stop: Arc<AtomicBool>,
     pub backend: Option<wgpu::Backends>,
+    pub hdr: bool,
+    pub patches: bool,
+    pub noise: bool,
+}
+
+/// A rectangle as the GPU draws it: in frame-relative units, the surface values of its colour, and for noise
+/// the frame's seed (else 0).
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct Quad {
+    area: [f32; 4],
+    color: [f32; 3],
+    noise: f32,
+}
+
+fn quads(cfg: &Config, frame: u32, rects: &[Rect]) -> Vec<Quad> {
+    let cell = |[c0, r0, c1, r1]: [u32; 4]| {
+        let [cols, rows] = CONTRACT.video.grid.map(|v| v as f32);
+        [c0 as f32 / cols, r0 as f32 / rows, c1 as f32 / cols, r1 as f32 / rows]
+    };
+    let mut out: Vec<Quad> = rects
+        .iter()
+        .map(|r| Quad { area: [r.x0, r.y0, r.x1, r.y1], color: colour::grey(r.luma, cfg.hdr), noise: 0.0 })
+        .collect();
+    let v = &CONTRACT.video;
+    if cfg.patches {
+        let [top, bottom] = v.patches.rows;
+        out.extend(v.patches.items.iter().map(|p| Quad {
+            area: cell([p.col, top, p.col + v.patches.width, bottom]),
+            color: colour::patch(p.linear, cfg.hdr),
+            noise: 0.0,
+        }));
+    }
+    if cfg.noise {
+        out.push(Quad { area: cell(v.noise.cells), color: [0.0; 3], noise: (frame % 1000 + 1) as f32 });
+    }
+    out
 }
 
 const SHADER: &str = r#"
-struct Rect { @location(0) r: vec4<f32>, @location(1) luma: f32 };
-struct Out { @builtin(position) pos: vec4<f32>, @location(0) luma: f32 };
-@vertex fn vs(@builtin(vertex_index) i: u32, rect: Rect) -> Out {
+struct Quad { @location(0) area: vec4<f32>, @location(1) color: vec3<f32>, @location(2) noise: f32 };
+struct Out { @builtin(position) pos: vec4<f32>, @location(0) color: vec3<f32>, @location(1) noise: f32 };
+@vertex fn vs(@builtin(vertex_index) i: u32, quad: Quad) -> Out {
     let corner = array<vec2<f32>, 6>(vec2(0., 0.), vec2(1., 0.), vec2(0., 1.), vec2(0., 1.), vec2(1., 0.), vec2(1., 1.))[i];
-    let p = mix(rect.r.xy, rect.r.zw, corner);
-    return Out(vec4(p.x * 2. - 1., 1. - p.y * 2., 0., 1.), rect.luma);
+    let p = mix(quad.area.xy, quad.area.zw, corner);
+    return Out(vec4(p.x * 2. - 1., 1. - p.y * 2., 0., 1.), quad.color, quad.noise);
 }
-@fragment fn fs(o: Out) -> @location(0) vec4<f32> { return vec4(o.luma, o.luma, o.luma, 1.); }
+@fragment fn fs(o: Out) -> @location(0) vec4<f32> {
+    if o.noise == 0. { return vec4(o.color, 1.); }
+    var h = u32(o.pos.x) * 374761393u + u32(o.pos.y) * 668265263u + u32(o.noise) * 2246822519u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    let v = f32((h ^ (h >> 16u)) & 255u) / 255.;
+    return vec4(v, v, v, 1.);
+}
 "#;
 
 const MAX_RECTS: u64 = 1024;
@@ -52,7 +97,7 @@ struct Gpu {
 }
 
 impl Gpu {
-    fn new(window: Arc<Window>, backends: wgpu::Backends) -> Result<Self> {
+    fn new(window: Arc<Window>, backends: wgpu::Backends, hdr: bool) -> Result<Self> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         desc.backends = backends;
         let instance = wgpu::Instance::new(desc);
@@ -74,7 +119,15 @@ impl Gpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
 
         let caps = surface.get_capabilities(&adapter);
-        let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0]);
+        let format = if hdr {
+            let format = wgpu::TextureFormat::Rgb10a2Unorm;
+            if !caps.color_spaces(format).contains(wgpu::SurfaceColorSpaces::BT2100_PQ) {
+                return Err(anyhow!("the surface can't present HDR10 (PQ)"));
+            }
+            format
+        } else {
+            caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0])
+        };
         let present_mode = [wgpu::PresentMode::Immediate, wgpu::PresentMode::Mailbox]
             .into_iter()
             .find(|m| caps.present_modes.contains(m))
@@ -90,7 +143,7 @@ impl Gpu {
             desired_maximum_frame_latency: 2,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
-            color_space: Default::default(),
+            color_space: if hdr { wgpu::SurfaceColorSpace::Bt2100Pq } else { Default::default() },
         };
         surface.configure(&device, &config);
 
@@ -106,9 +159,9 @@ impl Gpu {
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Rect>() as u64,
+                    array_stride: size_of::<Quad>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x3, 2 => Float32],
                 })],
             },
             fragment: Some(wgpu::FragmentState {
@@ -125,7 +178,7 @@ impl Gpu {
         });
         let rects = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: MAX_RECTS * size_of::<Rect>() as u64,
+            size: MAX_RECTS * size_of::<Quad>() as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -141,7 +194,7 @@ impl Gpu {
     }
 
     /// Draws and presents one frame. False when the surface had no texture to give.
-    fn draw(&mut self, rects: &[Rect]) -> bool {
+    fn draw(&mut self, rects: &[Quad]) -> bool {
         let tex = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -218,7 +271,7 @@ impl App {
         let start = Instant::now();
         let t = start.duration_since(self.cfg.t0);
         let time_ms = t.as_millis() as u64;
-        if gpu.draw(&frame::layout(self.frame, time_ms)) {
+        if gpu.draw(&quads(&self.cfg, self.frame, &frame::layout(self.frame, time_ms))) {
             let work = start.elapsed();
             if let Some(log) = self.log.as_mut() {
                 writeln!(log, "{},{},{}", self.frame, t.as_micros(), work.as_micros())?;
@@ -246,7 +299,7 @@ impl ApplicationHandler for App {
         let made = el
             .create_window(attrs)
             .context("create window")
-            .and_then(|w| Gpu::new(Arc::new(w), self.cfg.backend.unwrap_or(default_backends())));
+            .and_then(|w| Gpu::new(Arc::new(w), self.cfg.backend.unwrap_or(default_backends()), self.cfg.hdr));
         match made {
             Ok(gpu) => {
                 let s = gpu.window.inner_size();
