@@ -80,6 +80,10 @@ impl Link {
         // SAFETY: getpid never fails
         hello.pid = unsafe { libc::getpid() } as u32;
         hello.device_uuid = *device_uuid;
+        // e2e's "a Game still holding an older layer" (never in a release)
+        if cfg!(feature = "test-old-protocol") {
+            hello.version = protocol::VERSION - 1;
+        }
         self.send(&hello, None);
         self.socket >= 0
     }

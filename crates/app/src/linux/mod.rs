@@ -4,6 +4,7 @@
 pub mod audio_capture;
 pub mod daemon;
 mod gpu;
+pub mod layer;
 pub mod procs;
 pub mod worker;
 

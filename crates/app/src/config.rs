@@ -19,6 +19,8 @@ pub struct Paths {
     pub root: PathBuf,
     /// The Steam installation, if one is set or found.
     pub steam_root: Option<PathBuf>,
+    /// The user's data folder (`$XDG_DATA_HOME`), where the Vulkan loader looks for layers.
+    pub data_home: PathBuf,
     /// The file that says where the root is (docs/format.md).
     pub pointer: PathBuf,
 }
@@ -31,7 +33,7 @@ impl Paths {
         let base = dirs(&var)?;
         let root = var("NIGHTCAP_ROOT").or(settings.root).unwrap_or(base.data);
         let steam_root = var("NIGHTCAP_STEAM_ROOT").or(settings.steam_root).or(base.steam);
-        Ok(Paths { root, steam_root, pointer: base.config.join("root") })
+        Ok(Paths { root, steam_root, data_home: base.data_home, pointer: base.config.join("root") })
     }
 
     /// From this process's environment and settings file.
@@ -62,6 +64,7 @@ fn read_or_empty(path: &Path) -> Result<String> {
 /// The platform's folders for Nightcap: its data (the default root), its config, and Steam's default place.
 struct Dirs {
     data: PathBuf,
+    data_home: PathBuf,
     config: PathBuf,
     steam: Option<PathBuf>,
 }
@@ -72,15 +75,16 @@ fn dirs(var: &impl Fn(&str) -> Option<PathBuf>) -> Result<Dirs> {
     let data = var("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
     let config = var("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
     let steam = [".local/share/Steam", ".steam/steam"].iter().map(|p| home.join(p)).find(|p| p.is_dir());
-    Ok(Dirs { data: data.join("nightcap"), config: config.join("nightcap"), steam })
+    Ok(Dirs { data: data.join("nightcap"), data_home: data, config: config.join("nightcap"), steam })
 }
 
 #[cfg(windows)]
 fn dirs(var: &impl Fn(&str) -> Option<PathBuf>) -> Result<Dirs> {
-    let data = var("LOCALAPPDATA").context("LOCALAPPDATA isn't set")?.join("Nightcap");
+    let data_home = var("LOCALAPPDATA").context("LOCALAPPDATA isn't set")?;
+    let data = data_home.join("Nightcap");
     let config = var("APPDATA").context("APPDATA isn't set")?.join("Nightcap");
     // Steam's place comes from the registry, which the Windows tracer reads
-    Ok(Dirs { data, config, steam: None })
+    Ok(Dirs { data, data_home, config, steam: None })
 }
 
 // the folders under test are the XDG ones
@@ -103,6 +107,7 @@ mod tests {
             Paths::new(env(&[("HOME", "/home/a"), ("XDG_DATA_HOME", "/d"), ("XDG_CONFIG_HOME", "/c")]), "{}").unwrap();
         assert_eq!(p.root, PathBuf::from("/d/nightcap"));
         assert_eq!(p.pointer, PathBuf::from("/c/nightcap/root"));
+        assert_eq!(p.data_home, PathBuf::from("/d"));
     }
 
     #[test]

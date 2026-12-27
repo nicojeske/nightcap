@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
+use super::layer;
 use super::procs::{Launch, Scanner, game_of};
 use super::protocol::{self, Msg, Received};
 use super::worker::{stop_on_signals, stopping};
@@ -26,6 +27,8 @@ struct Client {
     socket: OwnedFd,
     pid: u32,
     gpu: [u8; 16],
+    /// It speaks this Nightcap's protocol. One that doesn't is kept, but never recorded.
+    current: bool,
 }
 
 struct Worker {
@@ -52,6 +55,7 @@ pub fn run(paths: Paths) -> Result<()> {
     let endpoint = Endpoint::of_this_user()?;
     let server = Server::bind(&endpoint)?;
     let listener = listen()?;
+    install_layer(&paths);
     std::fs::create_dir_all(&paths.root).with_context(|| format!("creating {}", paths.root.display()))?;
     paths.write_pointer()?;
     stop_on_signals();
@@ -103,7 +107,27 @@ pub fn run(paths: Paths) -> Result<()> {
 impl Daemon {
     fn status(&self) -> Status {
         let recording = self.worker.as_ref().map(|w| Recording { appid: w.launch.appid, game: w.game.clone() });
-        Status { recording, warnings: vec![] }
+        Status { recording, warnings: self.warnings() }
+    }
+
+    /// The Games that hold a layer of another version (from before Nightcap was updated): only a restart
+    /// of the Game loads the new one.
+    fn warnings(&self) -> Vec<String> {
+        let mut outdated: Vec<u32> = self
+            .clients
+            .iter()
+            .filter(|c| !c.current)
+            .filter_map(|c| game_of(c.pid, &self.launches))
+            .map(|l| l.appid)
+            .collect();
+        outdated.sort_unstable();
+        outdated.dedup();
+        outdated.into_iter().map(|appid| format!("restart {} to record it", self.name_of(appid))).collect()
+    }
+
+    fn name_of(&self, appid: u32) -> String {
+        let steam = self.paths.steam_root.as_deref();
+        steam.and_then(|steam| game_name(steam, appid)).unwrap_or_else(|| format!("App {appid}"))
     }
 
     fn tick(&mut self) {
@@ -128,15 +152,10 @@ impl Daemon {
         if self.failed.contains(&(launch.pid, launch.started)) {
             return;
         }
-        let presenting = |c: &Client| game_of(c.pid, &self.launches).is_some_and(|l| l.pid == launch.pid);
+        let presenting = |c: &Client| c.current && game_of(c.pid, &self.launches).is_some_and(|l| l.pid == launch.pid);
         let Some(at) = self.clients.iter().position(presenting) else { return };
         let client = self.clients.swap_remove(at);
-        let game = self
-            .paths
-            .steam_root
-            .as_deref()
-            .and_then(|steam| game_name(steam, launch.appid))
-            .unwrap_or_else(|| format!("App {}", launch.appid));
+        let game = self.name_of(launch.appid);
         match self.spawn(&client, launch.appid, &game) {
             Ok(child) => self.worker = Some(Worker { child, launch, game, stopping: false }),
             Err(e) => {
@@ -161,7 +180,11 @@ impl Daemon {
             let socket = unsafe { OwnedFd::from_raw_fd(fd) };
             match hello(&socket) {
                 Ok(client) => {
-                    log::info!("a layer connected from process {}", client.pid);
+                    if client.current {
+                        log::info!("a layer connected from process {}", client.pid);
+                    } else {
+                        log::warn!("process {} holds a layer of another version: not recording it", client.pid);
+                    }
                     self.clients.push(client);
                     any = true;
                 }
@@ -236,6 +259,18 @@ fn terminate(child: &Child) {
     unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
 }
 
+/// Puts the bundled layer (in `layer/` next to this binary) where Games load it from. Without it Nightcap
+/// still runs: a layer installed before may be there.
+fn install_layer(paths: &Paths) {
+    let installed = std::env::current_exe()
+        .context("finding Nightcap's own binary")
+        .and_then(|exe| layer::install(&exe.with_file_name("layer"), &paths.data_home));
+    match installed {
+        Ok(wrote) => wrote.iter().for_each(|file| log::info!("installed {}", file.display())),
+        Err(e) => log::error!("can't install the capture layer: {e:#}"),
+    }
+}
+
 /// The socket the layers connect to.
 fn listen() -> Result<OwnedFd> {
     // SAFETY: plain socket calls with an address of the given length
@@ -255,7 +290,8 @@ fn listen() -> Result<OwnedFd> {
     }
 }
 
-/// Reads a new connection's hello and asks the kernel who it is.
+/// Reads a new connection's hello and asks the kernel who it is. A layer of another protocol version is
+/// taken too, to say so: closing its connection would only make it connect again.
 fn hello(socket: &OwnedFd) -> Result<Client> {
     let fd = socket.as_raw_fd();
     let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
@@ -263,13 +299,18 @@ fn hello(socket: &OwnedFd) -> Result<Client> {
     if unsafe { libc::poll(&mut poll, 1, 200) } <= 0 {
         bail!("no hello");
     }
-    let msg: Msg = match protocol::recv(fd, libc::MSG_DONTWAIT) {
-        Received::Message(msg, _) if msg.kind == protocol::HELLO => msg,
-        _ => bail!("no hello"),
-    };
-    if msg.version != protocol::VERSION {
-        bail!("it speaks protocol version {}, this Nightcap {}", msg.version, protocol::VERSION);
+    // room for a longer message than ours: another version's may be
+    let mut bytes = [0; 256];
+    // SAFETY: room for the given length
+    let n = unsafe { libc::recv(fd, bytes.as_mut_ptr().cast(), bytes.len(), libc::MSG_DONTWAIT) };
+    // magic, version and kind: what every version's hello starts with
+    let word = |i: usize| u32::from_ne_bytes([bytes[4 * i], bytes[4 * i + 1], bytes[4 * i + 2], bytes[4 * i + 3]]);
+    if n < 12 || word(0) != protocol::MAGIC || word(2) != protocol::HELLO {
+        bail!("no hello");
     }
+    let current = word(1) == protocol::VERSION && n as usize == size_of::<Msg>();
+    // SAFETY: a Msg is plain data, and the buffer holds one
+    let msg: Msg = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast()) };
     let mut peer = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut length = size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: room for a ucred
@@ -281,7 +322,7 @@ fn hello(socket: &OwnedFd) -> Result<Client> {
         bail!("it belongs to another user");
     }
     // the pid as the kernel sees it: inside a container the layer's own may differ
-    Ok(Client { socket: socket.try_clone()?, pid: peer.pid as u32, gpu: msg.device_uuid })
+    Ok(Client { socket: socket.try_clone()?, pid: peer.pid as u32, gpu: msg.device_uuid, current })
 }
 
 /// The other end has closed.
@@ -290,4 +331,51 @@ fn gone(socket: RawFd) -> bool {
     // SAFETY: one pollfd
     let ready = unsafe { libc::poll(&mut poll, 1, 0) };
     ready > 0 && matches!(protocol::recv(socket, libc::MSG_DONTWAIT), Received::Closed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The two ends of a layer's connection.
+    fn connection() -> (OwnedFd, OwnedFd) {
+        let mut fds = [0; 2];
+        // SAFETY: room for two fds, which are then ours
+        unsafe {
+            let flags = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC;
+            assert_eq!(libc::socketpair(libc::AF_UNIX, flags, 0, fds.as_mut_ptr()), 0);
+            (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))
+        }
+    }
+
+    fn say_hello(version: u32) -> Result<Client> {
+        let (nightcap, layer) = connection();
+        let mut msg = Msg::new(protocol::HELLO);
+        msg.version = version;
+        msg.device_uuid = [7; 16];
+        assert!(protocol::send(layer.as_raw_fd(), &msg, None));
+        hello(&nightcap)
+    }
+
+    #[test]
+    fn a_current_layer_is_known_by_its_process_and_gpu() {
+        let client = say_hello(protocol::VERSION).unwrap();
+        assert_eq!((client.pid, client.gpu, client.current), (std::process::id(), [7; 16], true));
+    }
+
+    #[test]
+    fn an_older_layer_is_kept_as_one_that_cant_be_recorded() {
+        let client = say_hello(protocol::VERSION - 1).unwrap();
+        assert_eq!((client.pid, client.current), (std::process::id(), false));
+    }
+
+    #[test]
+    fn an_older_layer_whose_messages_had_another_size_is_still_known() {
+        let (nightcap, layer) = connection();
+        let header = [protocol::MAGIC, 0, protocol::HELLO, 1234];
+        // SAFETY: sends the array's bytes
+        let sent = unsafe { libc::send(layer.as_raw_fd(), header.as_ptr().cast(), size_of_val(&header), 0) };
+        assert_eq!(sent, 16);
+        assert!(!hello(&nightcap).unwrap().current);
+    }
 }

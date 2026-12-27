@@ -268,10 +268,10 @@ impl Writer {
 }
 
 /// Writes `text` to `path` through `<path>.tmp` and a rename, so no reader sees half a file.
-pub fn write_atomically(path: &Path, text: &str) -> Result<()> {
+pub fn write_atomically(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
-    fs::write(&tmp, text).with_context(|| format!("writing {}", path.display()))?;
+    fs::write(&tmp, contents).with_context(|| format!("writing {}", path.display()))?;
     fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
 }
 
