@@ -1,0 +1,44 @@
+name: feeds
+
+# beta.json, the Beta updates switch's feed, lives on a fixed release (`feeds`) and always offers the newer
+# of beta and release. latest.json, the other feed, is the one attached to the newest published release.
+# release.yml calls this for a beta; publishing a release draft by hand triggers it.
+on:
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: feeds
+
+jobs:
+  beta-json:
+    # a prerelease published by hand, and the `feeds` release itself, change no feed
+    if: inputs.tag || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update beta.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          gh release download "$TAG" --pattern latest.json --output new.json
+          # the tag must come from Forgejo: the mirror's next push deletes a tag made only here
+          gh release view feeds >/dev/null 2>&1 ||
+            gh release create feeds --verify-tag --prerelease --title "Update feeds" --notes "Read by installed copies of Nightcap."
+          # a failed download must stop here, not pass for "there is no feed yet"
+          assets=$(gh release view feeds --json assets --jq '.assets[].name')
+          if grep -qx beta.json <<<"$assets"; then
+            gh release download feeds --pattern beta.json --output current.json
+          fi
+          scripts/release-tool beta-feed current.json new.json >beta.json
+          gh release upload feeds beta.json --clobber

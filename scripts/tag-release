@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Set the version, commit and tag it (docs/releasing.md). Pushing the tag builds the release.
+#   scripts/tag-release X.Y.Z | X.Y.Z-beta.N
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=${1:?usage: scripts/tag-release X.Y.Z[-beta.N]}
+[ -z "$(git status --porcelain)" ] || { echo "commit or set aside your changes first" >&2; exit 1; }
+[ "$(git branch --show-current)" = main ] || { echo "releases are tagged on main" >&2; exit 1; }
+scripts/release-tool set-version "$version"
+cargo update --quiet --workspace
+git commit -qm "release: v$version" crates/app/Cargo.toml Cargo.lock
+git tag -a "v$version" -m "Nightcap $version"
+echo "tagged v$version; build it with: git push origin main v$version"

@@ -1,0 +1,118 @@
+name: release
+
+# Runs on the GitHub mirror (docs/adr/0004, docs/releasing.md). A vX.Y.Z tag builds a draft release the
+# owner publishes after e2e; a vX.Y.Z-beta.N tag is published as a prerelease once its files are all there.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.release.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches crates/app/Cargo.toml
+        run: scripts/release-tool check-tag "$GITHUB_REF_NAME"
+
+      # One release, made here: the two builds would otherwise race to make it.
+      - name: Draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case $GITHUB_REF_NAME in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft $pre --title "Nightcap $GITHUB_REF_NAME" \
+              --notes "Windows: run the setup.exe. Linux: make the AppImage executable and run it. Installed copies update themselves."
+          echo "id=$(gh release view "$GITHUB_REF_NAME" --json databaseId --jq .databaseId)" >>"$GITHUB_OUTPUT"
+
+  build:
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The image sets the oldest glibc the AppImage runs on (2.43).
+          - os: ubuntu-26.04
+            platform: linux
+          - os: windows-latest
+            platform: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
+            libpipewire-0.3-dev clang libclang-dev pkg-config gcc-multilib xdg-utils file
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: ui/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: ${{ matrix.platform == 'linux' && 'i686-unknown-linux-gnu' || '' }}
+
+      - name: FFmpeg, frontend and layers
+        shell: bash
+        run: scripts/prepare-bundle ${{ matrix.platform }}
+
+      # linuxdeploy copies what the binary loads into the AppImage: this makes that the pinned FFmpeg.
+      - name: Point the AppImage at the pinned FFmpeg
+        if: matrix.platform == 'linux'
+        run: echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/.ffmpeg/linux64/lib" >>"$GITHUB_ENV"
+
+      # .cargo/config.toml names the Linux FFmpeg unless the environment names one.
+      - name: Point the build at the Windows FFmpeg
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: echo "FFMPEG_DIR=$GITHUB_WORKSPACE/.ffmpeg/win64" >>"$GITHUB_ENV"
+
+      # Windows code signing (Azure Trusted Signing / signtool) goes here once there is a
+      # certificate: set bundle.windows.signCommand or sign the .exe before tauri-action uploads.
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # linuxdeploy's own strip can't read what a current toolchain links (.relr.dyn)
+          NO_STRIP: 'true'
+        with:
+          releaseId: ${{ needs.draft.outputs.id }}
+          tagName: ${{ github.ref_name }}
+          includeUpdaterJson: true
+          tauriScript: node ui/node_modules/@tauri-apps/cli/tauri.js
+          args: >-
+            --config crates/app/bundle.${{ matrix.platform }}.conf.json
+            --config crates/app/bundle.release.conf.json
+
+  # A beta goes out at once; a release waits for the owner, and feeds.yml runs when they publish it.
+  publish-beta:
+    needs: build
+    if: contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+
+  beta-feed:
+    needs: publish-beta
+    uses: ./.github/workflows/feeds.yml
+    with:
+      tag: ${{ github.ref_name }}

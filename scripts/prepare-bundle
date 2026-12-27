@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Everything `tauri build` needs beside the app's own cargo build: the pinned FFmpeg, the window's
+# frontend and, for the AppImage, the files staged under target/bundle-stage (crates/app/bundle.*.conf.json).
+#   scripts/prepare-bundle linux|windows
+# release.yml runs it before tauri-action, scripts/bundle before a local build.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo"
+platform=${1:-}
+case $platform in
+  linux) ffmpeg=linux64 ;;
+  windows) ffmpeg=win64 ;;
+  *) echo "usage: scripts/prepare-bundle linux|windows" >&2; exit 2 ;;
+esac
+scripts/fetch-ffmpeg "$repo/.ffmpeg" "$ffmpeg"
+pnpm -C ui install --frozen-lockfile
+pnpm -C ui build
+[ "$platform" = linux ] || exit 0
+
+stage=target/bundle-stage
+rm -rf "$stage"
+mkdir -p "$stage/layer/64" "$stage/layer/32"
+cargo build --release -p nightcap-layer
+cargo build --release -p nightcap-layer --target i686-unknown-linux-gnu
+cp target/release/libnightcap_layer.so "$stage/layer/64/"
+cp target/i686-unknown-linux-gnu/release/libnightcap_layer.so "$stage/layer/32/"

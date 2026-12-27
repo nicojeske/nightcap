@@ -1,6 +1,6 @@
 """`e2e/run`: Nightcap's end-to-end run, on Linux (the isolated session) and Windows (the VM).
 
-    e2e/run linux|windows|all [--duration S] [--fast] [--break B] [--soak] [--update-baseline] [--keep N]
+    e2e/run linux|windows|all [--duration S] [--fast] [--installer SETUP] [--appimage APPIMAGE] [--break B] [--soak] [--update-baseline] [--keep N]
 
 Per platform: start the session or the VM, deliver the recorder, start it, run the voice-chat and music
 fake apps and the mic, fake a Steam launch of fakeapp's game, let it run, wait for the recorder to finish
@@ -123,7 +123,7 @@ def recorder_name(platform: str, asked: str | None, breaks: str | None) -> str:
 def run_linux(r: Run) -> Evidence:
     a = r.args
     if recorder_name("linux", a.recorder, a.breaks) == "nightcap":
-        rec = nightcap.LinuxNightcap(CACHE)
+        rec = nightcap.LinuxNightcap(CACHE, appimage=a.appimage)
     else:
         rec = standin.LinuxStandin(CACHE, fps=EXPECT["linux"].fps, breaks=a.breaks or "", expect_seconds=a.duration)
     r.recorder = rec
@@ -267,7 +267,7 @@ def run_windows(r: Run) -> Evidence:
 
     a = r.args
     if recorder_name("windows", a.recorder, a.breaks) == "nightcap":
-        rec, expect = nightcap.WindowsNightcap(CACHE), EXPECT["windows"]
+        rec, expect = nightcap.WindowsNightcap(CACHE, fast=a.fast, installer=a.installer), EXPECT["windows"]
     else:
         expect = WINDOWS_STANDIN_EXPECT
         rec = standin.WindowsStandin(CACHE, fps=expect.fps, breaks=a.breaks or "", expect_seconds=a.duration)
@@ -290,7 +290,7 @@ def run_windows(r: Run) -> Evidence:
               f"Copy-Item '{inbox}\\fakeapp.exe' '{apps}\\fakeapp.exe'")  # fmt: skip
         r.app = app = f"{game_dir}\\fakeapp.exe"
         other = f"{apps}\\fakeapp.exe"
-        rec.deliver(vm, fast=a.fast)
+        rec.deliver(vm)
         for prepare in hooks("prepare", "windows"):
             prepare(r)
 
@@ -329,6 +329,9 @@ def run_windows(r: Run) -> Evidence:
         pointer = rec.pointer()
         if pointer:
             rec.pull_root(r.dir / "root")
+        if getattr(rec, "installer", None):
+            log("windows: uninstalling")
+            r.notes["uninstall"] = rec.uninstall()
         if res.rc != 0:
             r.notes["game_rc"] = res.rc
     return Evidence("windows", r.dir, r.dir / "root" if pointer else None, pointer, APPID, launched, exited,
@@ -404,6 +407,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("platform", choices=["linux", "windows", "all"])
     p.add_argument("--duration", type=int, default=60, help="seconds the fake game runs (default 60)")
     p.add_argument("--fast", action="store_true", help="Windows: copy the bare binary instead of installing")
+    p.add_argument("--installer", type=Path, metavar="SETUP",
+                   help="Windows: install this setup.exe, then put the VM's libx264 binary over its own")  # fmt: skip
+    p.add_argument("--appimage", type=Path, help="Linux: test this AppImage instead of the loose binaries")
     p.add_argument("--recorder", choices=["nightcap", "standin"], help="default: nightcap on Linux")
     p.add_argument("--break", dest="breaks", metavar="B",
                    help="break the stand-in on purpose: drop-track:<game|mic|voice|other> and/or drop-frames")  # fmt: skip
@@ -412,6 +418,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--keep", type=int, default=20, help="runs to keep (default 20)")
     p.add_argument("--wait", action="store_true", help="wait for another run instead of giving up")
     args = p.parse_args(argv)
+    if args.installer and args.fast:
+        p.error("--installer installs: it can't be --fast")
     if args.soak and "--duration" not in " ".join(argv if argv is not None else sys.argv):
         args.duration = 2 * 3600
     if args.duration < 15:
