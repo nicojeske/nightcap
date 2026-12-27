@@ -25,7 +25,8 @@ cbuffer Settings : register(b0) { int mode; float paper_white; float2 unused; };
 ";
 const MAIN: &str = "
 float4 vertex_main(uint i : SV_VertexID) : SV_Position {
-    return float4(float((i & 1) << 2) - 1.0, float((i & 2) << 1) - 1.0, 0.0, 1.0);
+    // clockwise: Direct3D's default rasterizer culls the other winding
+    return float4(float((i & 2) << 1) - 1.0, float((i & 1) << 2) - 1.0, 0.0, 1.0);
 }
 float3 sdr_at(int2 at) {
     return to_sdr(source.Load(int3(at, 0)).rgb, mode, paper_white);
