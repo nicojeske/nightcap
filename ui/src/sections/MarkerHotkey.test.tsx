@@ -6,7 +6,7 @@ import { MarkerForm } from "./MarkerHotkey";
 const render = (marker: Partial<Marker>) =>
   renderToStaticMarkup(
     <MarkerForm
-      marker={{ kind: "windows", hotkey: null, active: null, from_steam: false, sound: true, command: "nightcap marker", last_command: null, ...marker }}
+      marker={{ kind: "windows", hotkey: null, active: null, from_steam: false, sound: true, command: "nightcap marker", last_command: null, command_seen: false, ...marker }}
       onKey={() => {}}
       onClear={() => {}}
       onConfirm={() => {}}
