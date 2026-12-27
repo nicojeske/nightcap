@@ -20,7 +20,7 @@ pub struct Tap {
 }
 
 /// The captures to run now. `game` holds the pids of the Game's processes, `playing` of those that have (had)
-/// sound to play, and `nightcap` of Nightcap's main process, whose tree is on no Track.
+/// sound to play. `nightcap` is Nightcap's own program: what runs it (and its window's WebView2) is on no Track.
 ///
 /// The Game comes first, then the voice apps (with what they start), then all other sound. A tree is tapped at
 /// its top while that reaches everything in it that plays, so a sound that starts later is heard at once.
@@ -31,15 +31,18 @@ pub fn taps(
     game: &HashSet<u32>,
     playing: &HashSet<u32>,
     voice_apps: &[String],
-    nightcap: u32,
+    nightcap: &str,
 ) -> BTreeSet<Tap> {
     let tree = Tree::new(processes);
     let pids = |wanted: &dyn Fn(&Process) -> bool| -> HashSet<u32> {
         processes.iter().filter(|p| wanted(p)).map(|p| p.pid).collect()
     };
     let voice = pids(&|p| is_voice_app([program(&p.exe)], voice_apps));
-    // what no capture may hold (again), growing with each Track
-    let mut taken = pids(&|p| p.pid == nightcap);
+    let own = own_processes(processes, nightcap);
+    // no capture may be on one of Nightcap's processes or above it
+    let above_own: HashSet<u32> = own.iter().flat_map(|&pid| tree.line(pid)).collect();
+    // what no capture may hold again, growing with each Track
+    let mut taken = HashSet::new();
     let mut out = BTreeSet::new();
     let candidates = [
         (Track::Game, pids(&|p| game.contains(&p.pid))),
@@ -47,8 +50,10 @@ pub fn taps(
         (Track::Other, pids(&|p| playing.contains(&p.pid))),
     ];
     for (track, mut wanted) in candidates {
-        let holds_taken: HashSet<u32> = taken.iter().flat_map(|&pid| tree.line(pid)).collect();
-        wanted.retain(|&pid| !holds_taken.contains(&pid) && !tree.line(pid).any(|a| taken.contains(&a)));
+        let holds_taken: HashSet<u32> = taken.iter().flat_map(|&pid| tree.line(pid)).chain(above_own.clone()).collect();
+        wanted.retain(|&pid| {
+            !own.contains(&pid) && !holds_taken.contains(&pid) && !tree.line(pid).any(|a| taken.contains(&a))
+        });
         let tops = wanted.iter().filter(|&&pid| !tree.line(pid).skip(1).any(|a| wanted.contains(&a)));
         let mut tapped = HashSet::new();
         for &top in tops {
@@ -74,6 +79,22 @@ pub fn taps(
         taken.extend(wanted);
     }
     out
+}
+
+/// Every process running `program_file`, and the WebView2 processes under them. Not by the process tree: a
+/// parent link reads as broken once the clock has stepped back. What else Nightcap starts (a browser, say) is
+/// not its own.
+fn own_processes(processes: &[Process], program_file: &str) -> HashSet<u32> {
+    let mut own: HashSet<u32> =
+        processes.iter().filter(|p| p.exe.eq_ignore_ascii_case(program_file)).map(|p| p.pid).collect();
+    loop {
+        let webview = |p: &&Process| program(&p.exe).eq_ignore_ascii_case("msedgewebview2") && own.contains(&p.parent);
+        let more: Vec<u32> = processes.iter().filter(webview).map(|p| p.pid).filter(|p| !own.contains(p)).collect();
+        if more.is_empty() {
+            return own;
+        }
+        own.extend(more);
+    }
 }
 
 /// An executable's name without its folder and `.exe`.
@@ -123,7 +144,10 @@ mod tests {
         let apps = ["Discord", "TeamSpeak", "Mumble"].map(String::from);
         let game = game.iter().copied().collect();
         let playing = playing.iter().copied().collect();
-        taps(&processes(list), &game, &playing, &apps, NIGHTCAP).into_iter().map(|t| (t.track, t.pid)).collect()
+        taps(&processes(list), &game, &playing, &apps, r"C:\Apps\Nightcap.exe")
+            .into_iter()
+            .map(|t| (t.track, t.pid))
+            .collect()
     }
 
     #[test]
@@ -186,6 +210,26 @@ mod tests {
     fn nightcaps_own_sounds_are_on_no_track() {
         let list = [(1, 0, "shell.exe"), (NIGHTCAP, 1, "nightcap.exe"), (901, NIGHTCAP, "nightcap.exe")];
         assert!(run(&list, &[], &[1, NIGHTCAP, 901]).is_empty());
+    }
+
+    #[test]
+    fn a_nightcap_process_whose_parent_link_is_lost_is_still_on_no_track() {
+        // the clock stepped back: the worker is "older" than the main process that started it
+        let list = [(700, NIGHTCAP, "nightcap.exe"), (NIGHTCAP, 1, "nightcap.exe")];
+        assert!(run(&list, &[], &[700, NIGHTCAP]).is_empty());
+    }
+
+    #[test]
+    fn nightcaps_webview_is_nightcaps_and_what_else_it_starts_isnt() {
+        let list = [
+            (NIGHTCAP, 1, "nightcap.exe"),
+            (901, NIGHTCAP, "msedgewebview2.exe"),
+            (902, 901, "msedgewebview2.exe"),
+            (903, NIGHTCAP, "firefox.exe"),
+            (904, NIGHTCAP, "game.exe"),
+        ];
+        let got = run(&list, &[904], &[901, 902, 903, 904]);
+        assert_eq!(got, [(Track::Game, 904), (Track::Other, 903)]);
     }
 
     #[test]
