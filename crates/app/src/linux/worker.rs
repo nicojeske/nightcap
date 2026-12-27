@@ -151,9 +151,11 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
     let mut frames: u64 = 0;
     let mut written: u64 = 0;
     let mut asked = false;
+    let mut stats = Stats::default();
     let end = 'recording: loop {
         let due = (now_us() - start) as u64 * u64::from(FPS) / 1_000_000;
         while frames <= due {
+            stats.encoding();
             let mut frame = image.frame()?;
             frame.set_pts(Some(frames as i64));
             for packet in encoder.encode(&frame)? {
@@ -187,8 +189,10 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
             let Ok(message) = receive(socket, wait) else { break 'recording End::Gone };
             match message {
                 Some((msg, sync)) if msg.kind == protocol::FRAME => {
+                    let began = now_us();
                     wait_for(sync)?;
                     image.take();
+                    stats.blitted(now_us() - began);
                     asked = false;
                     // the next one is asked for after the next tick
                     thread::sleep(Duration::from_micros((next - now_us()).max(0) as u64));
@@ -216,7 +220,46 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
     // says why, if the writing failed
     let folder = muxer.finish()?;
     log::info!("finished {} ({:.1} s)", folder.display(), frames as f64 / f64::from(FPS));
+    stats.log();
     Ok(end)
+}
+
+/// What a Recording's log says about how the frames kept up.
+#[derive(Default)]
+struct Stats {
+    /// A new image was blitted since the last frame was encoded.
+    fresh: bool,
+    encoded: u64,
+    /// Frames encoded with the same image as the one before.
+    repeated: u64,
+    longest_wait_us: i64,
+    waits_over_20ms: u64,
+}
+
+impl Stats {
+    fn blitted(&mut self, wait_us: i64) {
+        self.fresh = true;
+        self.longest_wait_us = self.longest_wait_us.max(wait_us);
+        self.waits_over_20ms += u64::from(wait_us > 20_000);
+        if wait_us > 30_000 {
+            log::info!("waited {} ms for a frame's blit", wait_us / 1000);
+        }
+    }
+
+    fn encoding(&mut self) {
+        self.encoded += 1;
+        self.repeated += u64::from(!std::mem::take(&mut self.fresh));
+    }
+
+    fn log(&self) {
+        log::info!(
+            "blit waits: longest {} ms, {} over 20 ms; {} of {} frames repeat the one before",
+            self.longest_wait_us / 1000,
+            self.waits_over_20ms,
+            self.repeated,
+            self.encoded
+        );
+    }
 }
 
 /// Takes the Game's next frame, if it comes within a second (a paused or minimised Game may not present).
