@@ -96,6 +96,7 @@ pub fn remove_integration(paths: &Paths) -> Result<()> {
     if cfg!(target_os = "linux") {
         remove_layer(&paths.data_home)?;
         remove_file(&paths.data_home.join("applications/de.nicojeske.nightcap.desktop"))?;
+        remove_file(&paths.data_home.join("icons/de.nicojeske.nightcap.png"))?;
     }
     Ok(())
 }
@@ -169,6 +170,7 @@ mod tests {
             "nightcap/layer/64/libnightcap_layer.so",
             "nightcap/layer/32/libnightcap_layer.so",
             "applications/de.nicojeske.nightcap.desktop",
+            "icons/de.nicojeske.nightcap.png",
         ] {
             write(&paths.data_home.join(file), "x");
         }
@@ -191,6 +193,7 @@ mod tests {
         assert!(data.join("vulkan/implicit_layer.d/other.json").exists());
         assert!(!data.join("nightcap/layer").exists());
         assert!(!data.join("applications/de.nicojeske.nightcap.desktop").exists());
+        assert!(!data.join("icons/de.nicojeske.nightcap.png").exists());
         assert!(!autostart::entry(&i.paths.config_home).exists());
         assert!(i.paths.pointer.exists() && i.paths.settings.exists() && i.log.exists());
         assert!(Footage::of(&i.paths).bytes() > 0);

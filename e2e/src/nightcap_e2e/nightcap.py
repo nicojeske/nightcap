@@ -25,6 +25,7 @@ OLD_LAYER = ".local/opt/nightcap-old-layer.so"
 LIBRARY = "libnightcap_layer.so"
 AUTOSTART = ".config/autostart/de.nicojeske.nightcap.desktop"
 PORTAL_ENTRY = ".local/share/applications/de.nicojeske.nightcap.desktop"
+PORTAL_ICON = ".local/share/icons/de.nicojeske.nightcap.png"
 I686 = "i686-unknown-linux-gnu"
 
 
@@ -154,7 +155,7 @@ class LinuxNightcap:
         except subprocess.TimeoutExpired:
             self.proc.kill()
         self.stop()
-        files = [AUTOSTART, PORTAL_ENTRY, *(f"{MANIFESTS}/nightcap_{bits}.json" for bits in ("64", "32"))]
+        files = [AUTOSTART, PORTAL_ENTRY, PORTAL_ICON, *(f"{MANIFESTS}/nightcap_{bits}.json" for bits in ("64", "32"))]
         left["files_left"] = [f for f in [*files, LAYER] if (s.home / f).exists()]
         left["pointer_kept"] = self.pointer() is not None
         left["footage_kept"] = bool(root) and any(root.glob("video/bg_*/*.m4s"))
