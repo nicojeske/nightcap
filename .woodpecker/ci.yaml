@@ -56,6 +56,9 @@ steps:
     environment: *cargo
     commands:
       - cargo build --workspace --frozen
+      # the layer for 32-bit Games
+      - cargo clippy -p nightcap-layer --target i686-unknown-linux-gnu --frozen -- -D warnings
+      - cargo build -p nightcap-layer --target i686-unknown-linux-gnu --frozen
     backend_options: *big
 
   # Compile-only: Windows-only code (the windows crate, WGC, WASAPI) must build and pass
