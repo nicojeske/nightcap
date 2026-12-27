@@ -76,6 +76,8 @@ class Session:
     games: list[FakeGame] = field(default_factory=lambda: [FAKE_GAME])
     # Extra binds into the sandbox: (host path, path inside)
     binds: list[tuple[str, str]] = field(default_factory=list)
+    # Small file systems of their own: (path under HOME, size in bytes), for a disk that fills up
+    tmpfs: list[tuple[str, int]] = field(default_factory=list)
     ro_binds: list[tuple[str, str]] = field(default_factory=list)
     slr_source: Path = SLR_SOURCE
     max_runtime: str = "2h"
@@ -245,6 +247,8 @@ class Session:
             args += ["--bind", host, inside]
         for host, inside in self.ro_binds:
             args += ["--ro-bind", host, inside]
+        for path, size in self.tmpfs:
+            args += ["--size", str(size), "--tmpfs", f"{home}/{path}"]
         return args
 
     def _init_pid(self) -> int:

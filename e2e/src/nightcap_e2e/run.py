@@ -36,7 +36,7 @@ from pathlib import Path
 
 from . import checks, fakeapp, metrics, nightcap, standin
 from .checks import EXPECT, WINDOWS_STANDIN_EXPECT, Evidence, Result
-from .home import FAKE_GAME, FAKE_GAME32
+from .home import FAKE_GAME, FAKE_GAME32, SMALL_DISK
 from .session import ROOT, Session
 
 RUNS = ROOT / "runs"
@@ -49,6 +49,8 @@ LINUX_GAME = ("--size", "2560x1440", "--fps", "240")
 # The VM's compositor tops out at about 43 fps, and WGC there jitters: 720p at 30 fps
 WINDOWS_GAME = ("--size", "1280x720", "--fps", "30")
 IDLE_S = 10  # the recorder idling with no game, for its idle numbers
+# A soak runs with tiny Buffer limits, so that trimming runs all the time
+SOAK_ENV = {"NIGHTCAP_BUFFER_HOURS": str(2 / 60), "NIGHTCAP_BUFFER_GB": "64"}
 LAYER_OFF_S = 12  # fakeapp alone with NIGHTCAP_DISABLE=1, for frame times without the layer
 
 
@@ -128,6 +130,7 @@ def run_linux(r: Run) -> Evidence:
     else:
         rec = standin.LinuxStandin(CACHE, fps=EXPECT["linux"].fps, breaks=a.breaks or "", expect_seconds=a.duration)
     r.recorder = rec
+    r.notes["soak"] = a.soak
     r.notes["tracks"], r.notes["recorder"] = sorted(rec.tracks), rec.name
     log("linux: building fakeapp and the recorder")
     exe = fakeapp.build()
@@ -137,7 +140,7 @@ def run_linux(r: Run) -> Evidence:
     games = [FAKE_GAME, FAKE_GAME32]
     with (
         contextlib.ExitStack() as files,
-        Session("e2erun", layer=rec.layer(), games=games, width=2560, height=1440) as s,
+        Session("e2erun", layer=rec.layer(), games=games, width=2560, height=1440, tmpfs=[SMALL_DISK]) as s,
     ):
 
         def logfile(name: str):
@@ -155,7 +158,7 @@ def run_linux(r: Run) -> Evidence:
         for prepare in hooks("prepare", "linux"):
             prepare(r)
 
-        rec.start(s, logs / "recorder.log")
+        rec.start(s, logs / "recorder.log", **({"env": SOAK_ENV} if a.soak and rec.name == "nightcap" else {}))
         sampler = metrics.Sampler(rec.unit).start()
         rec.wait_ready()
         log(f"linux: recorder up; {IDLE_S} s idle, then {LAYER_OFF_S} s of fakeapp without the layer")
@@ -227,7 +230,6 @@ def run_linux(r: Run) -> Evidence:
     m = metrics.collect(sampler, r.dir / "frames.csv", r.dir / "frames-off.csv")
     r.notes["metrics"] = m
     r.notes["rss_series"] = sampler.rss_series("game_start", "game_end")
-    r.notes["soak"] = a.soak
     (r.dir / "metrics.json").write_text(json.dumps({"metrics": m, "marks": sampler.marks,
                                                      "samples": [s.__dict__ for s in sampler.samples]}, indent=1))  # fmt: skip
     base = metrics.baseline_path("linux", rec.name)

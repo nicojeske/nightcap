@@ -34,6 +34,11 @@ FAKE_GAME = FakeGame(4000001, "Nightcap Fake Game", "NightcapFakeGame")
 FAKE_GAME32 = FakeGame(4000002, "Nightcap Fake Game 32", "NightcapFakeGame32")
 
 
+# A disk of its own that is nearly full: just over Nightcap's floor of 10 GB free (features/buffer.py).
+# Only what is written to it takes memory.
+SMALL_DISK = ("smalldisk", 10_000_000_000 + 30_000_000)
+
+
 def reaper(cache: Path) -> Path:
     """The stub reaper, compiled once per source version into the cache."""
     src = E2E_DIR / "fakesteam/reaper.c"
