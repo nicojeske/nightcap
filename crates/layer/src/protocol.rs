@@ -4,7 +4,8 @@
 // shared image (a dmabuf) when it has a new one, and then with each frame's sync fd.
 //
 // Both sides include this file, the layer being `no_std`: libc and core only. Every change to the messages
-// raises `VERSION`.
+// raises `VERSION`, but a hello always starts with `magic`, `version` and `kind`: that is how Nightcap tells a
+// Game still holding an older layer from a stranger.
 
 use core::mem::{size_of, zeroed};
 
