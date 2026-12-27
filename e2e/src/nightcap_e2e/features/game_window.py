@@ -43,11 +43,10 @@ class Game:
         fps = 60 if r.platform == "linux" else 30
         args = f"--size {w}x{h} --fps {fps} --duration {duration:g} {args}".split()
         self.deadline = duration + 180
+        _install(r, game)
         if r.platform == "linux":
             s = r.session
             path = f"{STEAM}/steamapps/common/{game.installdir}/fakeapp"
-            (s.home / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(fakeapp.build(), s.home / path)
             with open(r.dir / "logs" / f"game-{name}.log", "w") as log:
                 self.process = s.steam_launch(
                     game.appid, f"{s.inside_home}/{path}", *args, runtime=True,
@@ -58,9 +57,6 @@ class Game:
 
             folder = f"{STEAM_DIR}\\steamapps\\common\\{game.installdir}"
             exe = f"{folder}\\fakeapp.exe"
-            r.vm.ps(
-                f"New-Item -ItemType Directory -Force '{folder}' | Out-Null\nCopy-Item '{r.companion}' '{exe}' -Force"
-            )
             line = f'"{exe}" {" ".join(args)}'
             if second:
                 line = f'start /b "" "{exe}" {second} & {line}'
@@ -73,6 +69,27 @@ class Game:
 
     def wait(self) -> None:
         self.process.wait(self.deadline)
+
+
+def _install(r, game: FakeGame) -> None:
+    """Puts fakeapp into the Game's own folder. Once per run: in the VM the copy takes long enough to matter
+    to a check that times its launches."""
+    done = r.notes.setdefault("installed_games", set())
+    if game.appid in done:
+        return
+    if r.platform == "linux":
+        path = r.session.home / STEAM / "steamapps/common" / game.installdir / "fakeapp"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(fakeapp.build(), path)
+    else:
+        from ..vm import STEAM_DIR
+
+        folder = f"{STEAM_DIR}\\steamapps\\common\\{game.installdir}"
+        r.vm.ps(
+            f"New-Item -ItemType Directory -Force '{folder}' | Out-Null\n"
+            f"Copy-Item '{r.companion}' '{folder}\\fakeapp.exe' -Force"
+        )
+    done.add(game.appid)
 
 
 def _folders(r) -> list[str]:
@@ -298,6 +315,7 @@ _register(
 
 
 def _run_two(r) -> dict:
+    _install(r, SECOND_GAME)
     first = Game(r, SCENARIO_GAME, "--no-audio", 45, "first")
     _watch(r, first, at_s=12)
     second = Game(r, SECOND_GAME, "--no-audio", 14, "second")
