@@ -36,6 +36,9 @@ impl Timeline {
         let count = (samples.len() / 2) as i64;
         self.next = Some(at + count);
         let skip = (self.taken - at).clamp(0, count);
+        if skip == count {
+            return;
+        }
         let offset = (at + skip - self.taken) as usize * 2;
         let samples = &samples[skip as usize * 2..];
         if self.pending.len() < offset + samples.len() {
@@ -78,6 +81,14 @@ mod tests {
         assert_eq!(out.len(), 9600);
         assert!(out[..2880 * 2].iter().all(|&v| v == 0.5));
         assert!(out[2880 * 2..].iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn audio_that_arrives_after_its_time_was_handed_out_is_dropped() {
+        let mut t = Timeline::new();
+        t.take_until(48_000);
+        t.push(at(100), &block(480, 0.5)); // long gone
+        assert!(t.take_until(48_480).iter().all(|&v| v == 0.0));
     }
 
     #[test]

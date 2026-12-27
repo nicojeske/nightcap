@@ -10,6 +10,10 @@
 
 extern crate alloc;
 
+// `libc` leaves linking the C library to `std` when another workspace member turns its `std` feature on
+#[link(name = "c")]
+unsafe extern "C" {}
+
 mod capture;
 mod link;
 mod next;

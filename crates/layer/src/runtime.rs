@@ -40,6 +40,18 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     unsafe { libc::abort() }
 }
 
+// The precompiled `alloc` is built for unwinding and names the unwinding personality; nothing unwinds with
+// `panic = "abort"`, but an undefined symbol would keep the loader from loading the library. Hidden, so it
+// stays the library's own.
+#[cfg(all(not(test), any(target_arch = "x86_64", target_arch = "x86")))]
+core::arch::global_asm!(
+    ".text",
+    ".globl rust_eh_personality",
+    ".hidden rust_eh_personality",
+    "rust_eh_personality:",
+    "ud2",
+);
+
 pub struct Mutex<T> {
     lock: UnsafeCell<libc::pthread_mutex_t>,
     value: UnsafeCell<T>,
