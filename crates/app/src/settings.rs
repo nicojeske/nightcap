@@ -6,7 +6,7 @@
 //! - `voice_apps`: names of the voice-chat programs, for the Voice Track. Absent: Discord, TeamSpeak,
 //!   Mumble.
 //! - `mic`: the microphone for the Mic Track, as the sound system names the device (PipeWire's
-//!   `node.name`). Absent or null: the system's default.
+//!   `node.name`; on Windows the endpoint's id, or its name). Absent or null: the system's default.
 //!
 //! A Recording reads the file when it starts, so a change applies from the next one.
 
