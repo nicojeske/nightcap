@@ -150,9 +150,6 @@ impl Hub {
 
     pub fn recording_ended(&self) {
         if self.state().recording.take().is_some() {
-            if let Some(buffer) = self.buffer.get() {
-                buffer.recording_ended();
-            }
             if let Some(markers) = self.markers.get() {
                 markers.recording_ended(SystemTime::now());
             }

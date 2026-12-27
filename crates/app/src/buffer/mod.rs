@@ -190,10 +190,22 @@ impl Buffer {
         state.end = false;
     }
 
+    /// The running Recording is written: its worker has exited. The sweep left its manifest to the worker, so
+    /// one that trimmed after the worker's last write is put right here.
     pub fn recording_ended(&self) {
-        let mut state = self.state();
-        state.running = None;
-        state.end = false;
+        let mut cache = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        let (recordings, running) = self.scan(&mut cache);
+        {
+            let mut state = self.state();
+            state.running = None;
+            state.end = false;
+        }
+        let written = recordings.iter().find(|r| running.as_deref() == Some(r.folder().as_path()));
+        if let Some(recording) = written
+            && let Err(e) = store::repair(&recording.root, &recording.name)
+        {
+            log::warn!("can't repair {}: {e:#}", recording.name);
+        }
     }
 
     /// The running Recording has to end: the disk is full with nothing left to trim, or the root is gone.
@@ -519,6 +531,23 @@ mod tests {
             |name| store::read(&f.root(), name).unwrap().segments(false).iter().map(|s| s.0).collect::<Vec<_>>();
         assert_eq!((segments(&middle), segments(&new)), (vec![2, 3], vec![1, 2]));
         assert!(f.warnings().is_empty(), "the limits are no reason to warn");
+    }
+
+    #[test]
+    fn a_trim_after_the_workers_last_manifest_is_put_right_when_the_recording_ends() {
+        let f = Fixture::new();
+        let made = make(&f.root(), 7, 0, 7500, 10);
+        let buffer = f.open(seconds(6));
+        buffer.recording_started(7, "A Game");
+        let name = crate::recording::info::folder_name(7, time::OffsetDateTime::now_utc());
+        let folder = f.root().join("video").join(&name);
+        std::fs::rename(f.root().join("video").join(&made), &folder).unwrap();
+        // the worker has written its last manifest and is exiting
+        buffer.sweep(&f.hub);
+        buffer.recording_ended();
+        let mpd = std::fs::read_to_string(folder.join("session.mpd")).unwrap();
+        assert!(mpd.contains("startNumber=\"2\""), "{mpd}");
+        assert!(mpd.contains("mediaPresentationDuration=\"PT4.5S\""), "{mpd}");
     }
 
     #[test]

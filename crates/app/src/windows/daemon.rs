@@ -205,6 +205,7 @@ impl Daemon<'_> {
         };
         let Some(worker) = self.worker.take() else { return };
         self.hub.recording_ended();
+        self.buffer.recording_ended();
         match ended {
             Some(status) if status.success() => {
                 self.hub.clear(WORKER_FAILED);
@@ -249,6 +250,7 @@ impl Daemon<'_> {
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
             if !matches!(worker.child.try_wait(), Ok(None)) {
+                self.buffer.recording_ended();
                 return;
             }
             thread::sleep(Duration::from_millis(50));
@@ -256,6 +258,7 @@ impl Daemon<'_> {
         log::error!("the worker didn't finish: killing it");
         let _ = worker.child.kill();
         let _ = worker.child.wait();
+        self.buffer.recording_ended();
     }
 }
 

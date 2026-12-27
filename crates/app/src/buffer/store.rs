@@ -192,11 +192,12 @@ pub fn repair(root: &Path, name: &str) -> Result<()> {
     let (from, to) = (u64::from(first - 1) * CHUNK_MS, u64::from(last) * CHUNK_MS);
     timeline::trim(root, name, from)?;
     let manifest = read_manifest(&folder);
-    let right = manifest.as_ref().is_some_and(|m| {
-        let end = u64::from(m.start_number.max(1) - 1) * CHUNK_MS + m.duration_ms;
-        m.start_number == first && end > to - CHUNK_MS && end <= to
-    });
-    if right {
+    // where the manifest says the footage ends, if that is within the last chunk: it knows a short one
+    let end = manifest
+        .as_ref()
+        .map(|m| u64::from(m.start_number.max(1) - 1) * CHUNK_MS + m.duration_ms)
+        .filter(|&end| end > to - CHUNK_MS && end <= to);
+    if end.is_some() && manifest.as_ref().is_some_and(|m| m.start_number == first) {
         return Ok(());
     }
     let video = match manifest {
@@ -204,7 +205,7 @@ pub fn repair(root: &Path, name: &str) -> Result<()> {
         None => video_of(&folder, first, last)?,
     };
     log::info!("repairing the manifest of {name}");
-    let manifest = Manifest { start_number: first, duration_ms: to - from, video };
+    let manifest = Manifest { start_number: first, duration_ms: end.unwrap_or(to) - from, video };
     write_atomically(&folder.join("session.mpd"), manifest.render())
 }
 
