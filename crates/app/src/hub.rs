@@ -217,7 +217,8 @@ mod tests {
         #[cfg(unix)]
         let endpoint = crate::ipc::Endpoint::Path(dir.path().join("nightcap.sock"));
         #[cfg(windows)]
-        let endpoint = crate::ipc::Endpoint::Pipe(format!("nightcap-hub-{}", std::process::id()));
+        let endpoint =
+            crate::ipc::Endpoint::Pipe(format!("nightcap-hub-{}", dir.path().file_name().unwrap().to_string_lossy()));
         let server = Server::bind(&endpoint).unwrap();
         let (hub, _) = watched();
         let hub = Arc::new(hub);
