@@ -1,5 +1,8 @@
 """A second launch shows the settings window of the Nightcap that runs: still one main process, and the
-Recording goes on, with the window open and after it is closed again."""
+Recording goes on, with the window open and after it is closed again.
+
+It runs near the game's end: an open window costs hundreds of MB, which are not the recorder's numbers, so the
+regression numbers stop where it starts (`notes["measure_until"]`)."""
 
 from __future__ import annotations
 
@@ -16,6 +19,8 @@ n=$({KWIN} /Scripting org.kde.kwin.Scripting.loadScript "string:$1" "string:nc-e
 {KWIN} "/Scripting/Script$n" org.kde.kwin.Script.run
 {KWIN} /Scripting org.kde.kwin.Scripting.unloadScript string:nc-e2e-close
 """
+# Opened this long before the game ends
+BEFORE_END_S = 25
 
 
 def _pids(s, pattern: str) -> list[str]:
@@ -40,6 +45,9 @@ def second_launch(run):
     rec, s = run.recorder, run.session
     if run.platform != "linux" or rec.name != "nightcap":
         return
+    _until(lambda: (rec.status().get("recording") or {}).get("seconds", 0) >= run.args.duration - BEFORE_END_S,
+           timeout=run.args.duration)  # fmt: skip
+    run.notes["measure_until"] = time.monotonic()
     seen = run.notes["second_launch"] = {"before": rec.status().get("recording")}
     seen["windows_before"] = _windows(s)
     try:
@@ -61,7 +69,7 @@ def single_instance(ev: Evidence):
     seen = ev.notes.get("second_launch")
     if seen is None:
         return skip("only Nightcap has a window")
-    game = lambda r: r and r["appid"]  # noqa: E731
+    game = lambda r: r and r["appid"]
     good = (
         seen["exit"] == 0
         and seen["mains"] == 1
