@@ -4,6 +4,7 @@
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::buffer::Buffer;
 use crate::ipc::{Recording, Reply, Request, Server, Status};
 use crate::markers::Markers;
 use crate::markers::key::Hotkeys;
@@ -41,6 +42,7 @@ pub struct Hub {
     changed: Condvar,
     observer: OnceLock<Observer>,
     markers: OnceLock<Arc<Markers>>,
+    buffer: OnceLock<Arc<Buffer>>,
     hotkeys: OnceLock<Arc<Hotkeys>>,
     /// When `nightcap marker` last came in, Unix milliseconds.
     marker_command: Mutex<Option<u64>>,
@@ -106,6 +108,14 @@ impl Hub {
         let _ = self.markers.set(markers);
     }
 
+    pub fn set_buffer(&self, buffer: Arc<Buffer>) {
+        let _ = self.buffer.set(buffer);
+    }
+
+    pub fn buffer(&self) -> Option<&Arc<Buffer>> {
+        self.buffer.get()
+    }
+
     /// The Marker hotkey was pressed (or its command ran).
     pub fn marker(&self) {
         let marked = self.markers.get().is_some_and(|m| m.press(SystemTime::now()));
@@ -132,6 +142,9 @@ impl Hub {
     pub fn recording_started(&self, appid: u32, game: &str) {
         if let Some(markers) = self.markers.get() {
             markers.recording_started(appid, SystemTime::now());
+        }
+        if let Some(buffer) = self.buffer.get() {
+            buffer.recording_started(appid, game);
         }
         self.state().recording = Some((appid, game.into(), Instant::now()));
         self.emit(Event::Changed);

@@ -7,6 +7,7 @@ use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::encode::{DISK_FULL_EXIT, NO_NVENC_EXIT};
 use crate::report::Report;
 
 /// A worker that writes no chunk for this long is killed.
@@ -15,6 +16,33 @@ pub const STALL: Duration = Duration::from_secs(10);
 const STARTUP: Duration = Duration::from_secs(30);
 /// Failures in one game run after which the run is given up.
 pub const FAILURES: u32 = 3;
+
+/// What a worker's end means.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Exit {
+    /// It wrote its Recording.
+    Finished,
+    /// NVENC won't open: the run isn't recorded.
+    NoNvenc,
+    /// The disk has no room: the run isn't recorded, and it is no failure of the worker's.
+    DiskFull,
+    /// It didn't finish while the main process was ending it anyway.
+    Stopped,
+    /// A failure, counted against the game run.
+    Failed,
+}
+
+/// `code` is None for a worker that was killed or is lost; `stopping` says the main process asked it to end.
+pub fn exit_of(code: Option<i32>, stopping: bool, disk_is_full: impl FnOnce() -> bool) -> Exit {
+    match code {
+        Some(0) => Exit::Finished,
+        Some(code) if code == i32::from(NO_NVENC_EXIT) => Exit::NoNvenc,
+        Some(code) if code == i32::from(DISK_FULL_EXIT) => Exit::DiskFull,
+        _ if stopping => Exit::Stopped,
+        _ if disk_is_full() => Exit::DiskFull,
+        _ => Exit::Failed,
+    }
+}
 
 /// Watches one worker for chunks.
 pub struct Watchdog {
@@ -115,6 +143,21 @@ mod tests {
         assert!(!dog.stalled(t + 18 * S));
         assert!(!dog.stalled(t + 27 * S));
         assert!(dog.stalled(t + 28 * S));
+    }
+
+    #[test]
+    fn a_full_disk_is_no_failure_of_the_worker() {
+        let full = i32::from(DISK_FULL_EXIT);
+        assert_eq!(exit_of(Some(full), false, || false), Exit::DiskFull);
+        assert_eq!(exit_of(Some(full), true, || false), Exit::DiskFull);
+        // a worker that died some other way, say killed by the watchdog, on a disk without room
+        assert_eq!(exit_of(None, false, || true), Exit::DiskFull);
+        assert_eq!(exit_of(Some(1), false, || true), Exit::DiskFull);
+        assert_eq!(exit_of(Some(1), false, || false), Exit::Failed);
+        assert_eq!(exit_of(None, false, || false), Exit::Failed);
+        assert_eq!(exit_of(None, true, || true), Exit::Stopped);
+        assert_eq!(exit_of(Some(0), false, || true), Exit::Finished);
+        assert_eq!(exit_of(Some(i32::from(NO_NVENC_EXIT)), false, || false), Exit::NoNvenc);
     }
 
     #[test]

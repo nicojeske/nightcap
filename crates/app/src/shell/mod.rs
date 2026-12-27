@@ -20,8 +20,6 @@ use crate::hub::{Event, Hub, Section};
 /// The files the window reads, changes and opens.
 pub struct Files {
     pub settings: PathBuf,
-    /// Where Recordings go.
-    pub root: PathBuf,
     pub log: PathBuf,
 }
 
@@ -48,6 +46,7 @@ pub fn run(hub: Arc<Hub>, files: Files, recorder: impl FnOnce(&Hub) -> Result<()
     let (ended, shown) = (failed.clone(), hub.clone());
     configure_webkit();
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Shell { hub: hub.clone(), files, view: Mutex::default() })

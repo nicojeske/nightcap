@@ -6,6 +6,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,16 +21,15 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::core::PCWSTR;
 
 use super::{procs, registry, session, window};
+use crate::buffer::{Buffer, DISK_FULL};
 use crate::config::Paths;
-use crate::encode::NO_NVENC_EXIT;
 use crate::game_window::{Current, Watch, area, cant_capture, switch_to};
 use crate::hub::{Hub, NO_NVENC, RESTARTED, Section, WORKER_FAILED, Warning, no_nvenc, worker_failed};
 use crate::power::{Power, SLEEP_LIMIT};
-use crate::recording::repair::repair_unfinished;
 use crate::report::{self, Report};
 use crate::steam::names::{game_folder, game_name};
 use crate::steam::runs::Runs;
-use crate::workers::{Failures, Watchdog};
+use crate::workers::{Exit, Failures, Watchdog, exit_of};
 
 /// A worker that has run this long records again: the warning is over.
 const WORKING_AFTER: Duration = Duration::from_secs(10);
@@ -61,6 +61,7 @@ struct Worker {
 struct Daemon<'a> {
     hub: &'a Hub,
     paths: Paths,
+    buffer: Arc<Buffer>,
     /// Once Steam is found.
     runs: Option<Runs>,
     worker: Option<Worker>,
@@ -90,24 +91,21 @@ struct Watched {
 /// A recorder that is ready for Games, and doesn't record yet.
 pub struct Recorder {
     paths: Paths,
+    buffer: Arc<Buffer>,
 }
 
-/// Makes the root.
-pub fn prepare(paths: Paths) -> Result<Recorder> {
-    std::fs::create_dir_all(&paths.root).with_context(|| format!("creating {}", paths.root.display()))?;
-    paths.write_pointer()?;
-    // what a crash or a power cut left
-    repair_unfinished(&paths.root);
-    Ok(Recorder { paths })
+pub fn prepare(paths: Paths, buffer: Arc<Buffer>) -> Result<Recorder> {
+    Ok(Recorder { paths, buffer })
 }
 
 impl Recorder {
     /// Records until the hub is told to quit.
     pub fn run(self, hub: &Hub) -> Result<()> {
-        log::info!("waiting for a Game; recording into {}", self.paths.root.display());
+        log::info!("waiting for a Game; recording into {}", self.buffer.root().display());
         let mut daemon = Daemon {
             hub,
             paths: self.paths,
+            buffer: self.buffer,
             runs: None,
             worker: None,
             job: kill_on_close_job().context("making the workers' job")?,
@@ -172,6 +170,12 @@ impl Daemon<'_> {
             if worker.stopping {
                 return;
             }
+            if self.buffer.must_end() {
+                log::warn!("ending the Recording of {}: the Buffer can't take more", worker.game);
+                worker.stop();
+                self.failed.insert(worker.run);
+                return;
+            }
             let Some((_, _, pids)) = newest.filter(|n| n.0 == worker.run) else {
                 log::info!("{} is no longer the Game to record", worker.game);
                 worker.stop();
@@ -193,6 +197,11 @@ impl Daemon<'_> {
         }
         let Some(window) = switch_to(None, window::largest(&pids.iter().copied().collect(), None)) else { return };
         let game = self.name_of(&steam_root, appid);
+        if !self.buffer.ready(self.hub, &game) {
+            log::warn!("not recording this run of {game}");
+            self.failed.insert(id);
+            return;
+        }
         match self.spawn(window, id, appid, &game, pids) {
             Ok(worker) => self.worker = Some(worker),
             Err(e) => {
@@ -226,6 +235,10 @@ impl Daemon<'_> {
             self.hub.clear(WORKER_FAILED);
             self.hub.clear(NO_NVENC);
             self.hub.clear(RESTARTED);
+            // not while this Recording is the one that filled the disk
+            if !self.buffer.must_end() && !worker.stopping {
+                self.hub.clear(DISK_FULL);
+            }
         }
         if !worker.hung && worker.watchdog.stalled(Instant::now()) {
             log::error!("the worker for {} writes nothing any more: killing it", worker.game);
@@ -278,7 +291,7 @@ impl Daemon<'_> {
     fn spawn(&self, window: isize, run: u64, appid: u32, game: &str, pids: Vec<u32>) -> Result<Worker> {
         let exe = std::env::current_exe().context("finding Nightcap's own binary")?;
         let mut command = Command::new(exe);
-        command.arg("worker").arg("--root").arg(&self.paths.root);
+        command.arg("worker").arg("--root").arg(self.buffer.root());
         command.args(["--appid", &appid.to_string(), "--game", game, "--hwnd", &window.to_string()]);
         command.args(["--pids", &pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")]);
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
@@ -325,22 +338,34 @@ impl Daemon<'_> {
     /// Takes in how a worker ended: a Recording it didn't finish is repaired, and a failure is counted.
     fn ended(&mut self, worker: Worker, status: Option<ExitStatus>) {
         self.hub.recording_ended();
-        match status {
-            Some(status) if status.success() => {
+        // only now that the worker has exited does nothing write the Recording: the Buffer may repair it
+        self.buffer.recording_ended();
+        let code = status.and_then(|s| s.code());
+        if code != Some(0) {
+            self.buffer.repair();
+        }
+        match exit_of(code, worker.stopping, || self.buffer.disk_is_full()) {
+            Exit::Finished => {
                 self.hub.clear(WORKER_FAILED);
                 self.hub.clear(NO_NVENC);
-                return;
             }
-            _ => repair_unfinished(&self.paths.root),
-        }
-        if status.and_then(|s| s.code()) == Some(i32::from(NO_NVENC_EXIT)) {
-            log::error!("no NVENC: this run of {} isn't recorded", worker.game);
-            self.failed.insert(worker.run);
-            self.hub.raise(no_nvenc(&worker.game));
-        } else if !worker.stopping {
-            let status = status.map_or_else(|| "lost".into(), |s| s.to_string());
-            log::error!("the worker for {} failed ({status})", worker.game);
-            self.count_failure(worker.run, &worker.game);
+            Exit::NoNvenc => {
+                log::error!("no NVENC: this run of {} isn't recorded", worker.game);
+                self.failed.insert(worker.run);
+                self.hub.raise(no_nvenc(&worker.game));
+            }
+            // no failure to try again after: recording resumes at the next Game start
+            Exit::DiskFull => {
+                log::error!("the disk is full: the Recording of {} ended", worker.game);
+                self.failed.insert(worker.run);
+                self.buffer.out_of_space(self.hub, &worker.game);
+            }
+            Exit::Failed => {
+                let status = status.map_or_else(|| "lost".into(), |s| s.to_string());
+                log::error!("the worker for {} failed ({status})", worker.game);
+                self.count_failure(worker.run, &worker.game);
+            }
+            Exit::Stopped => {}
         }
     }
 

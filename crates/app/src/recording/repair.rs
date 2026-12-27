@@ -18,11 +18,12 @@ const STREAMS: usize = 6;
 /// Nightcap records at this rate (`docs/format.md`).
 const FPS: u64 = 60;
 
-/// Repairs every Recording under `root` that was never finished. Only when no worker is writing into it.
-pub fn repair_unfinished(root: &Path) {
+/// Repairs every Recording under `root` that was never finished, but `skip`, which a worker is writing into.
+/// The Buffer calls this (`Buffer::repair`).
+pub fn repair_unfinished(root: &Path, skip: Option<&Path>) {
     let Ok(folders) = fs::read_dir(root.join("video")) else { return };
     for folder in folders.flatten().map(|f| f.path()) {
-        if folder.is_dir() && is_recording(&folder) && unfinished(&folder) {
+        if Some(folder.as_path()) != skip && folder.is_dir() && is_recording(&folder) && unfinished(&folder) {
             match repair(&folder) {
                 Ok(true) => log::info!("repaired the unfinished Recording {}", folder.display()),
                 Ok(false) => log::info!("removed {}: it had no footage", folder.display()),
@@ -165,7 +166,7 @@ mod tests {
         fs::write(folder.join("chunk-stream0-00005.m4s.tmp"), "half").unwrap();
         fs::write(folder.join(".muxer.mpd"), "the muxer's").unwrap();
 
-        repair_unfinished(dir.path());
+        repair_unfinished(dir.path(), None);
 
         let kept: Vec<_> = whole.into_iter().filter(|n| parse_chunk(n).is_none_or(|(_, n)| n < 4)).collect();
         assert_eq!(files(&folder), kept);
@@ -182,7 +183,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = finished(dir.path());
         fs::remove_file(folder.join("session.mpd")).unwrap();
-        repair_unfinished(dir.path());
+        repair_unfinished(dir.path(), None);
         assert!(mpd(&folder).contains("mediaPresentationDuration=\"PT9.5S\""), "{}", mpd(&folder));
     }
 
@@ -194,7 +195,7 @@ mod tests {
             fs::remove_file(folder.join(chunk_name(k, 1))).unwrap();
         }
         fs::remove_file(folder.join("session.mpd")).unwrap();
-        repair_unfinished(dir.path());
+        repair_unfinished(dir.path(), None);
         let mpd = mpd(&folder);
         assert!(mpd.contains("startNumber=\"2\"") && mpd.contains("<Period id=\"0\" start=\"PT3.0S\">"), "{mpd}");
         assert!(mpd.contains("mediaPresentationDuration=\"PT6.5S\""), "{mpd}");
@@ -205,7 +206,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = finished(dir.path());
         fs::write(folder.join("session.mpd"), "as it is").unwrap();
-        repair_unfinished(dir.path());
+        repair_unfinished(dir.path(), None);
         assert_eq!(mpd(&folder), "as it is");
     }
 
@@ -224,7 +225,7 @@ mod tests {
         fs::create_dir_all(&other).unwrap();
         fs::write(other.join("holiday.mp4"), "mine").unwrap();
 
-        repair_unfinished(dir.path());
+        repair_unfinished(dir.path(), None);
 
         assert!(!folder.exists() && !timeline.exists());
         assert!(other.join("holiday.mp4").exists());
