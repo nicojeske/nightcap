@@ -37,6 +37,9 @@ enum Command {
         /// The UUID of the GPU the Game renders on, in hex
         #[arg(long)]
         gpu: String,
+        /// The Game's reaper process (Linux)
+        #[arg(long, default_value_t = 0)]
+        reaper: u32,
     },
 }
 
@@ -97,7 +100,7 @@ fn run(cli: Cli) -> Result<()> {
             ipc::send(&Endpoint::of_this_user()?, Request::Quit)?;
             Ok(())
         }
-        Some(Command::Worker { root, appid, game, gpu }) => worker(root, appid, game, &gpu),
+        Some(Command::Worker { root, appid, game, gpu, reaper }) => worker(root, appid, game, &gpu, reaper),
     }
 }
 
@@ -107,7 +110,7 @@ fn main_process() -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn worker(root: PathBuf, appid: u32, game: String, gpu: &str) -> Result<()> {
+fn worker(root: PathBuf, appid: u32, game: String, gpu: &str, reaper: u32) -> Result<()> {
     use std::os::fd::{FromRawFd, OwnedFd};
 
     use anyhow::Context as _;
@@ -125,7 +128,7 @@ fn worker(root: PathBuf, appid: u32, game: String, gpu: &str) -> Result<()> {
         }
         OwnedFd::from_raw_fd(WORKER_SOCKET)
     };
-    worker::run(worker::Job { socket, root, appid, game, gpu: uuid })
+    worker::run(worker::Job { socket, root, appid, game, gpu: uuid, reaper })
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -134,6 +137,6 @@ fn main_process() -> Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn worker(_: PathBuf, _: u32, _: String, _: &str) -> Result<()> {
+fn worker(_: PathBuf, _: u32, _: String, _: &str, _: u32) -> Result<()> {
     main_process()
 }

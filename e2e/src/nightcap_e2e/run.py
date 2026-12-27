@@ -172,6 +172,7 @@ def run_linux(r: Run) -> Evidence:
         bg = [
             s.popen(app, "--role", role, "--duration", str(extra), stderr=logfile(f"{role}.log"))
             for role in ("voice", "other")
+            if role not in r.notes.get("late_roles", [])  # a feature check starts it during the run
         ]
         subprocess.run([exe, "tone", "--role", "mic", "--seconds", str(extra), "--out", ev_dir / "mic.wav"], check=True)
         bg.append(s.popen("pw-play", "-P", "{ node.name=nc-e2e-mic node.autoconnect=false }", f"{ev_in}/mic.wav",

@@ -6,6 +6,7 @@ pub mod daemon;
 mod gpu;
 pub mod layer;
 pub mod procs;
+mod routing;
 pub mod worker;
 
 #[path = "../../../layer/src/protocol.rs"]
