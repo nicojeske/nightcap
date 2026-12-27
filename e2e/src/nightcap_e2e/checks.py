@@ -335,7 +335,9 @@ def codecs(ev: Evidence) -> Result:
 def duration(ev: Evidence) -> Result:
     """The footage covers the game from shortly after its first frame to its last, and every stream is as
     long as the video."""
-    durs = {STREAMS[k]: probe(ev.stream(k))["format_duration"] for k in range(6)}
+    # of a trimmed Recording (--soak) the streams' timestamps start where the footage does
+    trimmed = ev.recording.period_start
+    durs = {STREAMS[k]: probe(ev.stream(k))["format_duration"] - trimmed for k in range(6)}
     v = durs["video"]
     problems = [f"{n} is {d:.2f} s, the video {v:.2f} s" for n, d in durs.items() if abs(d - v) > 0.15]
     if abs(ev.recording.mpd_duration - v) > 0.5:
@@ -347,7 +349,7 @@ def duration(ev: Evidence) -> Result:
         first_game, last_game = ev.frames[0, 1] / 1000, ev.frames[-1, 1] / 1000
         late, early = shown[0] - first_game, last_game - shown[-1]
         details |= {"first_frame_late_ms": late, "stopped_early_ms": early}
-        if late > ev.expect.startup_s * 1000:
+        if late > ev.expect.startup_s * 1000 and not trimmed:
             problems.append(f"the footage starts {late / 1000:.1f} s after the game's first frame")
         if early > 1000:
             problems.append(f"the footage ends {early / 1000:.1f} s before the game's last frame")

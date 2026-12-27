@@ -208,6 +208,8 @@ def setup(ev: Evidence) -> Result:
 @needs_recording
 def hotkey(ev: Evidence) -> Result:
     """`nightcap marker` (and on Windows the key itself) marks the Recording at the press."""
+    if ev.notes.get("soak"):
+        return skip("a soak trims the footage the Markers were set in")
     if "marker_call" not in ev.notes:
         return skip("no Marker was set")
     timeline = _timeline(ev)
@@ -249,6 +251,8 @@ def idle(ev: Evidence) -> Result:
 def achievements(ev: Evidence) -> Result:
     """The unlock during the run and the one Steam reports two minutes after the Game exited are Markers at
     their unlock times; the one from before the Recording isn't."""
+    if ev.notes.get("soak"):
+        return skip("a soak trims the footage the Markers were set in")
     if "unlocked" not in ev.notes:
         return skip("no achievement was unlocked")
     timeline = _timeline(ev) or {"entries": []}

@@ -11,8 +11,9 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
-use nightcap::config::Paths;
-use nightcap::encode::{NO_NVENC_EXIT, NoNvenc};
+use nightcap::buffer::{self, Buffer};
+use nightcap::config::{BufferPrefs, Paths};
+use nightcap::encode::{DISK_FULL_EXIT, NO_NVENC_EXIT, NoNvenc, disk_full};
 use nightcap::hub::Hub;
 use nightcap::ipc::{self, Endpoint, Reply, Request, Server};
 #[cfg(target_os = "linux")]
@@ -99,7 +100,13 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             log::error!("{e:#}");
-            if e.downcast_ref::<NoNvenc>().is_some() { ExitCode::from(NO_NVENC_EXIT) } else { ExitCode::FAILURE }
+            if e.downcast_ref::<NoNvenc>().is_some() {
+                ExitCode::from(NO_NVENC_EXIT)
+            } else if disk_full(&e) {
+                ExitCode::from(DISK_FULL_EXIT)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -173,19 +180,41 @@ fn main_process() -> Result<()> {
     }
     let server = Server::bind(&endpoint)?;
     let paths = Paths::load()?;
-    let files =
-        shell::Files { settings: paths.settings.clone(), root: paths.root.clone(), log: logfile::this_users()? };
+    let files = shell::Files { settings: paths.settings.clone(), log: logfile::this_users()? };
     let hub = Arc::new(Hub::default());
-    set_up_markers(&hub, &paths)?;
+    let buffer = Arc::new(Buffer::open(&paths, BufferPrefs::load()?)?);
+    hub.set_buffer(buffer.clone());
+    set_up_markers(&hub, &paths, buffer.clone())?;
     // everything a Game needs is in place before `status` is answered
-    let recorder = daemon::prepare(paths)?;
+    let recorder = daemon::prepare(paths, buffer.clone())?;
+    keep_the_buffer(&hub, buffer)?;
     let serving = hub.clone();
     thread::Builder::new().name("ipc".into()).spawn(move || serving.serve(&server))?;
     shell::run(hub, files, move |hub| recorder.run(hub))
 }
 
+/// Sweeps the Buffer, and moves its footage after the root changed, each on its own thread: a move takes
+/// long, and the limits hold meanwhile.
+fn keep_the_buffer(hub: &Arc<Hub>, buffer: Arc<Buffer>) -> Result<()> {
+    let (sweeping, swept) = (buffer.clone(), hub.clone());
+    thread::Builder::new().name("sweep".into()).spawn(move || {
+        loop {
+            sweeping.sweep(&swept);
+            thread::sleep(buffer::SWEEP_EVERY);
+        }
+    })?;
+    let hub = hub.clone();
+    thread::Builder::new().name("move".into()).spawn(move || {
+        loop {
+            buffer.move_on(&hub);
+            thread::sleep(buffer::SWEEP_EVERY);
+        }
+    })?;
+    Ok(())
+}
+
 /// Markers go into the running Recording, from `nightcap marker`, the Marker hotkey and Steam's achievements.
-fn set_up_markers(hub: &Arc<Hub>, paths: &Paths) -> Result<()> {
+fn set_up_markers(hub: &Arc<Hub>, paths: &Paths, buffer: Arc<Buffer>) -> Result<()> {
     #[cfg(target_os = "linux")]
     let language = {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
@@ -193,7 +222,8 @@ fn set_up_markers(hub: &Arc<Hub>, paths: &Paths) -> Result<()> {
     };
     #[cfg(windows)]
     let language = Box::new(nightcap::windows::registry::language);
-    let markers = Arc::new(Markers::following(paths.root.clone(), paths.steam_root.clone(), language));
+    let roots = Box::new(move || buffer.roots());
+    let markers = Arc::new(Markers::following(roots, paths.steam_root.clone(), language));
     hub.set_markers(markers.clone());
     thread::Builder::new().name("achievements".into()).spawn(move || {
         loop {

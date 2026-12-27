@@ -60,3 +60,15 @@ export function keyLabel(hotkey: string): string {
 export function dotted(warnings: Warning[]): Set<SectionId> {
   return new Set(warnings.flatMap((w) => (w.quiet ? [w.section] : [w.section, "status" as const])));
 }
+
+/** "12.3 GB", as the Buffer counts (10^9 bytes). */
+export function gigabytes(bytes: number): string {
+  return `${(bytes / 1e9).toFixed(1)} GB`;
+}
+
+const COLOURS = ["#3d6fe0", "#2a9d6f", "#8e59c9", "#c97a2b", "#c0507a", "#2c8fa8", "#7a8a2e", "#a8553c"];
+
+/** Each Game's own colour in the Buffer strip, the same every time. */
+export function gameColour(appid: number): string {
+  return COLOURS[((appid % COLOURS.length) + COLOURS.length) % COLOURS.length];
+}

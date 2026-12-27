@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,8 +16,9 @@ use super::procs::{self, Launch, Scanner, game_of};
 use super::protocol::{self, Msg, Received};
 use super::worker::{stop_on_signals, stopping};
 use super::x11::X11;
+use crate::buffer::{Buffer, DISK_FULL};
 use crate::config::Paths;
-use crate::encode::NO_NVENC_EXIT;
+use crate::encode::{DISK_FULL_EXIT, NO_NVENC_EXIT};
 use crate::game_window::{Current, Watch, area, cant_capture, qualifies, switch_to};
 use crate::hub::{Hub, NO_NVENC, Section, Warning, no_nvenc};
 use crate::report::{self, Report};
@@ -59,6 +60,7 @@ struct Worker {
 struct Daemon<'a> {
     hub: &'a Hub,
     paths: Paths,
+    buffer: Arc<Buffer>,
     listener: OwnedFd,
     scanner: Scanner,
     launches: Vec<Launch>,
@@ -91,27 +93,27 @@ fn old_layer(appid: u32) -> String {
 /// A recorder that is ready for Games, and doesn't record yet.
 pub struct Recorder {
     paths: Paths,
+    buffer: Arc<Buffer>,
     listener: OwnedFd,
 }
 
-/// Installs the layer and makes the root.
-pub fn prepare(paths: Paths) -> Result<Recorder> {
+/// Installs the layer.
+pub fn prepare(paths: Paths, buffer: Arc<Buffer>) -> Result<Recorder> {
     let listener = listen()?;
     install_layer(&paths);
-    std::fs::create_dir_all(&paths.root).with_context(|| format!("creating {}", paths.root.display()))?;
-    paths.write_pointer()?;
-    Ok(Recorder { paths, listener })
+    Ok(Recorder { paths, buffer, listener })
 }
 
 impl Recorder {
     /// Records until the hub is told to quit, or a signal.
     pub fn run(self, hub: &Hub) -> Result<()> {
-        let Recorder { paths, listener } = self;
+        let Recorder { paths, buffer, listener } = self;
         stop_on_signals();
-        log::info!("waiting for a Game; recording into {}", paths.root.display());
+        log::info!("waiting for a Game; recording into {}", buffer.root().display());
         let mut daemon = Daemon {
             hub,
             paths,
+            buffer,
             listener,
             scanner: Scanner::default(),
             launches: vec![],
@@ -180,10 +182,19 @@ impl Daemon<'_> {
         if looked {
             self.watch(newest);
         }
-        if let Some(worker) = &self.worker {
+        if let Some(worker) = &mut self.worker {
             if worker.stopping {
                 return;
             }
+            if self.buffer.must_end() {
+                log::warn!("ending the Recording of {}: the Buffer can't take more", worker.game);
+                terminate(&worker.child);
+                worker.stopping = true;
+                self.failed.insert((worker.launch.pid, worker.launch.started));
+                return;
+            }
+        }
+        if let Some(worker) = &self.worker {
             let current = Current { area: worker.area, there: !worker.lost };
             let why = if newest.is_none_or(|n| n.pid != worker.launch.pid) {
                 "is no longer the Game to record"
@@ -204,8 +215,13 @@ impl Daemon<'_> {
             return;
         }
         let Some(at) = switch_to(None, self.windows_of(launch)) else { return };
-        let client = self.clients.swap_remove(at);
         let game = self.name_of(launch.appid);
+        if !self.buffer.ready(self.hub, &game) {
+            log::warn!("not recording this run of {game}");
+            self.failed.insert((launch.pid, launch.started));
+            return;
+        }
+        let client = self.clients.swap_remove(at);
         match self.spawn(&client, launch, &game) {
             Ok(worker) => self.worker = Some(worker),
             Err(e) => {
@@ -245,6 +261,10 @@ impl Daemon<'_> {
         if worker.since.is_some_and(|since| since.elapsed() >= WORKING_AFTER) {
             self.hub.clear(WORKER_FAILED);
             self.hub.clear(NO_NVENC);
+            // not while this Recording is the one that filled the disk
+            if !self.buffer.must_end() && !worker.stopping {
+                self.hub.clear(DISK_FULL);
+            }
         }
     }
 
@@ -314,7 +334,7 @@ impl Daemon<'_> {
         let exe = std::env::current_exe().context("finding Nightcap's own binary")?;
         let gpu: String = client.gpu.iter().map(|b| format!("{b:02x}")).collect();
         let mut command = Command::new(exe);
-        command.arg("worker").arg("--root").arg(&self.paths.root);
+        command.arg("worker").arg("--root").arg(self.buffer.root());
         command.args(["--appid", &launch.appid.to_string(), "--game", game, "--gpu", &gpu]);
         command.args(["--reaper", &launch.pid.to_string()]);
         let (socket, parent) = (client.socket.as_raw_fd(), std::process::id());
@@ -361,6 +381,7 @@ impl Daemon<'_> {
         };
         let Some(worker) = self.worker.take() else { return };
         self.hub.recording_ended();
+        self.buffer.recording_ended();
         match ended {
             Some(status) if status.success() => {
                 self.hub.clear(WORKER_FAILED);
@@ -370,6 +391,14 @@ impl Daemon<'_> {
                 log::error!("no NVENC: this run of {} isn't recorded", worker.game);
                 self.failed.insert((worker.launch.pid, worker.launch.started));
                 self.hub.raise(no_nvenc(&worker.game));
+            }
+            Some(status)
+                if status.code() == Some(i32::from(DISK_FULL_EXIT))
+                    || (!worker.stopping && self.buffer.disk_is_full()) =>
+            {
+                log::error!("the disk is full: the Recording of {} ended", worker.game);
+                self.failed.insert((worker.launch.pid, worker.launch.started));
+                self.buffer.out_of_space(self.hub, &worker.game);
             }
             Some(status) if !worker.stopping => {
                 log::error!("the worker for {} failed ({status})", worker.game);
@@ -397,6 +426,7 @@ impl Daemon<'_> {
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
             if !matches!(worker.child.try_wait(), Ok(None)) {
+                self.buffer.recording_ended();
                 return;
             }
             thread::sleep(Duration::from_millis(50));
@@ -404,6 +434,7 @@ impl Daemon<'_> {
         log::error!("the worker didn't finish: killing it");
         let _ = worker.child.kill();
         let _ = worker.child.wait();
+        self.buffer.recording_ended();
     }
 }
 

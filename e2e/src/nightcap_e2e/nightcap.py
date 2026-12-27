@@ -88,10 +88,10 @@ class LinuxNightcap:
         """`env` is added to Nightcap's environment, which its workers inherit."""
         self.s = s
         self.unit = f"nc-rec-{s.name}.scope"
-        env = (env or {}) | {
+        env = {
             "NIGHTCAP_ROOT": f"{s.inside_home}/Videos/nightcap",
             "NIGHTCAP_STEAM_ROOT": f"{s.inside_home}/.local/share/Steam",
-        }
+        } | (env or {})
         self.log = open(log, "wb")  # noqa: SIM115 - closed in stop()
         self.proc = s.popen(self.exe, env=env, unit=self.unit, stdout=self.log, stderr=subprocess.STDOUT)
 
@@ -246,8 +246,10 @@ class WindowsNightcap:
     def _exists(self, path: str) -> bool:
         return self.vm.ps(f"Test-Path '{path}'").stdout.strip() == "True"
 
-    def start(self, vm) -> None:
-        self.task = vm.console(f'"{self.exe}"', wait=False, elevated=False)
+    def start(self, vm, env: dict[str, str] | None = None) -> None:
+        """`env` is added to Nightcap's environment, which its workers inherit."""
+        sets = "".join(f'set "{k}={v}"&& ' for k, v in (env or {}).items())
+        self.task = vm.console(f'{sets}"{self.exe}"', wait=False, elevated=False)
 
     def status(self) -> dict:
         """What `nightcap status --json` says; {} while it doesn't answer."""
