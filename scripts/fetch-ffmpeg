@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Fetch the pinned FFmpeg build (ci/ffmpeg.pins) and unpack it to <dest>/<platform> (include/, lib/, bin/).
+#   scripts/fetch-ffmpeg [dest] [platform...]     default: .ffmpeg linux64
+# Does nothing for a platform already unpacked from the same file.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+pins=${NC_FFMPEG_PINS:-$repo/ci/ffmpeg.pins}
+dest=${1:-$repo/.ffmpeg}
+shift || true
+[ $# -gt 0 ] || set -- linux64
+base=$(awk '$1 == "base" {print $2}' "$pins")
+mkdir -p "$dest"
+for platform in "$@"; do
+  read -r sha file < <(awk -v p="$platform" '$1 == p {print $2, $3}' "$pins")
+  [ -n "${file:-}" ] || { echo "no pin for $platform in $pins" >&2; exit 1; }
+  out=$dest/$platform
+  if [ "$(cat "$out/.pin" 2>/dev/null)" = "$sha" ]; then continue; fi
+  echo "fetching $file" >&2
+  tmp=$(mktemp -d "$dest/.fetch.XXXXXX")
+  curl -sSfL --retry 3 -o "$tmp/$file" "$base/$file"
+  echo "$sha  $tmp/$file" | sha256sum -c - >&2
+  mkdir "$tmp/x"
+  case $file in
+    *.tar.xz) tar -xJf "$tmp/$file" -C "$tmp/x" ;;
+    *.zip) unzip -q "$tmp/$file" -d "$tmp/x" ;;
+  esac
+  rm -rf "$out"
+  mv "$tmp"/x/* "$out"
+  echo "$sha" > "$out/.pin"
+  rm -rf "$tmp"
+done

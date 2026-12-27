@@ -87,6 +87,10 @@ def _tag(*paths: Path, extra: str = "") -> str:
 # --- Linux ------------------------------------------------------------------------------------
 
 
+# What a recorder adapter's `tracks` can name; the checks for a Track a recorder doesn't write skip
+ALL_TRACKS = frozenset({"mix", "game", "mic", "voice", "other"})
+
+
 def linux_layer(cache: Path) -> Path:
     """obs-vkcapture as a layer dir for `Session(layer=...)`: manifests plus 64/ and 32/ libraries.
 
@@ -162,6 +166,7 @@ class LinuxStandin:
     expect_seconds: float = 60
     name: str = "standin"
     unit: str = ""
+    tracks: frozenset[str] = ALL_TRACKS
 
     def provision(self) -> None:
         self.bundle = linux_bundle(self.cache)
@@ -308,6 +313,7 @@ class WindowsStandin:
     breaks: str = ""
     expect_seconds: float = 60
     name: str = "standin"
+    tracks: frozenset[str] = ALL_TRACKS
 
     def provision(self) -> None:
         self.files = windows_bundle(self.cache)

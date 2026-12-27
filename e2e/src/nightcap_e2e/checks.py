@@ -456,8 +456,24 @@ def _level_ok(ev: Evidence, level: float) -> bool:
     return abs(level - amp) <= ev.expect.level_tol * amp
 
 
+def _unwritten(ev: Evidence) -> list[str]:
+    """The four Tracks the recorder under test doesn't write (its adapter declares what it writes)."""
+    written = ev.notes.get("tracks")
+    return [] if written is None else [STREAMS[k] for k, role in TRACK_ROLES.items() if role not in written]
+
+
+def _needs_tracks(fn: Callable[[Evidence], Result]) -> Callable[[Evidence], Result]:
+    def wrapped(ev: Evidence) -> Result:
+        missing = _unwritten(ev)
+        return skip(f"the recorder writes no {', '.join(missing)} Track") if missing else fn(ev)
+
+    wrapped.__name__ = fn.__name__
+    return wrapped
+
+
 @check("audio.tracks")
 @needs_recording
+@_needs_tracks
 def tracks(ev: Evidence) -> Result:
     """Each Track holds its own source's tone, at the level it was played, and nothing else."""
     problems, d = [], {}
@@ -476,6 +492,7 @@ def tracks(ev: Evidence) -> Result:
 
 @check("audio.mix")
 @needs_recording
+@_needs_tracks
 def mix(ev: Evidence) -> Result:
     found = ev.tones[1]
     want = set(TRACK_ROLES.values())
@@ -492,19 +509,32 @@ def mix(ev: Evidence) -> Result:
 def continuity(ev: Evidence) -> Result:
     """No dropouts: every Track's pulses keep their period, and only the first and last can be cut. In the
     VM a host stall makes every playback stream underrun at once; up to `audio_glitches` per Track warn.
-    A Track whose source (fakeapp) reported underruns of its own only warns: the gap was in what it played."""
+    A Track whose source (fakeapp) reported underruns of its own only warns: the gap was in what it played.
+
+    For a recorder without the four Tracks, the Mix is judged instead: the pulses of everything that plays on
+    the default output (the mic doesn't)."""
     worst, d = 0, {}
     excused = {r: n for r, n in ev.notes.get("fixture_underruns", {}).items() if n}
-    for k, role in TRACK_ROLES.items():
+    if _unwritten(ev):
+        sources = {role: (1, role) for role in TRACK_ROLES.values() if role != "mic"}
+    else:
+        sources = {STREAMS[k]: (k, role) for k, role in TRACK_ROLES.items()}
+    roles, absent = {}, []
+    for name, (k, role) in sources.items():
         t = ev.tones[k].get(role)
         if t is None:
+            if k == 1:
+                absent.append(role)
             continue  # audio.tracks reports it
         glitches = t.bad_intervals + max(t.partial - 2, 0)
         if role not in excused:
             worst = max(worst, glitches)
-        d[STREAMS[k]] = {"pulses": len(t.onsets_ms), "bad_intervals": t.bad_intervals, "partial": t.partial,
-                         "at_s": [round(float(t.onsets_ms[i]) / 1000, 2) for i in
-                                  np.flatnonzero(np.abs(np.diff(t.onsets_ms) - 1000) > 2)][:10]}  # fmt: skip
+        roles[name] = role
+        d[name] = {"pulses": len(t.onsets_ms), "bad_intervals": t.bad_intervals, "partial": t.partial,
+                   "at_s": [round(float(t.onsets_ms[i]) / 1000, 2) for i in
+                            np.flatnonzero(np.abs(np.diff(t.onsets_ms) - 1000) > 2)][:10]}  # fmt: skip
+    if absent:
+        return fail(f"the Mix lacks the {', '.join(absent)} tone", **d)
     glitchy = {n: x for n, x in d.items() if x["bad_intervals"] or x["partial"] > 2}
     lines = [f"{n}: {x['bad_intervals']} irregular intervals, {x['partial']} cut pulses" for n, x in glitchy.items()]
     load = ev.notes.get("host_load")
@@ -516,24 +546,25 @@ def continuity(ev: Evidence) -> Result:
         why = []
         if worst:
             why.append(f"within {ev.expect.audio_glitches} per Track")
-        if excused.keys() & {TRACK_ROLES[k] for k, n in STREAMS.items() if n in glitchy}:
+        if excused.keys() & {roles[n] for n in glitchy}:
             why.append(f"fakeapp itself underran: {excused}")
         return warn("; ".join(lines) + f" ({'; '.join(why)}; host load {load})", **d)
-    return ok("no dropouts in any Track", **d)
+    return ok(f"no dropouts in {'the Mix' if _unwritten(ev) else 'any Track'}", **d)
 
 
 @check("av.sync")
 @needs_recording
 def sync(ev: Evidence) -> Result:
-    """Picture and Game track agree on the game's clock.
+    """Picture and Game track agree on the game's clock (the Mix, for a recorder without the Tracks).
 
     Each footage frame shows the game time it was rendered at, so the video says which game time plays at
     footage time t (median over frames). The Game track's pulses say the same for the sound (where the game's
     t = 0 falls, mod the pulse period). The difference is the A/V offset: positive means the sound lags."""
     s = _steps(ev)
-    game = ev.tones[2].get("game")
+    k = 1 if _unwritten(ev) else 2
+    game = ev.tones[k].get("game")
     if s is None or game is None or game.phase_ms is None:
-        return skip("needs decodable video and the game tone in the Game track")
+        return skip(f"needs decodable video and the game tone in the {STREAMS[k]} track")
     t, game_ms, frame = s
     first = np.concatenate([[True], np.diff(frame) > 0])  # the first footage frame showing each game frame
     video_offset = float(np.median(game_ms[first] - t[first] * 1000))  # game time - footage time

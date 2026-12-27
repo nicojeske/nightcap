@@ -1,0 +1,6 @@
+# The FFmpeg Nightcap links and ships: BtbN's shared GPL build of n7.1, the last monthly that has it.
+# One pin for CI (ci/Dockerfile), local builds and e2e (scripts/fetch-ffmpeg). Hashes are copied from the
+# release's checksums.sha256. Lines: <platform> <sha256> <file>.
+base https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10
+linux64 df7e15a2d2fe0ee15ae36e0e3b83596dd088ee0a0767874241d9a54380df0add ffmpeg-n7.1.5-12-g1fdbca85aa-linux64-gpl-shared-7.1.tar.xz
+win64 3e61e96b44bce30f0fad9fc31955be7fe4d6690d6a5a2b65c62494e262f8369e ffmpeg-n7.1.5-12-g1fdbca85aa-win64-gpl-shared-7.1.zip

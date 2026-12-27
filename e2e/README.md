@@ -1,20 +1,20 @@
 # e2e: Nightcap's validation harness
 
-Runs on the Linux host only (Python via `uv`). It checks Nightcap end to end without disturbing the owner's desktop. The design is in "How is the validation environment set up?" (nicojeske/nightcap#9). The entry point is **`e2e/run`**; below it sit **the isolated Linux session**, **the Windows VM**, **fakeapp** (the synthetic game) and, until Nightcap exists, **the stand-in recorder** (`standin/`, see its README).
+Runs on the Linux host only (Python via `uv`). It checks Nightcap end to end without disturbing the owner's desktop. The design is in "How is the validation environment set up?" (nicojeske/nightcap#9). The entry point is **`e2e/run`**; below it sit **the isolated Linux session**, **the Windows VM**, **fakeapp** (the synthetic game) and **the stand-in recorder** (`standin/`, see its README), which takes Nightcap's place where Nightcap doesn't exist yet.
 
 Apart from them, **`e2e/overhead`** is the one script that does disturb the desktop: the real-desktop overhead run, on the owner's own Steam and games, only after asking.
 
 ## e2e/run
 
 ```
-e2e/run linux|windows|all [--duration S] [--fast] [--break B] [--soak] [--update-baseline] [--keep N] [--wait]
+e2e/run linux|windows|all [--duration S] [--fast] [--recorder R] [--break B] [--soak] [--update-baseline] [--keep N] [--wait]
 ```
 
 Linux takes about 2 minutes, Windows about 4 (most of it resuming the VM). The agent may run it at any time without asking: everything runs at idle priority, and a lock (`$NC_E2E_ROOT/run.lock`) allows one run at a time (`--wait` waits for it instead of giving up).
 
 **A run, per platform:**
 
-1. Build fakeapp and the recorder for the platform (the stand-in's pieces are fetched and built into the cache).
+1. Build fakeapp and the recorder for the platform (Nightcap is a release build of this repo, with the pinned FFmpeg of `scripts/fetch-ffmpeg`; the stand-in's pieces are fetched and built into the cache). The recorder is Nightcap on Linux and the stand-in on Windows; `--recorder standin` picks the stand-in on Linux, and so does `--break`.
 2. Start the isolated session (2560×1440 output) or resume the VM, and put fakeapp under the fake Steam library.
 3. Deliver the recorder. On Windows Nightcap installs silently, and `--fast` copies the bare binary instead. The stand-in has no installer, so it is always copied.
 4. Start it and wait until it's idle. On Linux it then idles 10 s (its idle numbers), and fakeapp runs 12 s with `NIGHTCAP_DISABLE=1` (frame times without the layer).
@@ -56,14 +56,14 @@ Decided in "How much overhead may Nightcap add, and how is it measured?" (nicoje
 
 ### Adding a recorder
 
-The stand-in's adapters (`standin.LinuxStandin`, `standin.WindowsStandin`) are what `run.py` drives. Nightcap gets adapters with the same methods:
+`run.py` drives a recorder through an adapter: `nightcap.LinuxNightcap`, `standin.LinuxStandin`, `standin.WindowsStandin`. A new one (Nightcap on Windows) has the same methods, and declares in `tracks` which of the Mix and the four Tracks it writes: the checks for Tracks it doesn't write skip, and `audio.continuity` and `av.sync` are then judged on the Mix.
 
 - `provision()`: build it on the host (Windows: cross-build, plus the installer).
 - `deliver(...)`: Linux: put it into the session HOME (and its Vulkan layer through `Session(layer=...)`, as an installer would). Windows: run the silent installer, or with `--fast` copy the bare binary.
 - `start(...)`, `wait_ready()`, `wait_recording()`, `wait_finished(n)`, `stop()`: start it with test-sized settings (the Buffer path and limits from a setting or an env var, never test-only behaviour), and watch it through what a user could see: `nightcap status` instead of the stand-in's status file, `nightcap quit` instead of its stop signal.
 - `pointer()`, `root()` / `pull_root()`, `evidence()`: where the footage is, and the recorder's own logs.
 
-Then pick the recorder in `run.py` (today it always uses the stand-in), give it a baseline, and recalibrate `EXPECT` only if Nightcap's own design calls for it (60 fps on Linux, say).
+Then pick the recorder in `run.py` (`recorder_name`), give it a baseline, and recalibrate `EXPECT` only if Nightcap's own design calls for it (60 fps on Linux, say).
 
 ### Adding a feature check
 
@@ -203,7 +203,7 @@ uv run pytest -m 'not session and not vm'   # neither
 uv run ruff check . && uv run ruff format --check .
 ```
 
-`test_run_unit.py` covers e2e/run's pure parts: reading a Recording, the checks on a small Recording made by ffmpeg and on stubbed footage (A/V sign, gaps against game stalls, the Tracks, VM glitches, the lead-in), the baseline comparison, pruning and the lock. `test_run_live.py` (marker `session`) runs `e2e/run linux` three times: the stand-in passes, and a stand-in with the Voice track dropped, or with frames dropped, fails exactly the checks that should catch it. On Windows, run `e2e/run windows [--break ...]` by hand.
+`test_run_unit.py` covers e2e/run's pure parts: reading a Recording, the checks on a small Recording made by ffmpeg and on stubbed footage (A/V sign, gaps against game stalls, the Tracks, VM glitches, the lead-in), the baseline comparison, pruning and the lock. `test_run_live.py` (marker `session`) runs `e2e/run linux` four times: Nightcap and the stand-in pass, and a stand-in with the Voice track dropped, or with frames dropped, fails exactly the checks that should catch it. `test_nightcap_live.py` (marker `session`) kills Nightcap's main process mid-Recording and finds no worker left. On Windows, run `e2e/run windows [--break ...]` by hand.
 
 `test_overhead_unit.py` covers the overhead run's pure parts: switching the recording setting in `localconfig.vdf`, the restore journal, the pass order, MangoHud's log, the budget, the condition checks and the virtual mouse's mapping. The run itself has no automated test: it needs the owner's desktop.
 

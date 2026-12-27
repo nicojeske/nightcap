@@ -246,6 +246,56 @@ def test_continuity_only_warns_when_fakeapp_itself_underran(tmp_path):
     assert checks.continuity(ev).status == "fail"
 
 
+# --- a recorder that writes only the Mix -------------------------------------------------------
+
+
+def mix_only(tmp_path, tones, **kw):
+    ev = stubbed(tmp_path, frames=kw.pop("frames", [0]), game_ms=kw.pop("game_ms", [0]), tones=tones)
+    ev.notes["tracks"] = ["mix"]
+    return ev
+
+
+def test_checks_for_tracks_the_recorder_doesnt_write_skip(tmp_path):
+    ev = mix_only(tmp_path, {1: {"game": tone("game")}, 2: {}, 3: {}, 4: {}, 5: {}})
+    assert checks.tracks(ev).status == "skip" and checks.mix(ev).status == "skip"
+
+
+def test_continuity_is_judged_on_the_mix_without_tracks(tmp_path):
+    # what plays on the default output is in its monitor; the mic isn't
+    heard = {r: tone(r) for r in ("game", "voice", "other")}
+    assert checks.continuity(mix_only(tmp_path, {1: heard})).status == "pass"
+    assert checks.continuity(mix_only(tmp_path, {1: heard | {"voice": tone("voice", bad=1)}})).status == "fail"
+    missing = checks.continuity(mix_only(tmp_path, {1: {"game": tone("game"), "other": tone("other")}}))
+    assert missing.status == "fail" and "voice" in missing.summary
+
+
+def test_av_sync_is_judged_against_the_mix_without_tracks(tmp_path):
+    n = 600
+    t_ms = np.arange(n) * 1000 / 60
+    ev = mix_only(tmp_path, {1: {"game": tone("game", 20.0)}}, frames=np.arange(n), game_ms=1000 + t_ms)
+    res = checks.sync(ev)
+    assert res.status == "pass" and res.details["audio_lag_ms"] == pytest.approx(20, abs=1)
+
+
+@pytest.mark.parametrize(
+    ("platform", "asked", "breaks", "want"),
+    [
+        ("linux", None, None, "nightcap"),
+        ("linux", "standin", None, "standin"),
+        ("linux", None, "drop-frames", "standin"),  # only the stand-in can be broken on purpose
+        ("windows", None, None, "standin"),  # Nightcap for Windows doesn't exist yet
+    ],
+)
+def test_recorder_choice(platform, asked, breaks, want):
+    assert R.recorder_name(platform, asked, breaks) == want
+
+
+@pytest.mark.parametrize(("platform", "breaks"), [("linux", "drop-frames"), ("windows", None)])
+def test_recorder_choice_refuses_what_cant_be(platform, breaks):
+    with pytest.raises(ValueError):
+        R.recorder_name(platform, "nightcap", breaks)
+
+
 def test_decodes_allows_a_short_blank_lead_in(tmp_path):
     ev = stubbed(tmp_path, frames=np.arange(100), game_ms=np.arange(100) * 16)
     codes = ev.video[1]
