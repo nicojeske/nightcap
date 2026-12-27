@@ -30,7 +30,7 @@ tauri = { version = "2.13", default-features = false, features = [
 ] }
 tauri-plugin-notification = "2.3"
 tauri-plugin-opener = "2"
-time = { version = "0.3", features = ["formatting", "macros"] }
+time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 notify-rust = "4.19"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -72,6 +72,7 @@ windows = { version = "0.62", features = [
   "Win32_System_WinRT",
   "Win32_System_WinRT_Direct3D11",
   "Win32_System_WinRT_Graphics_Capture",
+  "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ] }

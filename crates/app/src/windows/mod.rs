@@ -7,6 +7,7 @@ mod convert;
 pub mod daemon;
 mod display;
 mod frames;
+pub mod hotkey;
 mod procs;
 pub mod registry;
 mod session;

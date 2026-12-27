@@ -1,10 +1,12 @@
 //! What the running main process knows and shows: the Recording, the active warnings, and requests to
 //! open the window or to quit. The recorder writes it; the command line, the tray and the window read it.
 
-use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ipc::{Recording, Reply, Request, Server, Status};
+use crate::markers::Markers;
+use crate::markers::key::Hotkeys;
 use crate::warnings::Warnings;
 pub use crate::warnings::{
     Action, NO_NVENC, RESTARTED, Section, WORKER_FAILED, Warning, no_nvenc, restarted, worker_failed,
@@ -19,6 +21,8 @@ pub enum Event {
     Notify(Warning),
     /// Someone asked for the window.
     Open,
+    /// The Marker hotkey was pressed; false: it was ignored.
+    Marker(bool),
 }
 
 #[derive(Default)]
@@ -36,6 +40,10 @@ pub struct Hub {
     state: Mutex<State>,
     changed: Condvar,
     observer: OnceLock<Observer>,
+    markers: OnceLock<Arc<Markers>>,
+    hotkeys: OnceLock<Arc<Hotkeys>>,
+    /// When `nightcap marker` last came in, Unix milliseconds.
+    marker_command: Mutex<Option<u64>>,
 }
 
 impl Hub {
@@ -45,6 +53,12 @@ impl Hub {
             Request::Status => Reply::Status(self.status()),
             Request::Open => {
                 self.open();
+                Reply::Done
+            }
+            Request::Marker => {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+                *self.marker_command.lock().unwrap_or_else(PoisonError::into_inner) = Some(now.as_millis() as u64);
+                self.marker();
                 Reply::Done
             }
             Request::Quit => {
@@ -60,7 +74,7 @@ impl Hub {
     /// Calls `observer` for every event from now on (one observer: the shell). Warnings raised before are
     /// notified now.
     pub fn observe(&self, observer: impl Fn(Event) + Send + Sync + 'static) {
-        for warning in self.status().warnings {
+        for warning in self.status().warnings.into_iter().filter(|w| !w.quiet) {
             observer(Event::Notify(warning));
         }
         let _ = self.observer.set(Box::new(observer));
@@ -87,13 +101,47 @@ impl Hub {
         Status { recording, warnings: state.warnings.active().to_vec() }
     }
 
+    /// Where Markers go: told about every Recording from now on.
+    pub fn set_markers(&self, markers: Arc<Markers>) {
+        let _ = self.markers.set(markers);
+    }
+
+    /// The Marker hotkey was pressed (or its command ran).
+    pub fn marker(&self) {
+        let marked = self.markers.get().is_some_and(|m| m.press(SystemTime::now()));
+        self.emit(Event::Marker(marked));
+    }
+
+    pub fn last_marker_command(&self) -> Option<u64> {
+        *self.marker_command.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn set_hotkeys(&self, hotkeys: Arc<Hotkeys>) {
+        let _ = self.hotkeys.set(hotkeys);
+    }
+
+    pub fn hotkeys(&self) -> Option<&Arc<Hotkeys>> {
+        self.hotkeys.get()
+    }
+
+    /// Something the window shows changed outside the status.
+    pub fn changed(&self) {
+        self.emit(Event::Changed);
+    }
+
     pub fn recording_started(&self, appid: u32, game: &str) {
+        if let Some(markers) = self.markers.get() {
+            markers.recording_started(appid, SystemTime::now());
+        }
         self.state().recording = Some((appid, game.into(), Instant::now()));
         self.emit(Event::Changed);
     }
 
     pub fn recording_ended(&self) {
         if self.state().recording.take().is_some() {
+            if let Some(markers) = self.markers.get() {
+                markers.recording_ended(SystemTime::now());
+            }
             self.emit(Event::Changed);
         }
     }
@@ -101,7 +149,7 @@ impl Hub {
     /// Raises the warning of its cause. Only a cause that had none is notified.
     pub fn raise(&self, warning: Warning) {
         let new = self.state().warnings.raise(warning.clone());
-        if new {
+        if new && !warning.quiet {
             log::warn!("warning: {}. {}", warning.title, warning.body);
             self.emit(Event::Notify(warning));
         }
@@ -150,7 +198,6 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
 
     fn warning(id: &str) -> Warning {
         Warning::new(id, Section::Status, format!("{id} title"), "why")
@@ -230,6 +277,28 @@ mod tests {
         let Reply::Status(status) = crate::ipc::send(&endpoint, Request::Status).unwrap() else { panic!() };
         assert_eq!(status.warnings, [warning("disk")]);
         assert_eq!(crate::ipc::send(&endpoint, Request::Open).unwrap(), Reply::Done);
+    }
+
+    #[test]
+    fn a_quiet_warning_isnt_notified() {
+        let (hub, notified) = watched();
+        hub.raise(warning("marker").quiet());
+        assert!(notified.lock().unwrap().is_empty());
+        assert_eq!(ids(&hub), ["marker"]);
+    }
+
+    #[test]
+    fn a_marker_command_without_a_recording_is_ignored_but_remembered() {
+        let (hub, events) = (Hub::default(), Arc::new(Mutex::new(vec![])));
+        let seen = events.clone();
+        hub.observe(move |e| {
+            if let Event::Marker(marked) = e {
+                seen.lock().unwrap().push(marked);
+            }
+        });
+        assert_eq!(hub.last_marker_command(), None);
+        hub.marker();
+        assert_eq!(*events.lock().unwrap(), [false]);
     }
 
     #[test]

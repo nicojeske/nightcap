@@ -3,6 +3,7 @@ import { api, type SectionId, type State, type View } from "./api";
 import { dotted, SECTIONS } from "./model";
 import { AudioTracks } from "./sections/AudioTracks";
 import { Buffer } from "./sections/Buffer";
+import { MarkerHotkey } from "./sections/MarkerHotkey";
 import { Status } from "./sections/Status";
 import { Video } from "./sections/Video";
 
@@ -55,6 +56,8 @@ function section(view: View, state: State, go: (section: SectionId) => void) {
       return <Video />;
     case "audio":
       return <AudioTracks />;
+    case "marker":
+      return <MarkerHotkey />;
     case "buffer":
       return <Buffer root={state.root} />;
     default:
