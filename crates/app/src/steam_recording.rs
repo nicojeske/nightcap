@@ -44,10 +44,10 @@ impl Monitor {
             self.seen.insert(file, (stamp, config.records_in_background()));
         }
         if self.seen.values().any(|(_, on)| *on) {
-            // raising it again is no new notification
             let body = "Steam records your games in the background too, so your PC pays for two recorders. \
                         Turn Steam's recording off in Steam under Settings → Game Recording. Nightcap keeps \
                         recording meanwhile, and never changes Steam's settings.";
+            // only once: the hub tells the tray and the window of every raise
             if !hub.status().warnings.iter().any(|w| w.id == WARNING) {
                 hub.raise(Warning::new(WARNING, Section::Status, "Steam recording is still on", body));
             }
