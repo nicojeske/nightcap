@@ -21,16 +21,27 @@ pub fn steam_pid() -> Option<u32> {
     dword(ACTIVE_PROCESS, w!("pid")).filter(|&pid| pid != 0)
 }
 
+/// The Steam client's language (`english`, `german`, ...).
+pub fn language() -> Option<String> {
+    string(STEAM, w!("Language"))
+}
+
 /// Where Steam is installed.
 pub fn steam_path() -> Option<PathBuf> {
+    // Steam writes it with forward slashes
+    string(STEAM, w!("SteamPath")).map(|p| PathBuf::from(p.replace('/', r"\")))
+}
+
+/// A REG_SZ value that isn't empty.
+fn string(key: PCWSTR, name: PCWSTR) -> Option<String> {
     let mut buffer = [0u16; 1024];
     let mut bytes = size_of_val(&buffer) as u32;
     // SAFETY: the buffer and its size in bytes
     let r = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            STEAM,
-            w!("SteamPath"),
+            key,
+            name,
             RRF_RT_REG_SZ,
             None,
             Some(buffer.as_mut_ptr().cast()),
@@ -40,9 +51,8 @@ pub fn steam_path() -> Option<PathBuf> {
     if r.is_err() {
         return None;
     }
-    let path = String::from_utf16_lossy(&buffer[..(bytes as usize / 2).saturating_sub(1)]);
-    // Steam writes it with forward slashes
-    Some(PathBuf::from(path.replace('/', r"\"))).filter(|p| !p.as_os_str().is_empty())
+    let value = String::from_utf16_lossy(&buffer[..(bytes as usize / 2).saturating_sub(1)]);
+    Some(value).filter(|v| !v.is_empty())
 }
 
 fn dword(key: PCWSTR, name: PCWSTR) -> Option<u32> {

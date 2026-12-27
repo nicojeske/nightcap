@@ -5,5 +5,5 @@ pub mod info;
 pub mod mpd;
 pub mod muxer;
 #[cfg(test)]
-mod test_contract;
+pub(crate) mod test_contract;
 pub mod writer;

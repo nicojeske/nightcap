@@ -38,6 +38,9 @@ main { flex: 1; overflow: auto; padding: 18px 22px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { display: inline-flex; align-items: center; gap: 4px; background: #33333b; border: 1px solid #4a4a55; border-radius: 999px; padding: 1px 4px 1px 10px; font-size: 13px; }
 .chip button { background: none; border: none; padding: 0 4px; }
+.capture { min-width: 220px; text-align: left; }
+.capture.listening { border-color: #3d6fe0; }
+.command { user-select: text; word-break: break-all; }
 .chip.add { padding: 1px 10px; color: #7aa7ff; }
 .picker { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; padding: 8px; background: #1d1d22; border-radius: 6px; }
 .picker .muted:first-child { flex-basis: 100%; }
