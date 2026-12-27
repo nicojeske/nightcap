@@ -36,8 +36,9 @@ pub struct Script {
     pub windowed: bool,
     /// A small helper window first, which stays; the game window opens this long after.
     pub helper_s: Option<f64>,
-    /// No picture to record for this long: on Linux a window drawn with OpenGL (then a Vulkan one), on
-    /// Windows black frames.
+    /// No picture to record for this long: on Linux a window nothing is presented to with Vulkan (as a game
+    /// that renders otherwise has; X11 only, a Wayland window with nothing drawn isn't shown), on Windows
+    /// black frames.
     pub no_picture_s: Option<f64>,
     /// Minimized, with nothing drawn, from here for this long.
     pub minimize_at_s: Option<f64>,
@@ -73,9 +74,8 @@ struct Gpu {
 }
 
 impl Gpu {
-    fn new(el: &ActiveEventLoop, window: Arc<Window>, backends: wgpu::Backends) -> Result<Self> {
-        let display = Box::new(el.owned_display_handle());
-        let mut desc = wgpu::InstanceDescriptor::new_with_display_handle_from_env(display);
+    fn new(window: Arc<Window>, backends: wgpu::Backends) -> Result<Self> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         desc.backends = backends;
         let instance = wgpu::Instance::new(desc);
         let surface = instance.create_surface(window.clone())?;
@@ -210,8 +210,8 @@ struct App {
     helper: Option<Gpu>,
     /// The game window has been opened (and may be closed again).
     opened: bool,
-    /// The window draws with OpenGL, where no Vulkan layer sees it.
-    gl: bool,
+    /// The window nothing is drawn to yet, where no Vulkan layer sees one.
+    bare: Option<Arc<Window>>,
     minimized: bool,
     launched: Option<std::process::Child>,
     error: Option<anyhow::Error>,
@@ -227,24 +227,26 @@ impl App {
         el.exit();
     }
 
-    fn open(&self, el: &ActiveEventLoop, size: (u32, u32), decorated: bool, gl: bool) -> Result<Gpu> {
+    fn window(&self, el: &ActiveEventLoop, size: (u32, u32), decorated: bool) -> Result<Arc<Window>> {
         let attrs = Window::default_attributes()
             .with_title(&self.cfg.title)
             .with_inner_size(PhysicalSize::new(size.0, size.1))
             .with_resizable(false)
             // borderless, like most games: the window is exactly `size`
             .with_decorations(decorated);
-        let window = Arc::new(el.create_window(attrs).context("create window")?);
-        let backends = if gl { wgpu::Backends::GL } else { self.cfg.backend.unwrap_or(default_backends()) };
-        let gpu = Gpu::new(el, window, backends)?;
+        Ok(Arc::new(el.create_window(attrs).context("create window")?))
+    }
+
+    fn open(&self, el: &ActiveEventLoop, size: (u32, u32), decorated: bool) -> Result<Gpu> {
+        let window = self.window(el, size, decorated)?;
+        let gpu = Gpu::new(window, self.cfg.backend.unwrap_or(default_backends()))?;
         let s = gpu.window.inner_size();
         eprintln!("fakeapp: window {}x{}", s.width, s.height);
         Ok(gpu)
     }
 
     fn open_game(&mut self, el: &ActiveEventLoop) -> Result<()> {
-        let gl = self.gl;
-        let gpu = self.open(el, self.cfg.size, self.cfg.script.windowed, gl)?;
+        let gpu = self.open(el, self.cfg.size, self.cfg.script.windowed)?;
         // a game comes to the front
         gpu.window.focus_window();
         self.gpu = Some(gpu);
@@ -256,13 +258,9 @@ impl App {
     /// Does what the script says at this time. True while the game window draws nothing.
     fn play_script(&mut self, el: &ActiveEventLoop, elapsed: f64) -> Result<bool> {
         let script = self.cfg.script.clone();
-        if !self.opened && script.helper_s.is_none_or(|s| elapsed >= s) {
-            self.open_game(el)?;
-        }
-        if self.gl && script.no_picture_s.is_none_or(|s| elapsed >= s) {
-            eprintln!("fakeapp: drawing with Vulkan from now on");
-            self.gl = false;
-            self.gpu = None;
+        let waiting = cfg!(target_os = "linux") && script.no_picture_s.is_some_and(|s| elapsed < s);
+        if !self.opened && !waiting && script.helper_s.is_none_or(|s| elapsed >= s) {
+            self.bare = None;
             self.open_game(el)?;
         }
         if script.drop_window_at_s.is_some_and(|at| elapsed >= at) && self.gpu.take().is_some() {
@@ -341,12 +339,15 @@ impl App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.opened || self.helper.is_some() {
+        if self.opened || self.helper.is_some() || self.bare.is_some() {
             return;
         }
-        let made = match self.cfg.script.helper_s {
-            Some(_) => self.open(el, HELPER, false, false).map(|helper| self.helper = Some(helper)),
-            None => self.open_game(el),
+        let made = if self.cfg.script.helper_s.is_some() {
+            self.open(el, HELPER, false).map(|helper| self.helper = Some(helper))
+        } else if cfg!(target_os = "linux") && self.cfg.script.no_picture_s.is_some() {
+            self.window(el, self.cfg.size, false).map(|window| self.bare = Some(window))
+        } else {
+            self.open_game(el)
         };
         if let Err(e) = made {
             self.fail(el, e);
@@ -362,6 +363,14 @@ impl ApplicationHandler for App {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        // With two windows, NVIDIA's driver crashes while tearing the surfaces down: the process ends anyway
+        if self.helper.is_some() {
+            std::mem::forget(self.helper.take());
+            std::mem::forget(self.gpu.take());
         }
     }
 
@@ -388,13 +397,12 @@ pub fn run(cfg: Config) -> Result<u32> {
     };
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let gl = cfg!(target_os = "linux") && cfg.script.no_picture_s.is_some();
     let mut app = App {
         cfg,
         gpu: None,
         helper: None,
         opened: false,
-        gl,
+        bare: None,
         minimized: false,
         launched: None,
         error: None,
