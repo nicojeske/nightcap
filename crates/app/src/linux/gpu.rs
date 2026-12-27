@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, bail};
 use ffmpeg_next as ffmpeg;
 use ffmpeg_next::ffi;
 
-use super::protocol::Msg;
+use super::protocol::{Msg, SLOTS};
 
 type EglDisplay = *mut c_void;
 type EglDevice = *mut c_void;
@@ -199,38 +199,36 @@ impl Gpu {
         out
     }
 
-    /// Takes the game's shared image (`texture` describes it, `fd` is its dmabuf) and makes the encoder
-    /// frames of its size.
-    pub fn import(&self, texture: &Msg, fd: i32) -> Result<Image<'_>> {
-        let (width, height) = (texture.width as i32, texture.height as i32);
+    /// Makes what the frames of the game's shared images of this size need: a plain texture to take them
+    /// into, and the encoder frames. The images themselves are bound slot by slot.
+    pub fn image(&self, width: u32, height: u32) -> Result<Image<'_>> {
         let mut image = Image {
             gpu: self,
-            width: texture.width,
-            height: texture.height,
-            egl_image: null_mut(),
-            textures: [0; 2],
-            framebuffers: [0; 2],
+            width,
+            height,
+            sources: [Source { egl_image: null_mut(), texture: 0, framebuffer: 0 }; SLOTS],
+            texture: 0,
+            framebuffer: 0,
             resource: null_mut(),
             frames: null_mut(),
         };
+        let (width, height) = (width as i32, height as i32);
         // SAFETY: the GL context is current on this thread; the objects are freed by Image's drop
         unsafe {
-            (self.gl.gen_textures)(1, &mut image.textures[1]);
-            (self.gl.gen_framebuffers)(2, image.framebuffers.as_mut_ptr());
-            let plain = image.textures[1];
+            (self.gl.gen_textures)(1, &mut image.texture);
+            (self.gl.gen_framebuffers)(1, &mut image.framebuffer);
+            let plain = image.texture;
             (self.gl.bind_texture)(GL_TEXTURE_2D, plain);
             (self.gl.tex_image)(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, null());
-            let draw = image.framebuffers[1];
-            (self.gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, draw);
+            (self.gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, image.framebuffer);
             (self.gl.framebuffer_texture)(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, plain, 0);
         }
-        image.bind_source(texture, fd)?;
         self.with_cuda(|| {
             // SAFETY: a plain 2D texture of this context
             let r = unsafe {
                 (self.cuda.register_image)(
                     &mut image.resource,
-                    image.textures[1],
+                    image.texture,
                     GL_TEXTURE_2D,
                     CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY,
                 )
@@ -322,15 +320,24 @@ unsafe fn create_context(egl: &Egl, display: EglDisplay) -> *mut c_void {
     unsafe { (egl.create_context)(display, null(), null(), null()) }
 }
 
-/// The game's shared image on the GPU, and the encoder frames of its size.
+/// One shared image of the ring, imported.
+#[derive(Clone, Copy)]
+struct Source {
+    egl_image: EglImage,
+    texture: u32,
+    framebuffer: u32,
+}
+
+/// The game's shared images on the GPU, the texture the latest taken one is in, and the encoder frames of
+/// their size.
 pub struct Image<'a> {
     gpu: &'a Gpu,
     pub width: u32,
     pub height: u32,
-    egl_image: EglImage,
-    /// The imported texture, and the plain one the frames are copied from.
-    textures: [u32; 2],
-    framebuffers: [u32; 2],
+    sources: [Source; SLOTS],
+    /// The plain texture the frames are copied from.
+    texture: u32,
+    framebuffer: u32,
     resource: *mut c_void,
     frames: *mut ffi::AVBufferRef,
 }
@@ -341,23 +348,14 @@ impl Image<'_> {
         self.frames
     }
 
-    /// Replaces the shared image with another of the same size (the game made its swapchain anew). The last
+    /// Imports the dmabuf `texture` describes as the image of its slot, in place of the one there. The last
     /// taken content stays.
-    pub fn replace(&mut self, texture: &Msg, fd: i32) -> Result<()> {
-        // SAFETY: our texture and image; zero names and null handles are ignored
-        unsafe {
-            (self.gpu.gl.delete_textures)(1, &self.textures[0]);
-            if !self.egl_image.is_null() {
-                (self.gpu.egl.destroy_image)(self.gpu.display, self.egl_image);
-                self.egl_image = null_mut();
-            }
-        }
-        self.bind_source(texture, fd)
-    }
-
-    /// Imports the dmabuf as the texture `take` reads.
-    fn bind_source(&mut self, texture: &Msg, fd: i32) -> Result<()> {
+    pub fn bind(&mut self, texture: &Msg, fd: i32) -> Result<()> {
         let gpu = self.gpu;
+        let Some(source) = self.sources.get_mut(texture.slot as usize) else {
+            bail!("no slot {}", texture.slot);
+        };
+        release(gpu, source);
         let attributes = [
             EGL_WIDTH,
             texture.width as isize,
@@ -379,17 +377,17 @@ impl Image<'_> {
         ];
         // SAFETY: the GL context is current on this thread; the objects are freed by Image's drop
         unsafe {
-            self.egl_image =
+            source.egl_image =
                 (gpu.egl.create_image)(gpu.display, null(), EGL_LINUX_DMA_BUF_EXT, null(), attributes.as_ptr());
-            if self.egl_image.is_null() {
+            if source.egl_image.is_null() {
                 bail!("EGL can't import the game's image");
             }
-            (gpu.gl.gen_textures)(1, &mut self.textures[0]);
-            let source = self.textures[0];
-            (gpu.gl.bind_texture)(GL_TEXTURE_2D, source);
-            (gpu.gl.image_target_texture)(GL_TEXTURE_2D, self.egl_image);
-            (gpu.gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, self.framebuffers[0]);
-            (gpu.gl.framebuffer_texture)(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source, 0);
+            (gpu.gl.gen_textures)(1, &mut source.texture);
+            (gpu.gl.gen_framebuffers)(1, &mut source.framebuffer);
+            (gpu.gl.bind_texture)(GL_TEXTURE_2D, source.texture);
+            (gpu.gl.image_target_texture)(GL_TEXTURE_2D, source.egl_image);
+            (gpu.gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, source.framebuffer);
+            (gpu.gl.framebuffer_texture)(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source.texture, 0);
             let error = (gpu.gl.get_error)();
             if error != 0 {
                 bail!("GL can't use the game's image (error {error:#x})");
@@ -398,14 +396,20 @@ impl Image<'_> {
         Ok(())
     }
 
-    /// Takes the shared image's current content; the game may write it again afterwards.
-    pub fn take(&self) {
+    /// Takes the current content of the image in `slot`; the game may write it again afterwards.
+    pub fn take(&self, slot: usize) -> Result<()> {
+        let Some(source) = self.sources.get(slot).filter(|s| !s.egl_image.is_null()) else {
+            bail!("a frame before its image");
+        };
         let (w, h) = (self.width as i32, self.height as i32);
-        // SAFETY: the framebuffers are bound and complete
+        // SAFETY: the framebuffers are complete
         unsafe {
+            (self.gpu.gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, source.framebuffer);
+            (self.gpu.gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, self.framebuffer);
             (self.gpu.gl.blit)(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
             (self.gpu.gl.finish)();
         }
+        Ok(())
     }
 
     /// The last taken content as an encoder frame.
@@ -466,14 +470,26 @@ impl Drop for Image<'_> {
                 cu(unsafe { (gpu.cuda.unregister)(resource) }, "unregistering the texture")
             });
         }
+        for source in &mut self.sources {
+            release(gpu, source);
+        }
         // SAFETY: our objects; zero names and null handles are ignored
         unsafe {
             ffi::av_buffer_unref(&mut self.frames);
-            (gpu.gl.delete_framebuffers)(2, self.framebuffers.as_ptr());
-            (gpu.gl.delete_textures)(2, self.textures.as_ptr());
-            if !self.egl_image.is_null() {
-                (gpu.egl.destroy_image)(gpu.display, self.egl_image);
-            }
+            (gpu.gl.delete_framebuffers)(1, &self.framebuffer);
+            (gpu.gl.delete_textures)(1, &self.texture);
         }
     }
+}
+
+fn release(gpu: &Gpu, source: &mut Source) {
+    // SAFETY: our objects; zero names and null handles are ignored
+    unsafe {
+        (gpu.gl.delete_framebuffers)(1, &source.framebuffer);
+        (gpu.gl.delete_textures)(1, &source.texture);
+        if !source.egl_image.is_null() {
+            (gpu.egl.destroy_image)(gpu.display, source.egl_image);
+        }
+    }
+    *source = Source { egl_image: null_mut(), texture: 0, framebuffer: 0 };
 }

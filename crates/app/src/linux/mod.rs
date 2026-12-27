@@ -6,16 +6,11 @@ pub mod daemon;
 mod gpu;
 pub mod layer;
 pub mod procs;
+mod ring;
 mod routing;
 pub mod worker;
 
 #[path = "../../../layer/src/protocol.rs"]
 pub mod protocol;
 
-/// `CLOCK_MONOTONIC` in microseconds.
-pub fn now_us() -> i64 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: writes into the timespec
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
-    ts.tv_sec * 1_000_000 + ts.tv_nsec / 1000
-}
+pub use protocol::now_us;

@@ -1,7 +1,7 @@
 //! Nightcap's implicit Vulkan layer (ADR 0001): in a Game's process (one with `SteamAppId`), it connects to
-//! Nightcap and, when asked for a frame, copies the next presented image into one shared as a dmabuf, and
-//! hands Nightcap a sync fd that says when the copy is done. Everywhere else, and while Nightcap isn't
-//! running, it only forwards calls.
+//! Nightcap and, for each frame Nightcap asks for, copies a presented image into one of a ring of images shared
+//! as dmabufs, and hands Nightcap a sync fd that says when the copy is done. Everywhere else, and while
+//! Nightcap isn't running, it only forwards calls.
 //!
 //! It is loaded into games inside the Steam runtime container, so it is `no_std` and links nothing but libc.
 
@@ -28,7 +28,7 @@ use vulkanalia_sys as vk;
 use vulkanalia_sys::Handle;
 use vulkanalia_sys::layer::{LayerDeviceCreateInfo, LayerFunction, LayerInstanceCreateInfo, NegotiateLayerInterface};
 
-use capture::{Capture, Gpu};
+use capture::{Capture, Gpu, Target};
 use link::Link;
 use next::{Destroyers, DeviceData, InstanceData, Swapchain};
 use runtime::Mutex;
@@ -597,9 +597,11 @@ impl State {
             *target = Some(s.handle);
         }
         let index = presented.iter().position(|&s| Some(s) == *target)?;
-        if !link.poll(&gpu.uuid) || !link.requested {
+        if !link.poll(&gpu.uuid) {
             return None;
         }
+        let now = protocol::now_us();
+        let slot = link.requests.due(now)?;
         let swapchain = device.swapchains.iter().find(|s| Some(s.handle) == *target)?;
         if capture.as_ref().is_none_or(|c| c.swapchain != swapchain.handle) {
             if let Some(old) = capture.take()
@@ -609,7 +611,7 @@ impl State {
             }
             let family = device.queues.iter().find(|q| q.0 == queue).map(|q| q.1)?;
             *capture = Capture::new(gpu, swapchain, family);
-            link.texture_sent = false;
+            link.textures_sent = 0;
         }
         let capture = capture.as_mut()?;
         let image = indices[index] as usize;
@@ -623,6 +625,12 @@ impl State {
         };
         let source = *swapchain.images.get(image)?;
         // SAFETY: we are inside the present of this image on this queue
-        unsafe { capture.copy(gpu, queue, source, image, waits, link) }
+        let copied =
+            unsafe { capture.copy(gpu, queue, (source, image), waits, Target { slot, presented_us: now }, link) };
+        if copied.is_none() {
+            // later, so that one image that can't be made doesn't hold up the others
+            link.requests.add(slot as u32, now + 100_000);
+        }
+        copied
     }
 }

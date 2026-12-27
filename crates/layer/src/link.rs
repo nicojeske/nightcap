@@ -1,21 +1,21 @@
 //! The layer's side of the socket to Nightcap: it tries once a second while Nightcap isn't there, and never
 //! blocks the game.
 
-use crate::protocol::{self, Msg, Received};
+use crate::protocol::{self, Msg, Received, Requests};
 
 pub struct Link {
     socket: i32,
-    /// When it last tried to connect, in ns of the monotonic clock.
+    /// When it last tried to connect (`protocol::now_us`).
     tried: i64,
-    /// Nightcap asked for a frame and hasn't got one yet.
-    pub requested: bool,
-    /// Nightcap has the current shared image.
-    pub texture_sent: bool,
+    /// The frames Nightcap asked for and hasn't got yet.
+    pub requests: Requests,
+    /// A bit per slot: Nightcap has its current shared image.
+    pub textures_sent: u32,
 }
 
 impl Link {
     pub const fn new() -> Link {
-        Link { socket: -1, tried: 0, requested: false, texture_sent: false }
+        Link { socket: -1, tried: 0, requests: Requests::new(), textures_sent: 0 }
     }
 
     /// Connects if it is time to, reads what Nightcap said; true while connected.
@@ -32,7 +32,7 @@ impl Link {
                         unsafe { libc::close(fd) };
                     }
                     if msg.kind == protocol::REQUEST {
-                        self.requested = true;
+                        self.requests.add(msg.slot, msg.time_us);
                     }
                 }
                 Received::Closed => {
@@ -50,13 +50,8 @@ impl Link {
     }
 
     fn connect(&mut self, device_uuid: &[u8; 16]) -> bool {
-        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: writes into the timespec
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
-        // the casts widen on 32-bit targets
-        #[allow(clippy::unnecessary_cast)]
-        let now = now.tv_sec as i64 * 1_000_000_000 + now.tv_nsec as i64;
-        if self.tried != 0 && now - self.tried < 1_000_000_000 {
+        let now = protocol::now_us();
+        if self.tried != 0 && now - self.tried < 1_000_000 {
             return false;
         }
         self.tried = now;
@@ -74,8 +69,8 @@ impl Link {
             }
             self.socket = socket;
         }
-        self.requested = false;
-        self.texture_sent = false;
+        self.requests = Requests::new();
+        self.textures_sent = 0;
         let mut hello = Msg::new(protocol::HELLO);
         // SAFETY: getpid never fails
         hello.pid = unsafe { libc::getpid() } as u32;
@@ -92,7 +87,7 @@ impl Link {
         // SAFETY: our socket
         unsafe { libc::close(self.socket) };
         self.socket = -1;
-        self.requested = false;
-        self.texture_sent = false;
+        self.requests = Requests::new();
+        self.textures_sent = 0;
     }
 }
