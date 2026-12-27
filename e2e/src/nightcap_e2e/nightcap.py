@@ -87,6 +87,10 @@ class LinuxNightcap:
         except ValueError:
             return {}
 
+    def skip(self) -> str:
+        """`nightcap skip`: the tray's "Don't record <Game>"."""
+        return self.s.run(self.exe, "skip", check=False, capture_output=True, text=True).stdout.strip()
+
     def _wait(self, what: str, done, timeout: float) -> None:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -201,6 +205,10 @@ class WindowsNightcap:
             return json.loads(r.stdout) if r.returncode == 0 else {}
         except ValueError:
             return {}
+
+    def skip(self) -> str:
+        """`nightcap skip`: the tray's "Don't record <Game>"."""
+        return self.vm.ps(f"& '{self.exe}' skip", check=False).stdout.strip()
 
     def _wait(self, what: str, done, timeout: float) -> None:
         deadline = time.monotonic() + timeout

@@ -87,6 +87,17 @@ def acf(game: FakeGame) -> str:
     )
 
 
+def localconfig(record_mode: str) -> str:
+    """An account's localconfig.vdf, as far as Nightcap reads it. `record_mode` is Steam's
+    BackgroundRecordMode: "0" off, "1" record in the background, "2" record manually."""
+    return (
+        '"UserLocalConfigStore"\n{\n'
+        '\t"GameRecording"\n\t{\n'
+        f'\t\t"BackgroundRecordMode"\t\t"{record_mode}"\n'
+        "\t}\n}\n"
+    )
+
+
 def libraryfolders(steam: str, games: list[FakeGame]) -> str:
     """`steam` is the library path as Steam writes it (on Windows with doubled backslashes)."""
     apps = "".join(f'\t\t\t"{g.appid}"\t\t"0"\n' for g in games)
