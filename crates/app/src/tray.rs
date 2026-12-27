@@ -28,12 +28,13 @@ pub fn tray(status: &Status) -> Tray {
         None => "Waiting for a game".into(),
     };
     let warnings: Vec<_> = status.warnings.iter().map(|w| (w.id.clone(), format!("⚠ {}", w.title))).collect();
-    let icon = match (status.warnings.first(), &status.recording) {
+    let loud = status.warnings.iter().find(|w| !w.quiet);
+    let icon = match (loud, &status.recording) {
         (Some(_), _) => Icon::Warning,
         (None, Some(_)) => Icon::Recording,
         (None, None) => Icon::Idle,
     };
-    let tooltip = status.warnings.first().map_or_else(|| status_line.clone(), |w| w.title.clone());
+    let tooltip = loud.map_or_else(|| status_line.clone(), |w| w.title.clone());
     Tray { icon, tooltip, status_line, warnings }
 }
 
@@ -71,6 +72,14 @@ mod tests {
         assert_eq!(t.tooltip, "● Recording Portal 2 · 1 h 12 min");
         let t = tray(&Status { recording: recording(59), warnings: vec![] });
         assert_eq!(t.status_line, "● Recording Portal 2 · 0 min");
+    }
+
+    #[test]
+    fn a_quiet_warning_is_only_a_menu_line() {
+        let warnings = vec![Warning::new("marker", Section::Marker, "Marker hotkey not set", "").quiet()];
+        let t = tray(&Status { recording: None, warnings });
+        assert_eq!((t.icon, t.tooltip.as_str()), (Icon::Idle, "Waiting for a game"));
+        assert_eq!(t.warnings, [("marker".to_string(), "⚠ Marker hotkey not set".to_string())]);
     }
 
     #[test]

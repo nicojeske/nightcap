@@ -6,9 +6,10 @@ pub mod daemon;
 pub mod devices;
 mod gpu;
 pub mod layer;
+pub mod portal;
 pub mod procs;
 mod ring;
-mod routing;
+pub mod routing;
 pub mod worker;
 
 /// Exits successfully if `av1_nvenc` opens on this PC.
