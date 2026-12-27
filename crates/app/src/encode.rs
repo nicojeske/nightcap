@@ -41,7 +41,8 @@ impl VideoEncoder {
 
     /// A software encoder over YUV420P frames, for tests and the e2e-only CPU build.
     pub fn open_software(name: &str, settings: VideoSettings) -> Result<Self> {
-        let options = [("preset", "ultrafast"), ("x265-params", "log-level=error:scenecut=0")];
+        // no extra keyframes at scene cuts: chunks are cut at the keyframes (x264 and x265 take their own option)
+        let options = [("preset", "ultrafast"), ("sc_threshold", "0"), ("x265-params", "log-level=error:scenecut=0")];
         Self::open(name, settings, ffmpeg::format::Pixel::YUV420P, None, &options)
     }
 

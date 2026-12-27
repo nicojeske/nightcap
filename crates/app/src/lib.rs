@@ -16,3 +16,5 @@ pub mod shell;
 pub mod steam;
 pub mod tray;
 pub mod warnings;
+#[cfg(windows)]
+pub mod windows;

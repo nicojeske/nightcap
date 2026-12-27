@@ -63,33 +63,46 @@ fn old_layer(appid: u32) -> String {
     format!("old-layer:{appid}")
 }
 
-/// Records until the hub is told to quit, or a signal.
-pub fn run(paths: Paths, hub: &Hub) -> Result<()> {
+/// A recorder that is ready for Games, and doesn't record yet.
+pub struct Recorder {
+    paths: Paths,
+    listener: OwnedFd,
+}
+
+/// Installs the layer and makes the root.
+pub fn prepare(paths: Paths) -> Result<Recorder> {
     let listener = listen()?;
     install_layer(&paths);
     std::fs::create_dir_all(&paths.root).with_context(|| format!("creating {}", paths.root.display()))?;
     paths.write_pointer()?;
-    stop_on_signals();
+    Ok(Recorder { paths, listener })
+}
 
-    log::info!("waiting for a Game; recording into {}", paths.root.display());
-    let mut daemon = Daemon {
-        hub,
-        paths,
-        listener,
-        scanner: Scanner::default(),
-        launches: vec![],
-        scanned: Instant::now() - Duration::from_secs(1),
-        clients: vec![],
-        worker: None,
-        failed: HashSet::new(),
-        outdated: HashSet::new(),
-    };
-    while !stopping() && !hub.quitting() {
-        thread::sleep(Duration::from_millis(200));
-        daemon.tick();
+impl Recorder {
+    /// Records until the hub is told to quit, or a signal.
+    pub fn run(self, hub: &Hub) -> Result<()> {
+        let Recorder { paths, listener } = self;
+        stop_on_signals();
+        log::info!("waiting for a Game; recording into {}", paths.root.display());
+        let mut daemon = Daemon {
+            hub,
+            paths,
+            listener,
+            scanner: Scanner::default(),
+            launches: vec![],
+            scanned: Instant::now() - Duration::from_secs(1),
+            clients: vec![],
+            worker: None,
+            failed: HashSet::new(),
+            outdated: HashSet::new(),
+        };
+        while !stopping() && !hub.quitting() {
+            thread::sleep(Duration::from_millis(200));
+            daemon.tick();
+        }
+        daemon.stop();
+        Ok(())
     }
-    daemon.stop();
-    Ok(())
 }
 
 impl Daemon<'_> {

@@ -86,6 +86,9 @@ steps:
       FFMPEG_DIR: /opt/ffmpeg/win64
     commands:
       - cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu --frozen -- -D warnings
+      # the e2e build's libx264 path (the VM has no GPU), which the default build leaves out
+      - cargo clippy -p nightcap --all-targets --target x86_64-pc-windows-gnu --features nightcap/e2e-cpu-encoder
+        --frozen -- -D warnings
       - cargo build --workspace --target x86_64-pc-windows-gnu --frozen
     backend_options: *big
 

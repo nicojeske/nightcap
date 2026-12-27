@@ -10,6 +10,10 @@ use clap::{Parser, Subcommand};
 use nightcap::config::Paths;
 use nightcap::hub::Hub;
 use nightcap::ipc::{self, Endpoint, Reply, Request, Server};
+#[cfg(target_os = "linux")]
+use nightcap::linux::daemon;
+#[cfg(windows)]
+use nightcap::windows::daemon;
 use nightcap::{logfile, shell};
 
 /// Records your Steam games in the background.
@@ -40,9 +44,15 @@ enum Command {
         #[arg(long)]
         game: String,
         /// The UUID of the GPU the Game renders on, in hex
+        #[cfg(target_os = "linux")]
         #[arg(long)]
         gpu: String,
-        /// The Game's reaper process (Linux)
+        /// The Game window's handle
+        #[cfg(windows)]
+        #[arg(long)]
+        hwnd: isize,
+        /// The Game's reaper process
+        #[cfg(target_os = "linux")]
         #[arg(long, default_value_t = 0)]
         reaper: u32,
     },
@@ -95,7 +105,12 @@ fn run(cli: Cli) -> Result<()> {
             ipc::send(&Endpoint::of_this_user()?, Request::Quit)?;
             Ok(())
         }
+        #[cfg(target_os = "linux")]
         Some(Command::Worker { root, appid, game, gpu, reaper }) => worker(root, appid, game, &gpu, reaper),
+        #[cfg(windows)]
+        Some(Command::Worker { root, appid, game, hwnd }) => {
+            nightcap::windows::worker::run(nightcap::windows::worker::Job { root, appid, game, hwnd })
+        }
     }
 }
 
@@ -110,24 +125,11 @@ fn main_process() -> Result<()> {
     let files =
         shell::Files { settings: paths.settings.clone(), root: paths.root.clone(), log: logfile::this_users()? };
     let hub = Arc::new(Hub::default());
+    // everything a Game needs is in place before `status` is answered
+    let recorder = daemon::prepare(paths)?;
     let serving = hub.clone();
     thread::Builder::new().name("ipc".into()).spawn(move || serving.serve(&server))?;
-    shell::run(hub, files, move |hub| record(paths, hub))
-}
-
-#[cfg(target_os = "linux")]
-fn record(paths: Paths, hub: &Hub) -> Result<()> {
-    nightcap::linux::daemon::run(paths, hub)
-}
-
-/// Without a recorder, only the tray, the window and the command line run.
-#[cfg(not(target_os = "linux"))]
-fn record(_: Paths, hub: &Hub) -> Result<()> {
-    log::warn!("recording on this system isn't built yet");
-    while !hub.quitting() {
-        thread::sleep(std::time::Duration::from_millis(200));
-    }
-    Ok(())
+    shell::run(hub, files, move |hub| recorder.run(hub))
 }
 
 #[cfg(target_os = "linux")]
@@ -150,9 +152,4 @@ fn worker(root: PathBuf, appid: u32, game: String, gpu: &str, reaper: u32) -> Re
         OwnedFd::from_raw_fd(WORKER_SOCKET)
     };
     worker::run(worker::Job { socket, root, appid, game, gpu: uuid, reaper })
-}
-
-#[cfg(not(target_os = "linux"))]
-fn worker(_: PathBuf, _: u32, _: String, _: &str, _: u32) -> Result<()> {
-    bail!("recording on this system isn't built yet")
 }

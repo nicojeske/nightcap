@@ -283,14 +283,15 @@ def test_av_sync_is_judged_against_the_mix_without_tracks(tmp_path):
         ("linux", None, None, "nightcap"),
         ("linux", "standin", None, "standin"),
         ("linux", None, "drop-frames", "standin"),  # only the stand-in can be broken on purpose
-        ("windows", None, None, "standin"),  # Nightcap for Windows doesn't exist yet
+        ("windows", None, None, "nightcap"),
+        ("windows", None, "drop-frames", "standin"),
     ],
 )
 def test_recorder_choice(platform, asked, breaks, want):
     assert R.recorder_name(platform, asked, breaks) == want
 
 
-@pytest.mark.parametrize(("platform", "breaks"), [("linux", "drop-frames"), ("windows", None)])
+@pytest.mark.parametrize(("platform", "breaks"), [("linux", "drop-frames"), ("windows", "drop-frames")])
 def test_recorder_choice_refuses_what_cant_be(platform, breaks):
     with pytest.raises(ValueError):
         R.recorder_name(platform, "nightcap", breaks)
@@ -347,3 +348,14 @@ def test_one_run_at_a_time(tmp_path):
         R.Lock(tmp_path / "run.lock", wait=False).__enter__()
     with R.Lock(tmp_path / "run.lock", wait=False):
         pass
+
+
+# --- feature hooks ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("platform", ["linux", "windows"])
+def test_hooks_of_a_check_run_only_on_its_platforms(platform):
+    R.load_features()
+    for kind in ("prepare", "during", "after"):
+        others = {getattr(c, kind) for c in checks.CHECKS if platform not in c.platforms}
+        assert not set(R.hooks(kind, platform)) & (others - {None})
