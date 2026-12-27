@@ -100,9 +100,9 @@ steps:
     commands:
       - cd e2e
       - uv sync --locked
-      # nightcap-standin has no .py extension, so ruff only covers it when named.
-      - uv run --locked ruff check . standin/linux/nightcap-standin
-      - uv run --locked ruff format --check . standin/linux/nightcap-standin
+      # Scripts without a .py extension are only covered by ruff when named.
+      - uv run --locked ruff check . standin/linux/nightcap-standin ../scripts/release-tool
+      - uv run --locked ruff format --check . standin/linux/nightcap-standin ../scripts/release-tool
 
   # The offline tests only: `session` and `vm` need the owner's GPU, a session or the VM.
   # test_fakeapp.py builds fakeapp itself, so this waits for the Linux build.

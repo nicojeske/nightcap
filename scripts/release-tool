@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""The decisions of the release workflows (docs/releasing.md). Standard library only: it runs on GitHub's runners.
+
+scripts/release-tool check-tag TAG               the tag is a release tag of the app's version
+scripts/release-tool set-version VERSION         write the app's version
+scripts/release-tool beta-feed CURRENT RELEASE   print the new beta.json (CURRENT may not exist)
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+MANIFEST = Path(__file__).resolve().parents[1] / "crates/app/Cargo.toml"
+VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?")
+# the [package] version: dependencies name theirs inline
+PACKAGE_VERSION = re.compile(r'^version = "([^"]*)"$', re.MULTILINE)
+
+
+def precedence(version: str) -> tuple:
+    """Semver order, for the two forms Nightcap releases: a release is newer than its betas."""
+    m = VERSION.fullmatch(version)
+    if not m:
+        raise ValueError(f"{version!r} is neither X.Y.Z nor X.Y.Z-beta.N")
+    *release, beta = m.groups()
+    return (*map(int, release), beta is None, int(beta or 0))
+
+
+def check_tag(tag: str, manifest: str) -> str:
+    """The version `tag` releases, which must be the app's."""
+    if not (tag.startswith("v") and VERSION.fullmatch(tag[1:])):
+        raise ValueError(f"tag {tag!r} isn't vX.Y.Z or vX.Y.Z-beta.N")
+    version = PACKAGE_VERSION.search(manifest)[1]
+    if tag[1:] != version:
+        raise ValueError(f"tag {tag} doesn't match the version {version} in crates/app/Cargo.toml")
+    return version
+
+
+def set_version(manifest: str, version: str) -> str:
+    precedence(version)
+    return PACKAGE_VERSION.sub(f'version = "{version}"', manifest, count=1)
+
+
+def beta_feed(current: dict | None, release: dict) -> dict:
+    """beta.json after `release` (its latest.json) is published: the newer of the two."""
+    new = precedence(release["version"])
+    return release if current is None or new >= precedence(current["version"]) else current
+
+
+def main(argv: list[str]) -> None:
+    match argv:
+        case ["check-tag", tag]:
+            print(check_tag(tag, MANIFEST.read_text()))
+        case ["set-version", version]:
+            MANIFEST.write_text(set_version(MANIFEST.read_text(), version))
+        case ["beta-feed", current, release]:
+            now = Path(current)
+            feed = beta_feed(
+                json.loads(now.read_text()) if now.exists() else None, json.loads(Path(release).read_text())
+            )
+            print(json.dumps(feed, indent=2))
+        case _:
+            sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except ValueError as e:
+        sys.exit(f"release-tool: {e}")
