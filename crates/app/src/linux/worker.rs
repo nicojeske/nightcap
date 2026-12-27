@@ -17,8 +17,8 @@ use super::now_us;
 use super::protocol::{self, Msg, Received, SLOTS};
 use super::ring::Ring;
 use crate::audio::Mixer;
-use crate::config::AudioSettings;
-use crate::encode::{VideoEncoder, VideoSettings};
+use crate::config::{AudioSettings, VideoPrefs};
+use crate::encode::{self, NO_NVENC_EXIT, NoNvenc, VideoEncoder, VideoSettings};
 use crate::recording::muxer::Muxer;
 use crate::recording::writer::{NewRecording, SAMPLE_RATE, Writer};
 
@@ -108,7 +108,7 @@ impl Frames {
                 self.ring.arrived(msg.slot as usize, msg.time_us, fd);
             } else if msg.kind == protocol::TEXTURE {
                 let fd = fd.context("an image without its dmabuf")?;
-                if (msg.width, msg.height) != (image.width, image.height) {
+                if (msg.width & !1, msg.height & !1) != (image.width, image.height) {
                     // the frames still queued are of the old size
                     self.ring.discard_arrived();
                     return Ok(Some(Texture { msg, fd }));
@@ -148,7 +148,7 @@ pub fn run(job: Job) -> ! {
         Ok(()) => 0,
         Err(e) => {
             log::error!("recording {} failed: {e:#}", job.game);
-            1
+            if e.downcast_ref::<NoNvenc>().is_some() { i32::from(NO_NVENC_EXIT) } else { 1 }
         }
     };
     // SAFETY: everything worth flushing is written; see above
@@ -156,7 +156,7 @@ pub fn run(job: Job) -> ! {
 }
 
 fn record_game(job: &Job) -> Result<()> {
-    let gpu = Gpu::new(&job.gpu)?;
+    let gpu = Gpu::new(&job.gpu).context(NoNvenc)?;
     let settings = AudioSettings::load()?;
     let audio = Capture::start(job.reaper, settings).context("capturing the audio")?;
     let mut frames = Frames { socket: job.socket.as_raw_fd(), ring: Ring::new() };
@@ -191,12 +191,13 @@ fn record_game(job: &Job) -> Result<()> {
 
 /// One Recording of the Game's window at `image`'s size.
 fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>) -> Result<End> {
-    let settings = VideoSettings { width: image.width, height: image.height, fps: FPS };
-    // SAFETY: the image's frames context is initialised and outlives the encoder
-    let mut encoder = unsafe {
-        VideoEncoder::open_nvenc(settings, ffmpeg_next::format::Pixel::CUDA, image.frames_context())
-            .context("opening NVENC")?
-    };
+    // read again for every Recording: a change applies from the next one
+    let VideoPrefs { quality, codec } = VideoPrefs::load()?;
+    let settings = VideoSettings { width: image.width, height: image.height, fps: FPS, quality, codec };
+    let mut encoder = encode::open_or_fall_back(settings, |settings| {
+        // SAFETY: the image's frames context is initialised and outlives the encoder
+        unsafe { VideoEncoder::open_nvenc(settings, ffmpeg_next::format::Pixel::CUDA, image.frames_context()) }
+    })?;
     let new = NewRecording {
         version: env!("CARGO_PKG_VERSION"),
         appid: job.appid,
@@ -229,6 +230,16 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
                 resized = read;
             }
             frames.take(image, tick(encoded), &mut stats)?;
+            // ask ahead, a tick per free slot: the layer goes on copying while we wait for the GPU
+            let asked = frames.ask(|| {
+                ahead = ahead.clamp(encoded, encoded + SLOTS as u64 - 1);
+                let at = tick(ahead);
+                ahead += 1;
+                at
+            });
+            if asked.is_err() {
+                break 'recording End::Gone;
+            }
             stats.encoding();
             let mut frame = image.frame()?;
             frame.set_pts(Some(encoded as i64));
@@ -238,16 +249,6 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
                 }
             }
             encoded += 1;
-            // ask ahead, a tick per free slot: the layer goes on copying while we wait for the GPU
-            let asked = frames.ask(|| {
-                ahead = ahead.clamp(encoded - 1, encoded + SLOTS as u64 - 2);
-                let at = tick(ahead);
-                ahead += 1;
-                at
-            });
-            if asked.is_err() {
-                break 'recording End::Gone;
-            }
         }
         if let Some(next) = resized.take() {
             break End::Resized(next);

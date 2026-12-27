@@ -1,14 +1,24 @@
 //! What only Windows does: finding Games through Steam's registry key, and the worker that captures a Game
-//! window (Windows.Graphics.Capture) and what the PC plays (WASAPI loopback).
+//! window (Windows.Graphics.Capture) and the Tracks (WASAPI process loopback and the mic).
 
 mod audio_capture;
 mod capture;
+mod convert;
 pub mod daemon;
+mod display;
 mod frames;
 mod procs;
 pub mod registry;
+mod tracks;
 mod window;
 pub mod worker;
+
+pub use tracks::devices;
+
+/// Ok if `av1_nvenc` opens on this PC.
+pub fn probe_av1() -> anyhow::Result<()> {
+    frames::probe_av1()
+}
 
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 

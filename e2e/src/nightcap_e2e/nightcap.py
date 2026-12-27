@@ -69,10 +69,11 @@ class LinuxNightcap:
         shutil.copy2(self.old_layer, s.home / OLD_LAYER)
         self.exe = f"{s.inside_home}/{INSTALL}/nightcap"
 
-    def start(self, s, log: Path) -> None:
+    def start(self, s, log: Path, env: dict[str, str] | None = None) -> None:
+        """`env` is added to Nightcap's environment, which its workers inherit."""
         self.s = s
         self.unit = f"nc-rec-{s.name}.scope"
-        env = {
+        env = (env or {}) | {
             "NIGHTCAP_ROOT": f"{s.inside_home}/Videos/nightcap",
             "NIGHTCAP_STEAM_ROOT": f"{s.inside_home}/.local/share/Steam",
         }
@@ -157,8 +158,7 @@ class WindowsNightcap:
 
     cache: Path
     name: str = "nightcap"
-    # For now it writes only the Mix (the default output's loopback); the four Tracks are silence
-    tracks: frozenset[str] = frozenset({"mix"})
+    tracks: frozenset[str] = frozenset({"mix", "game", "mic", "voice", "other"})
     fps: int = 60
 
     def provision(self) -> None:

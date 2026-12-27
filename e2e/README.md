@@ -39,11 +39,16 @@ The layout they hold a Recording to is the contract, `docs/format.md`. They judg
 | `video.decodes` | every frame shows a whole game frame (fakeapp's frame code, CRC-checked), in order, after at most 2 s of blank lead-in (a window captured before its first present) |
 | `video.frame_rate` | the footage runs at the platform's rate, and at least 97 % (Windows: 35 %, a 30 fps game at 60; the stand-in's 30 fps footage 70 %) of its frames show a new game frame |
 | `video.gaps` | the game frames the footage didn't show never cover more than 100 ms (Windows: 200 ms) of game time in a row. Judged by the frame code and fakeapp's frame log, so a stall of the game itself isn't a gap |
+| `video.colour_tags` | (Nightcap) the video bitstream's colour tags say BT.709 in the limited range, as the container does |
 | `audio.tracks` | Game, Mic, Voice and Other each hold their own source's tone, at the level it was played (±25 %), and no other |
 | `audio.mix` | the Mix holds all four tones at their levels |
 | `audio.continuity` | every Track's pulses keep their period, and only the first and last are cut. In the VM, up to 2 glitches per Track only warn: a stalled host makes every playback stream in the VM underrun at once. On Linux, a Track whose fakeapp role logged underruns of its own only warns: the gap was in what it played |
 | `av.sync` | the picture and the Game track agree on the game's clock within 45 ms (Windows: 80 ms): what game time each frame shows, against where the Game track's pulses put the game's t = 0 |
 | `game32.recording.*`, `game32.video.*` | (Linux, Nightcap) a second, 32-bit Game (fakeapp built for i686, without sound) is recorded and passes each `recording.*` and `video.*` check |
+| `video.hdr_colours`, `video.sdr_colours` | (Linux, Nightcap) fakeapp's colour patches keep their colours; in HDR footage, SDR white and the highlights stay below the clip and apart, and a bright red stays red |
+| `video.quality` | (Linux, Nightcap) footage of noise at Low and High has 0.5x and 1.5x Standard's bit rate (±20 %), and a change during a Recording leaves it as it was |
+| `video.av1_codecs`, `av1.recording.*`, `av1.video.*`, `hdr.recording.*`, `hdr.video.*` | (Linux, Nightcap) with AV1 chosen, and of an HDR Game, a Recording passes each `recording.*` and `video.*` check; AV1 has an `av01` codecs string (needs an RTX 40 or newer) |
+| `video.no_nvenc` | (Linux, Nightcap) with an NVENC library that can't be loaded, no Recording and one warning; the next Game start tries again, and records once the library loads |
 | `layer.installed` | (Linux, Nightcap) the Game was recorded, and the session delivers no layer: Nightcap installed it |
 | `layer.older_protocol` | (Linux, Nightcap) a Game that loads a layer of an older protocol gives the warning `restart <Game> to record it` and no Recording |
 | `layer.replaced_while_running` | (Linux, Nightcap) Nightcap restarting replaces that layer under the running Game, which runs on, exits normally and still warns |
@@ -93,7 +98,7 @@ def marker_lands(ev: Evidence):
 - The judge gets the `Evidence`: `ev.root`, `ev.recording` (`nightcap_e2e.recording.Recording`), `ev.video` (frame times and decoded frame codes), `ev.tones` (per stream), `ev.frames` (fakeapp's frame log), `ev.notes`, `ev.launched` / `ev.exited`.
 - `platforms=("linux",)` limits a check, its hooks included, to one platform. A check that crashes counts as failed.
 - A feature that needs a different scenario (two games at once, an `Install=1` launch, attaching to a running game) adds its own step to `run_linux` / `run_windows`, behind a hook or a flag. Keep the default run one game.
-- A background app that a `during` hook starts itself (a late voice app) is named in `prepare` as `run.notes["late_roles"] = ["voice"]`, so the run doesn't start it up front (Linux).
+- A background app that a `during` hook starts itself (a late voice app) is named in `prepare` as `run.notes["late_roles"] = ["voice"]`, so the run doesn't start it up front.
 
 ## e2e/overhead: the real-desktop overhead run
 

@@ -2,6 +2,7 @@
 //! what only one platform does is in its own module.
 
 pub mod audio;
+pub mod colour;
 pub mod config;
 pub mod devices;
 pub mod encode;
@@ -10,11 +11,13 @@ pub mod ipc;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod logfile;
+pub mod process_tracks;
 pub mod recording;
 pub mod settings;
 pub mod shell;
 pub mod steam;
 pub mod tray;
+pub mod video_info;
 pub mod warnings;
 #[cfg(windows)]
 pub mod windows;

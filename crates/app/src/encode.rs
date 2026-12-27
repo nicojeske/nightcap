@@ -4,6 +4,10 @@
 use anyhow::{Context as _, Result};
 use ffmpeg_next as ffmpeg;
 use ffmpeg_next::ffi;
+use serde::{Deserialize, Serialize};
+
+use crate::recording::mpd::TRACK_BITRATE;
+use crate::recording::writer::TRACKS;
 
 /// What a Recording's video is encoded as.
 #[derive(Clone, Copy, Debug)]
@@ -11,11 +15,83 @@ pub struct VideoSettings {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    pub quality: Quality,
+    pub codec: Codec,
 }
 
-/// The Standard quality's rate: about 3 Mbit/s per megapixel, with a floor for tiny windows.
-pub fn standard_bitrate(width: u32, height: u32) -> u64 {
-    (u64::from(width) * u64::from(height) * 3).max(2_000_000)
+impl VideoSettings {
+    /// A small AV1 stream, to see whether the encoder opens at all.
+    pub fn probe() -> VideoSettings {
+        VideoSettings { width: 640, height: 360, fps: 60, quality: Quality::Standard, codec: Codec::Av1 }
+    }
+}
+
+/// How much of the Standard rate a Recording gets.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    Low,
+    #[default]
+    Standard,
+    High,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Codec {
+    #[default]
+    Hevc,
+    /// Only where `av1_nvenc` opens (RTX 40 and newer).
+    Av1,
+}
+
+/// The video's target bit rate. Standard is about 3 Mbit/s per megapixel at 60 fps, with a floor for tiny
+/// windows; Low and High are half and one and a half of it, AV1 takes 0.7 of HEVC's.
+pub fn bitrate(width: u32, height: u32, quality: Quality, codec: Codec) -> u64 {
+    let standard = (u64::from(width) * u64::from(height) * 3).max(2_000_000);
+    let halves = match quality {
+        Quality::Low => 1,
+        Quality::Standard => 2,
+        Quality::High => 3,
+    };
+    let tenths = match codec {
+        Codec::Hevc => 10,
+        Codec::Av1 => 7,
+    };
+    standard * halves * tenths / 20
+}
+
+/// What an hour of footage takes on disk at the video's `bitrate`, with the five Tracks, in GB.
+pub fn gb_per_hour(bitrate: u64) -> f64 {
+    let tracks = TRACKS as u64 * TRACK_BITRATE;
+    (bitrate + tracks) as f64 * 3600.0 / 8e9
+}
+
+/// Why a worker couldn't record: NVENC wouldn't open (no NVIDIA GPU the Game renders on, an old driver, no
+/// free session).
+#[derive(Debug)]
+pub struct NoNvenc;
+
+impl std::fmt::Display for NoNvenc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NVENC won't open")
+    }
+}
+
+/// The exit code of a worker that failed with `NoNvenc`.
+pub const NO_NVENC_EXIT: u8 = 3;
+
+/// Opens the encoder `settings` ask for with `open`; where AV1 doesn't open (before RTX 40), HEVC. Fails as
+/// `NoNvenc`.
+pub fn open_or_fall_back<T>(settings: VideoSettings, open: impl Fn(VideoSettings) -> Result<T>) -> Result<T> {
+    let mut opened = open(settings);
+    if settings.codec == Codec::Av1
+        && let Err(e) = &opened
+    {
+        log::warn!("no AV1 here, recording HEVC: {e:#}");
+        opened = open(VideoSettings { codec: Codec::Hevc, ..settings });
+    }
+    opened.context(NoNvenc)
 }
 
 /// An open video encoder. Frames go in with their frame number as pts; packets come out in `1/fps`.
@@ -26,7 +102,7 @@ pub struct VideoEncoder {
 }
 
 impl VideoEncoder {
-    /// `hevc_nvenc` over GPU frames from `hw_frames` (an `AVHWFramesContext`), whose pixel format is `format`.
+    /// NVENC (`hevc_nvenc` or `av1_nvenc`, as `settings` say) over GPU frames from `hw_frames` (an `AVHWFramesContext`), whose pixel format is `format`.
     ///
     /// # Safety
     /// `hw_frames` must point to an initialised `AVBufferRef` of an `AVHWFramesContext`.
@@ -36,14 +112,18 @@ impl VideoEncoder {
         hw_frames: *mut ffi::AVBufferRef,
     ) -> Result<Self> {
         let options = [("preset", "p4"), ("tune", "ll"), ("rc", "vbr"), ("forced-idr", "1"), ("no-scenecut", "1")];
-        Self::open("hevc_nvenc", settings, format, Some(hw_frames), &options)
+        let name = match settings.codec {
+            Codec::Hevc => "hevc_nvenc",
+            Codec::Av1 => "av1_nvenc",
+        };
+        Self::open(name, settings, format, Some(hw_frames), &options)
     }
 
-    /// A software encoder over YUV420P frames, for tests and the e2e-only CPU build.
-    pub fn open_software(name: &str, settings: VideoSettings) -> Result<Self> {
+    /// A software encoder over frames of `format`, for tests and the e2e-only CPU build.
+    pub fn open_software(name: &str, settings: VideoSettings, format: ffmpeg::format::Pixel) -> Result<Self> {
         // no extra keyframes at scene cuts: chunks are cut at the keyframes (x264 and x265 take their own option)
         let options = [("preset", "ultrafast"), ("sc_threshold", "0"), ("x265-params", "log-level=error:scenecut=0")];
-        Self::open(name, settings, ffmpeg::format::Pixel::YUV420P, None, &options)
+        Self::open(name, settings, format, None, &options)
     }
 
     fn open(
@@ -56,7 +136,7 @@ impl VideoEncoder {
         ffmpeg::init()?;
         let codec = ffmpeg::encoder::find_by_name(name).with_context(|| format!("FFmpeg has no encoder {name}"))?;
         let mut video = ffmpeg::codec::context::Context::new_with_codec(codec).encoder().video()?;
-        let bitrate = standard_bitrate(settings.width, settings.height);
+        let bitrate = bitrate(settings.width, settings.height, settings.quality, settings.codec);
         video.set_width(settings.width);
         video.set_height(settings.height);
         video.set_format(format);
@@ -113,5 +193,51 @@ impl VideoEncoder {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_is_about_3_mbit_per_megapixel() {
+        assert_eq!(bitrate(5120, 1440, Quality::Standard, Codec::Hevc), 22_118_400);
+        assert_eq!(bitrate(1920, 1080, Quality::Standard, Codec::Hevc), 6_220_800);
+    }
+
+    #[test]
+    fn low_and_high_are_half_and_one_and_a_half() {
+        assert_eq!(bitrate(1920, 1080, Quality::Low, Codec::Hevc), 3_110_400);
+        assert_eq!(bitrate(1920, 1080, Quality::High, Codec::Hevc), 9_331_200);
+    }
+
+    #[test]
+    fn av1_takes_0_7_of_the_hevc_rate() {
+        assert_eq!(bitrate(1920, 1080, Quality::Standard, Codec::Av1), 4_354_560);
+    }
+
+    #[test]
+    fn a_tiny_window_has_a_floor_that_quality_still_scales() {
+        assert_eq!(bitrate(320, 240, Quality::Standard, Codec::Hevc), 2_000_000);
+        assert_eq!(bitrate(320, 240, Quality::Low, Codec::Hevc), 1_000_000);
+    }
+
+    #[test]
+    fn av1_that_doesnt_open_falls_back_to_hevc_and_neither_is_no_nvenc() {
+        let settings = VideoSettings { width: 2, height: 2, fps: 60, quality: Quality::Low, codec: Codec::Av1 };
+        let opened = open_or_fall_back(settings, |s| match s.codec {
+            Codec::Av1 => anyhow::bail!("not on this GPU"),
+            codec => Ok((codec, s.quality)),
+        });
+        assert_eq!(opened.unwrap(), (Codec::Hevc, Quality::Low));
+        let none = open_or_fall_back::<()>(settings, |_| anyhow::bail!("no sessions"));
+        assert!(none.unwrap_err().downcast_ref::<NoNvenc>().is_some());
+    }
+
+    #[test]
+    fn an_hour_is_the_video_and_five_tracks() {
+        // 6.2208 Mbit/s of video and 5 x 128 kbit/s of sound for 3600 s
+        assert!((gb_per_hour(6_220_800) - 3.087).abs() < 0.001);
     }
 }
