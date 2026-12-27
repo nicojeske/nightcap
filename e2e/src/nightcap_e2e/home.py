@@ -32,6 +32,8 @@ class FakeGame:
 
 FAKE_GAME = FakeGame(4000001, "Nightcap Fake Game", "NightcapFakeGame")
 FAKE_GAME32 = FakeGame(4000002, "Nightcap Fake Game 32", "NightcapFakeGame32")
+# The Game the supervision checks break Nightcap under, so their Recordings are apart from the others'
+CRASH_GAME = FakeGame(4000003, "Nightcap Crash Game", "NightcapCrashGame")
 
 
 def reaper(cache: Path) -> Path:

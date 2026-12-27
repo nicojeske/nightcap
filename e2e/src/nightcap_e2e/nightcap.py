@@ -9,7 +9,7 @@ import os
 import shutil
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -34,6 +34,8 @@ class LinuxNightcap:
     cache: Path
     name: str = "nightcap"
     unit: str = ""
+    # added to Nightcap's environment at every start
+    env: dict[str, str] = field(default_factory=dict)
     tracks: frozenset[str] = frozenset({"mix", "game", "mic", "voice", "other"})
 
     def provision(self) -> None:
@@ -73,10 +75,14 @@ class LinuxNightcap:
         """`env` is added to Nightcap's environment, which its workers inherit."""
         self.s = s
         self.unit = f"nc-rec-{s.name}.scope"
-        env = (env or {}) | {
-            "NIGHTCAP_ROOT": f"{s.inside_home}/Videos/nightcap",
-            "NIGHTCAP_STEAM_ROOT": f"{s.inside_home}/.local/share/Steam",
-        }
+        env = (
+            self.env
+            | (env or {})
+            | {
+                "NIGHTCAP_ROOT": f"{s.inside_home}/Videos/nightcap",
+                "NIGHTCAP_STEAM_ROOT": f"{s.inside_home}/.local/share/Steam",
+            }
+        )
         self.log = open(log, "wb")  # noqa: SIM115 - closed in stop()
         self.proc = s.popen(self.exe, env=env, unit=self.unit, stdout=self.log, stderr=subprocess.STDOUT)
 
@@ -160,6 +166,8 @@ class WindowsNightcap:
     name: str = "nightcap"
     tracks: frozenset[str] = frozenset({"mix", "game", "mic", "voice", "other"})
     fps: int = 60
+    # every start's console task, for their logs
+    tasks: list = field(default_factory=list)
 
     def provision(self) -> None:
         subprocess.run([REPO / "scripts/fetch-ffmpeg", REPO / ".ffmpeg", "win64"], check=True)
@@ -193,6 +201,7 @@ class WindowsNightcap:
 
     def start(self, vm) -> None:
         self.task = vm.console(f'"{self.exe}"', wait=False, elevated=False)
+        self.tasks.append(self.task)
 
     def status(self) -> dict:
         """What `nightcap status --json` says; {} while it doesn't answer."""
@@ -247,8 +256,11 @@ class WindowsNightcap:
             self.vm.get(root, dest)
 
     def evidence(self, dest: Path) -> None:
-        """Nightcap's log: its own and its workers' output, which the console task collects."""
+        """Nightcap's log: its own and its workers' output, which the console task collects, for every
+        start."""
         from .vm import GUEST_RUN
 
         dest.mkdir(parents=True, exist_ok=True)
-        self.vm.get(f"{GUEST_RUN}\\{self.task.id}.out", dest / "nightcap.log")
+        for n, task in enumerate(self.tasks):
+            name = "nightcap.log" if n == 0 else f"nightcap-{n + 1}.log"
+            self.vm.get(f"{GUEST_RUN}\\{task.id}.out", dest / name)

@@ -36,7 +36,7 @@ from pathlib import Path
 
 from . import checks, fakeapp, metrics, nightcap, standin
 from .checks import EXPECT, WINDOWS_STANDIN_EXPECT, Evidence, Result
-from .home import FAKE_GAME, FAKE_GAME32
+from .home import CRASH_GAME, FAKE_GAME, FAKE_GAME32
 from .session import ROOT, Session
 
 RUNS = ROOT / "runs"
@@ -134,7 +134,7 @@ def run_linux(r: Run) -> Evidence:
     rec.provision()
     logs = r.dir / "logs"
     logs.mkdir(parents=True)
-    games = [FAKE_GAME, FAKE_GAME32]
+    games = [FAKE_GAME, FAKE_GAME32, CRASH_GAME]
     with (
         contextlib.ExitStack() as files,
         Session("e2erun", layer=rec.layer(), games=games, width=2560, height=1440) as s,
@@ -279,7 +279,7 @@ def run_windows(r: Run) -> Evidence:
     rec.provision()
     logs = r.dir / "logs"
     logs.mkdir(parents=True)
-    with VM() as vm:
+    with VM(games=[FAKE_GAME, CRASH_GAME]) as vm:
         r.vm = vm
         game_dir = f"{STEAM_DIR}\\steamapps\\common\\{FAKE_GAME.installdir}"
         inbox = f"{GUEST_DIR}\\in"

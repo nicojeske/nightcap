@@ -100,6 +100,8 @@ def marker_lands(ev: Evidence):
 - A feature that needs a different scenario (two games at once, an `Install=1` launch, attaching to a running game) adds its own step to `run_linux` / `run_windows`, behind a hook or a flag. Keep the default run one game.
 - A background app that a `during` hook starts itself (a late voice app) is named in `prepare` as `run.notes["late_roles"] = ["voice"]`, so the run doesn't start it up front.
 
+**Supervision** (`features/supervision.py`) breaks Nightcap under a Game of its own (appid 4000003): a worker killed or stopped, the main process killed four times, sleep, logout and shutdown. The session has no logind and no notification server, so `sandbox/fake-desktop` plays both on the session's bus; Nightcap finds it through `DBUS_SYSTEM_BUS_ADDRESS`. In the VM, sleep and shutdown are the window messages Windows sends (`WM_POWERBROADCAST`, `WM_QUERYENDSESSION`, `WM_ENDSESSION`), posted to Nightcap's hidden window. It adds a few minutes to each platform's run.
+
 ## e2e/overhead: the real-desktop overhead run
 
 ```
