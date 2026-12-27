@@ -8,7 +8,7 @@ use crate::ipc::{Recording, Reply, Request, Server, Status};
 use crate::markers::Markers;
 use crate::markers::key::Hotkeys;
 use crate::warnings::Warnings;
-pub use crate::warnings::{Action, Section, Warning};
+pub use crate::warnings::{Action, NO_NVENC, Section, Warning, no_nvenc};
 
 /// What the tray and the window react to.
 #[derive(Debug, Clone)]

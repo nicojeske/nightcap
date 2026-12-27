@@ -158,6 +158,25 @@ def probe(path: Path) -> dict:
     return s
 
 
+def bitstream_colours(video: Path) -> dict:
+    """The colour tags the video's bitstream itself carries (ffprobe reads the container's before them)."""
+    codec = probe(video)["codec_name"]
+    bsf, fmt = {"hevc": ("hevc_mp4toannexb", "hevc"), "h264": ("h264_mp4toannexb", "h264"), "av1": ("null", "obu")}[
+        codec
+    ]
+    raw = video.with_suffix(f".{fmt}")
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-i", video, "-c", "copy", "-bsf:v", bsf, "-frames:v", "5", "-f", fmt, raw],
+        check=True,
+    )  # fmt: skip
+    r = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=color_range,color_space,color_transfer,color_primaries",
+         "-of", "json", str(raw)],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    return json.loads(r.stdout)["streams"][0]
+
+
 def packet_times(path: Path) -> list[float]:
     """Presentation times (s) of the video packets, in presentation order."""
     r = subprocess.run(

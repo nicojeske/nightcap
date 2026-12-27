@@ -5,6 +5,7 @@ import { AudioTracks } from "./sections/AudioTracks";
 import { Buffer } from "./sections/Buffer";
 import { MarkerHotkey } from "./sections/MarkerHotkey";
 import { Status } from "./sections/Status";
+import { Video } from "./sections/Video";
 
 export function App() {
   const [state, setState] = useState<State | null>(null);
@@ -51,6 +52,8 @@ function section(view: View, state: State, go: (section: SectionId) => void) {
   switch (view.section) {
     case "status":
       return <Status status={state.status} highlight={view.warning} onGo={go} onOpenLog={api.openLog} />;
+    case "video":
+      return <Video />;
     case "audio":
       return <AudioTracks />;
     case "marker":

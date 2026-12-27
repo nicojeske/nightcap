@@ -128,7 +128,7 @@ def run_linux(r: Run) -> Evidence:
     else:
         rec = standin.LinuxStandin(CACHE, fps=EXPECT["linux"].fps, breaks=a.breaks or "", expect_seconds=a.duration)
     r.recorder = rec
-    r.notes["tracks"] = sorted(rec.tracks)
+    r.notes["tracks"], r.notes["recorder"] = sorted(rec.tracks), rec.name
     log("linux: building fakeapp and the recorder")
     exe = fakeapp.build()
     rec.provision()
@@ -273,7 +273,7 @@ def run_windows(r: Run) -> Evidence:
         expect = WINDOWS_STANDIN_EXPECT
         rec = standin.WindowsStandin(CACHE, fps=expect.fps, breaks=a.breaks or "", expect_seconds=a.duration)
     r.recorder = rec
-    r.notes["tracks"] = sorted(rec.tracks)
+    r.notes["tracks"], r.notes["recorder"] = sorted(rec.tracks), rec.name
     log("windows: cross-building fakeapp and the recorder")
     exe = fakeapp.build(fakeapp.WINDOWS)
     rec.provision()

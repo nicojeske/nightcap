@@ -3,7 +3,9 @@
 
 mod audio_capture;
 mod capture;
+mod convert;
 pub mod daemon;
+mod display;
 mod frames;
 pub mod hotkey;
 mod procs;
@@ -13,6 +15,11 @@ mod window;
 pub mod worker;
 
 pub use tracks::devices;
+
+/// Ok if `av1_nvenc` opens on this PC.
+pub fn probe_av1() -> anyhow::Result<()> {
+    frames::probe_av1()
+}
 
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 

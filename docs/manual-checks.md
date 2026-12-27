@@ -47,3 +47,15 @@ The Windows VM has no GPU, so it gives no overhead numbers and never touches NVE
    - **every Game got a Recording**: one `bg_<appid>_<time>` folder per Game run, and SteamReplay lists them.
 
 Report the GPU, the driver version, the Games played, and anything that stuttered.
+
+## Windows: HDR games and the NVENC encoders
+
+The Windows VM can't present HDR and has no NVENC, so nothing checks either there. On a Windows PC with an NVIDIA GPU and an HDR display (Windows' "Use HDR" on):
+
+1. Play an HDR game for a few minutes, and an SDR game. Nightcap's log says "the window is on an HDR display" for both (Windows can't tell Nightcap whether a window itself is HDR).
+2. Watch both Recordings: nothing is washed out, too dark or clipped to white, colours look as in the game, and bright highlights keep detail. The SDR game's white may look slightly dimmer than on screen (highlights roll off above 75 % of white).
+3. In the window's Video section, AV1 is offered on an RTX 40 or newer and shown disabled with "needs RTX 40 or newer" otherwise. Record a minute with it, and one with each Quality: `ffprobe` shows `av1` or `hevc`, `bt709` for colour space, transfer and primaries, and High's files are about three times Low's in a busy game.
+
+## Linux: an HDR game on the real desktop
+
+With HDR on in Plasma, play a game that presents HDR (`DXVK_HDR=1` or a native HDR game; scRGB too if one offers it) and watch its Recording: the same pass criteria as above.

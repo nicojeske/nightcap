@@ -11,6 +11,9 @@
 //! - `mic`: the microphone for the Mic Track, as the sound system names the device (PipeWire's
 //!   `node.name`; on Windows the endpoint's id, or its name). Absent or null: the system's default.
 //!
+//! - `quality`: `low`, `standard` (absent) or `high`.
+//! - `codec`: `hevc` (absent) or `av1`.
+//!
 //! A Recording reads the file when it starts, so a change applies from the next one.
 
 use std::path::Path;
@@ -18,8 +21,22 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use serde_json::{Map, Value};
 
-use crate::config::{AudioSettings, read_or_empty};
+use crate::config::{AudioSettings, VideoPrefs, read_or_empty};
 use crate::recording::writer::write_atomically;
+
+/// The video settings in the file at `path` (the defaults without one).
+pub fn load_video(path: &Path) -> Result<VideoPrefs> {
+    VideoPrefs::new(&read_or_empty(path)?).with_context(|| format!("reading {}", path.display()))
+}
+
+/// Puts `video` into the file at `path`, keeping its other settings.
+pub fn save_video(path: &Path, video: &VideoPrefs) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("quality".into(), serde_json::to_value(video.quality)?);
+        settings.insert("codec".into(), serde_json::to_value(video.codec)?);
+        Ok(())
+    })
+}
 
 /// The Audio tracks settings in the file at `path` (the defaults without one), read as a Recording reads them.
 pub fn load_audio(path: &Path) -> Result<AudioSettings> {
@@ -34,6 +51,7 @@ pub fn save_audio(path: &Path, audio: &AudioSettings) -> Result<()> {
             Some(mic) => settings.insert("mic".into(), mic.clone().into()),
             None => settings.remove("mic"),
         };
+        Ok(())
     })
 }
 
@@ -59,18 +77,21 @@ pub fn load_marker(path: &Path) -> Result<MarkerSettings> {
 pub fn save_marker_hotkey(path: &Path, hotkey: Option<&str>) -> Result<()> {
     change(path, |settings| {
         settings.insert("marker_hotkey".into(), hotkey.into());
+        Ok(())
     })
 }
 
 pub fn save_marker_sound(path: &Path, sound: bool) -> Result<()> {
     change(path, |settings| {
         settings.insert("marker_sound".into(), sound.into());
+        Ok(())
     })
 }
 
 pub fn save_marker_confirmed(path: &Path, confirmed: bool) -> Result<()> {
     change(path, |settings| {
         settings.insert("marker_confirmed".into(), confirmed.into());
+        Ok(())
     })
 }
 
@@ -79,10 +100,10 @@ fn read(path: &Path) -> Result<Map<String, Value>> {
     serde_json::from_str(&text).with_context(|| format!("the settings file {}", path.display()))
 }
 
-/// Changes the settings file at `path`, keeping what `with` leaves alone.
-fn change(path: &Path, with: impl FnOnce(&mut Map<String, Value>)) -> Result<()> {
+/// Rewrites the file at `path` with what `edit` does to its settings.
+fn change(path: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> Result<()>) -> Result<()> {
     let mut settings = read(path)?;
-    with(&mut settings);
+    edit(&mut settings)?;
     let dir = path.parent().context("the settings file has no folder")?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     write_atomically(path, format!("{}\n", serde_json::to_string_pretty(&settings)?))
@@ -139,6 +160,17 @@ mod tests {
         save_audio(&path, &AudioSettings { voice_apps: vec![], mic: None }).unwrap();
         assert_eq!(load_audio(&path).unwrap(), AudioSettings { voice_apps: vec![], mic: None });
         assert!(!std::fs::read_to_string(&path).unwrap().contains("mic"));
+    }
+
+    #[test]
+    fn the_video_settings_are_read_back_beside_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        save_audio(&path, &AudioSettings { voice_apps: vec![], mic: None }).unwrap();
+        let video = VideoPrefs { quality: crate::encode::Quality::High, codec: crate::encode::Codec::Av1 };
+        save_video(&path, &video).unwrap();
+        assert_eq!(load_video(&path).unwrap(), video);
+        assert!(load_audio(&path).unwrap().voice_apps.is_empty());
     }
 
     #[test]
