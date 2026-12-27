@@ -116,6 +116,10 @@ impl Buffer {
             done += size(recording);
         }
         self.progress(hub, None);
+        // the running Recording's worker may still write into the old root, now or after a resize
+        if self.records_elsewhere_than(&to) {
+            return;
+        }
         let left = store::names(&from);
         if left.iter().any(|name| from.join("video").join(name).join("nightcap.json").exists()) {
             return;
@@ -130,6 +134,12 @@ impl Buffer {
         self.state().moving_from = None;
         log::info!("the footage is in {}", to.display());
         hub.changed();
+    }
+
+    fn records_elsewhere_than(&self, root: &Path) -> bool {
+        let mut cache = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, running) = self.scan(&mut cache);
+        self.state().running.is_some() && !running.is_some_and(|folder| folder.starts_with(root))
     }
 
     fn progress(&self, hub: &Hub, progress: Option<Progress>) {
@@ -233,6 +243,25 @@ mod tests {
         assert_eq!(buffer.roots(), std::slice::from_ref(&target));
         let saved = std::fs::read_to_string(&f.paths.settings).unwrap();
         assert!(saved.contains(&target.display().to_string()) && !saved.contains("root_move_from"), "{saved}");
+    }
+
+    #[test]
+    fn the_running_recording_moves_once_it_has_ended() {
+        let f = Fixture::new();
+        let buffer = f.open(PREFS);
+        buffer.recording_started(7, "A Game");
+        let name = crate::recording::info::folder_name(7, time::OffsetDateTime::now_utc());
+        let made = make(&f.root(), 7, 0, 6000, 10);
+        std::fs::rename(f.root().join("video").join(made), f.root().join("video").join(&name)).unwrap();
+        let target = f.dir.path().join("big");
+        buffer.change_root(&f.hub, &target, true).unwrap();
+        buffer.move_on(&f.hub);
+        assert_eq!(files(&f.root().join("video")), std::slice::from_ref(&name), "it finishes where it is");
+        assert_eq!(buffer.roots(), [target.clone(), f.root()]);
+        buffer.recording_ended();
+        buffer.move_on(&f.hub);
+        assert_eq!(files(&target.join("video")), std::slice::from_ref(&name));
+        assert_eq!(buffer.roots(), std::slice::from_ref(&target));
     }
 
     #[test]
