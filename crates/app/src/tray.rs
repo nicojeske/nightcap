@@ -1,6 +1,7 @@
 //! What the tray shows for a status. The shell draws it.
 
 use crate::ipc::Status;
+use crate::update::{Install, UpdateStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -20,6 +21,8 @@ pub struct Tray {
     pub status_line: String,
     /// One menu line per active warning: its id and its text.
     pub warnings: Vec<(String, String)>,
+    /// The menu's update line, and whether it can be clicked.
+    pub update: Option<(String, bool)>,
     /// "Don't record <Game>" while a Game runs: its appid and the menu line.
     pub skip: Option<(u32, String)>,
 }
@@ -38,7 +41,16 @@ pub fn tray(status: &Status) -> Tray {
     };
     let tooltip = loud.map_or_else(|| status_line.clone(), |w| w.title.clone());
     let skip = status.game.as_ref().map(|g| (g.appid, format!("Don't record {}", g.name)));
-    Tray { icon, tooltip, status_line, warnings, skip }
+    Tray { icon, tooltip, status_line, warnings, update: update_line(&status.update), skip }
+}
+
+fn update_line(update: &UpdateStatus) -> Option<(String, bool)> {
+    let version = update.available.as_ref()?;
+    Some(match &update.install {
+        None => (format!("Update to {version}"), true),
+        Some(Install::Waiting { game }) => (format!("Installs {version} when {game} closes"), false),
+        Some(Install::Downloading | Install::Installing) => (format!("Updating to {version}…"), false),
+    })
 }
 
 /// "12 min", "1 h 12 min".
@@ -91,6 +103,19 @@ mod tests {
         let t = tray(&Status { warnings, ..Status::default() });
         assert_eq!((t.icon, t.tooltip.as_str()), (Icon::Idle, "Waiting for a game"));
         assert_eq!(t.warnings, [("marker".to_string(), "⚠ Marker hotkey not set".to_string())]);
+    }
+
+    #[test]
+    fn a_found_update_has_a_menu_line_that_says_when_it_installs() {
+        let line = |install| {
+            let update = UpdateStatus { available: Some("0.3.0".into()), install, ..UpdateStatus::default() };
+            tray(&Status { update, ..Status::default() }).update
+        };
+        assert_eq!(tray(&Status::default()).update, None);
+        assert_eq!(line(None), Some(("Update to 0.3.0".into(), true)));
+        let waiting = Some(Install::Waiting { game: "Portal 2".into() });
+        assert_eq!(line(waiting), Some(("Installs 0.3.0 when Portal 2 closes".into(), false)));
+        assert_eq!(line(Some(Install::Downloading)), Some(("Updating to 0.3.0…".into(), false)));
     }
 
     #[test]

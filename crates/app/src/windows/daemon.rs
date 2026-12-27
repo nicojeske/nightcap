@@ -82,6 +82,8 @@ struct Daemon<'a> {
     game: Option<Game>,
     /// Runs that have been recorded: they can be captured.
     captured: HashSet<u64>,
+    /// The newest running Game, as the hub was last told.
+    named: Option<(u32, String)>,
     /// The newest run, while it isn't recorded.
     watched: Option<Watched>,
 }
@@ -122,6 +124,7 @@ impl Recorder {
             skipped: BTreeSet::new(),
             game: None,
             captured: HashSet::new(),
+            named: None,
             watched: None,
         };
         // the first look finds a Game that is running already
@@ -176,7 +179,10 @@ impl Daemon<'_> {
 
         // only the newest running Game records
         let newest = runs.newest(&self.skipped).map(|run| (run.id, run.appid, sorted(run.pids())));
+        // an update waits for a Skipped game too
+        let any = runs.newest(&BTreeSet::new()).map(|run| run.appid);
         self.show_game(newest.as_ref().map(|n| n.1));
+        self.tell_of(&steam_root, any);
         self.hear_the_worker();
         self.watch(&steam_root, newest.as_ref());
         if let Some(worker) = &mut self.worker {
@@ -222,6 +228,14 @@ impl Daemon<'_> {
                 self.count_failure(id, &game);
             }
         }
+    }
+
+    /// Tells the hub which Game runs, Skipped or not; its name is read once.
+    fn tell_of(&mut self, steam_root: &Path, running: Option<u32>) {
+        if running != self.named.as_ref().map(|(appid, _)| *appid) {
+            self.named = running.map(|appid| (appid, self.name_of(steam_root, appid)));
+        }
+        self.hub.set_any_game(self.named.as_ref().map(|(_, name)| name.as_str()));
     }
 
     /// Tells the hub which running Game would be recorded.

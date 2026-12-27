@@ -46,6 +46,7 @@ export function App() {
           </button>
           <button className="link muted" onClick={() => go("about")}>
             Nightcap {state.version}
+            {state.status.update.available && <span className="dot" aria-label="update available" />}
           </button>
         </div>
       </nav>
@@ -69,7 +70,7 @@ function section(view: View, state: State, go: (section: SectionId) => void, buf
     case "buffer":
       return <Buffer info={buffer} />;
     case "about":
-      return <About version={state.version} />;
+      return <About version={state.version} update={state.status.update} />;
     default:
       return (
         <>
