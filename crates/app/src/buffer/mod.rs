@@ -265,13 +265,15 @@ impl Buffer {
                 self.repair();
             }
             hub.clear(ROOT_MISSING);
-        } else {
+        } else if !was_missing {
             let body = format!(
                 "The Buffer's folder {} isn't there: is its drive connected? Games aren't recorded until it \
                  is back. Nothing is written anywhere else.",
                 root.display()
             );
             hub.raise(warning(ROOT_MISSING, "Buffer drive missing", body));
+        }
+        if !there {
             let mut state = self.state();
             state.end = state.running.is_some();
         }

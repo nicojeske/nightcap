@@ -128,7 +128,10 @@ impl Daemon<'_> {
             if worker.since.elapsed() >= WORKING_AFTER {
                 self.hub.clear(WORKER_FAILED);
                 self.hub.clear(NO_NVENC);
-                self.hub.clear(DISK_FULL);
+                // not while this Recording is the one that filled the disk
+                if !self.buffer.must_end() && !worker.stopping {
+                    self.hub.clear(DISK_FULL);
+                }
             }
             if self.buffer.must_end() && !worker.stopping {
                 log::warn!("ending the Recording of {}: the Buffer can't take more", worker.game);
