@@ -29,6 +29,50 @@ def test_harness_hash_follows_the_device_set(monkeypatch):
     assert V.harness_hash() != before
 
 
+def qemu_command(monkeypatch, vm):
+    """The command line `vm.start()` runs, with systemd and QEMU left out."""
+    ran = []
+    monkeypatch.setattr(V.VM, "running", lambda self: False)
+    monkeypatch.setattr(
+        V.subprocess, "run", lambda cmd, **kw: ran.append(cmd) or V.subprocess.CompletedProcess(cmd, 0, "", "")
+    )
+    vm.start(loadvm="golden")
+    return ran[0]
+
+
+def machine_of(cmd):
+    return cmd[cmd.index("-machine") + 1]
+
+
+def test_start_uses_the_machine_type_golden_json_records(monkeypatch, tmp_path):
+    (tmp_path / "golden.json").write_text('{"machine": "pc-q35-10.2"}')
+    assert machine_of(qemu_command(monkeypatch, V.VM(tmp_path))) == "pc-q35-10.2,accel=kvm"
+
+
+@pytest.mark.parametrize("golden_json", ['{"harness": "0c966028c79d75ed"}', None])
+def test_start_gives_an_image_without_a_recorded_machine_type_the_one_it_was_built_with(
+    monkeypatch, tmp_path, golden_json
+):
+    if golden_json:
+        (tmp_path / "golden.json").write_text(golden_json)
+    assert machine_of(qemu_command(monkeypatch, V.VM(tmp_path))) == "pc-q35-11.1,accel=kvm"
+
+
+# `qemu-system-x86_64 -machine help` of QEMU 11.2, shortened
+MACHINE_HELP = """\
+Supported machines are:
+pc                   Standard PC (i440FX + PIIX, 1996) (alias of pc-i440fx-11.2)
+pc-i440fx-11.2       Standard PC (i440FX + PIIX, 1996) (default)
+q35                  Standard PC (Q35 + ICH9, 2009) (alias of pc-q35-11.2)
+pc-q35-11.2          Standard PC (Q35 + ICH9, 2009) (secure)
+pc-q35-11.1          Standard PC (Q35 + ICH9, 2009) (secure)
+"""
+
+
+def test_a_new_image_gets_the_versioned_type_q35_stands_for():
+    assert V.versioned_machine(MACHINE_HELP) == "pc-q35-11.2"
+
+
 def test_ps_command_carries_the_script_unquoted():
     script = "Write-Output 'it''s \"quoted\"'; $x = 1"
     cmd = V.ps_command(script)

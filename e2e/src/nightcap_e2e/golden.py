@@ -29,7 +29,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .qmp import QMP, QMPError
-from .vm import GUEST_DIR, OVMF_VARS, VM, VM_ROOT, WINDOWS_DIR, VMError, builder_pidfile, building, harness_hash
+from .vm import (
+    GUEST_DIR,
+    OVMF_VARS,
+    VM,
+    VM_ROOT,
+    WINDOWS_DIR,
+    VMError,
+    builder_pidfile,
+    building,
+    harness_hash,
+    versioned_machine,
+)
 
 ISO = "Win11.iso"
 DOWNLOADS = {
@@ -191,10 +202,16 @@ def build(root: Path = VM_ROOT, idle: float = IDLE_BEFORE_SAVE) -> dict:
     shutil.rmtree(build_dir, ignore_errors=True)
     build_dir.mkdir(parents=True)
     builder_pidfile(root).write_text(str(os.getpid()))
-    vm = VM(build_dir, steam=False)
+    qemu_help = subprocess.run(["qemu-system-x86_64", "-machine", "help"], capture_output=True, text=True, check=True)
+    machine = versioned_machine(qemu_help.stdout)
+    vm = VM(build_dir, steam=False, machine=machine)
     t_start = time.monotonic()
     try:
-        meta: dict = {"harness": harness_hash(), "started": datetime.now(UTC).isoformat(timespec="seconds")}
+        meta: dict = {
+            "harness": harness_hash(),
+            "machine": machine,
+            "started": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
         meta["install_s"] = round(install(vm, root, config_iso(build_dir, root)))
         log(f"installed in {meta['install_s']} s")
         vm.push_tools()
@@ -224,7 +241,7 @@ def build(root: Path = VM_ROOT, idle: float = IDLE_BEFORE_SAVE) -> dict:
         vm.down()
 
         log("checking the new image")
-        meta["check"] = check(VM(build_dir))
+        meta["check"] = check(VM(build_dir, machine=machine))
         meta["build_s"] = round(time.monotonic() - t_start)
         meta["finished"] = datetime.now(UTC).isoformat(timespec="seconds")
 
