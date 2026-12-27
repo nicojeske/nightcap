@@ -18,6 +18,7 @@ use super::capture::WindowCapture;
 use super::frames::Frames;
 use super::{now_us, window};
 use crate::audio::Timeline;
+use crate::config::VideoPrefs;
 use crate::encode::VideoSettings;
 use crate::recording::muxer::Muxer;
 use crate::recording::writer::{NewRecording, SAMPLE_RATE, TRACKS, Writer};
@@ -90,7 +91,9 @@ fn record(
     size: (u32, u32),
     ended: &impl Fn() -> bool,
 ) -> Result<()> {
-    let settings = VideoSettings { width: size.0, height: size.1, fps: FPS };
+    // read again for every Recording: a change applies from the next one
+    let VideoPrefs { quality, codec } = VideoPrefs::load()?;
+    let settings = VideoSettings { width: size.0, height: size.1, fps: FPS, quality, codec };
     let (mut frames_of, mut encoder) = Frames::open(capture, settings)?;
     let new = NewRecording {
         version: env!("CARGO_PKG_VERSION"),

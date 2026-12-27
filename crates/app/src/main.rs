@@ -8,6 +8,7 @@ use std::thread;
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use nightcap::config::Paths;
+use nightcap::encode::{NO_NVENC_EXIT, NoNvenc};
 use nightcap::hub::Hub;
 use nightcap::ipc::{self, Endpoint, Reply, Request, Server};
 #[cfg(target_os = "linux")]
@@ -76,7 +77,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             log::error!("{e:#}");
-            ExitCode::FAILURE
+            if e.downcast_ref::<NoNvenc>().is_some() { ExitCode::from(NO_NVENC_EXIT) } else { ExitCode::FAILURE }
         }
     }
 }

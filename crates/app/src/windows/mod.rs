@@ -3,7 +3,9 @@
 
 mod audio_capture;
 mod capture;
+mod convert;
 pub mod daemon;
+mod display;
 mod frames;
 mod procs;
 pub mod registry;

@@ -7,6 +7,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::audio::DEFAULT_VOICE_APPS;
+use crate::encode::{Codec, Quality};
 
 #[derive(Deserialize, Default)]
 struct Settings {
@@ -14,6 +15,9 @@ struct Settings {
     steam_root: Option<PathBuf>,
     voice_apps: Option<Vec<String>>,
     mic: Option<String>,
+    // read leniently: a value this version doesn't know means the default, not a broken file
+    quality: Option<serde_json::Value>,
+    codec: Option<serde_json::Value>,
 }
 
 /// What the settings say about the Tracks (the keys are described in `settings`).
@@ -39,6 +43,29 @@ impl AudioSettings {
     /// From this user's settings file.
     pub fn load() -> Result<AudioSettings> {
         AudioSettings::new(&settings_text()?)
+    }
+}
+
+/// What the settings say about the video.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VideoPrefs {
+    pub quality: Quality,
+    pub codec: Codec,
+}
+
+impl VideoPrefs {
+    /// From the settings file's text (`{}` if there is none).
+    pub fn new(settings: &str) -> Result<VideoPrefs> {
+        let settings: Settings = serde_json::from_str(settings).context("the settings file")?;
+        Ok(VideoPrefs {
+            quality: settings.quality.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default(),
+            codec: settings.codec.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default(),
+        })
+    }
+
+    /// From this user's settings file.
+    pub fn load() -> Result<VideoPrefs> {
+        VideoPrefs::new(&settings_text()?)
     }
 }
 
@@ -162,6 +189,15 @@ mod tests {
         let e = env(&[("HOME", "/home/a"), ("NIGHTCAP_ROOT", "/tmp/r"), ("NIGHTCAP_STEAM_ROOT", "/tmp/s")]);
         let p = Paths::new(e, settings).unwrap();
         assert_eq!((p.root, p.steam_root), (PathBuf::from("/tmp/r"), Some(PathBuf::from("/tmp/s"))));
+    }
+
+    #[test]
+    fn quality_and_codec_are_settings_and_unknown_values_mean_the_default() {
+        assert_eq!(VideoPrefs::new("{}").unwrap(), VideoPrefs { quality: Quality::Standard, codec: Codec::Hevc });
+        let v = VideoPrefs::new(r#"{"quality": "low", "codec": "av1"}"#).unwrap();
+        assert_eq!(v, VideoPrefs { quality: Quality::Low, codec: Codec::Av1 });
+        let v = VideoPrefs::new(r#"{"quality": "ultra", "codec": 7}"#).unwrap();
+        assert_eq!(v, VideoPrefs::default());
     }
 
     #[test]

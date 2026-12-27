@@ -2,6 +2,7 @@
 //! what only one platform does is in its own module.
 
 pub mod audio;
+pub mod colour;
 pub mod config;
 pub mod devices;
 pub mod encode;
