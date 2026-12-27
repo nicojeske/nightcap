@@ -1,7 +1,8 @@
 // What the Vulkan layer and Nightcap say to each other, over an abstract `SOCK_SEQPACKET` socket the main
-// process listens on. The layer (the client) says hello once; Nightcap asks for one frame at a time, so the
-// layer copies only what is encoded and never writes an image Nightcap is reading; the layer answers with the
-// shared image (a dmabuf) when it has a new one, and then with each frame's sync fd.
+// process listens on. The layer (the client) says hello once. It has a ring of `SLOTS` shared images: Nightcap
+// asks for a frame into one that it isn't reading, to be copied from the first present at or after a given
+// time, and asks ahead, so the layer goes on copying while Nightcap waits on the GPU. The layer answers each
+// request with that image (a dmabuf) when Nightcap doesn't have it yet, and then with the frame's sync fd.
 //
 // Both sides include this file, the layer being `no_std`: libc and core only. Every change to the messages
 // raises `VERSION`, but a hello always starts with `magic`, `version` and `kind`: that is how Nightcap tells a
@@ -10,16 +11,18 @@
 use core::mem::{size_of, zeroed};
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"NCLY");
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
+/// The shared images in the ring: at 60 fps, enough for a GPU wait of over 100 ms.
+pub const SLOTS: usize = 8;
 
 /// Layer to Nightcap, once: `pid`, `device_uuid`.
 pub const HELLO: u32 = 1;
-/// Nightcap to layer: copy the next presented frame.
+/// Nightcap to layer: copy the first frame presented at or after `time_us` into image `slot`.
 pub const REQUEST: u32 = 2;
-/// Layer to Nightcap, with the dmabuf: the shared image the following frames are in.
+/// Layer to Nightcap, with the dmabuf: the shared image that is in `slot` now.
 pub const TEXTURE: u32 = 3;
-/// Layer to Nightcap, with a sync fd that is signaled when the image holds the frame (without one: it
-/// already does).
+/// Layer to Nightcap, with a sync fd that is signaled when the image in `slot` holds the frame presented at
+/// `time_us` (without one: it already does).
 pub const FRAME: u32 = 4;
 /// Layer to Nightcap: `width` and `height` of the swapchain being captured, after the hello and whenever it
 /// changes; 0x0 once it is destroyed.
@@ -40,12 +43,18 @@ pub struct Msg {
     pub offset: u32,
     /// The swapchain's `VkColorSpaceKHR`.
     pub color_space: u32,
+    /// Which image of the ring.
+    pub slot: u32,
+    /// Keeps the layout the same on 32-bit, where a `u64` is only aligned to 4.
+    pub reserved: u32,
     pub modifier: u64,
+    /// `CLOCK_MONOTONIC` in microseconds.
+    pub time_us: i64,
     /// The GPU the game renders on.
     pub device_uuid: [u8; 16],
 }
 
-const _: () = assert!(size_of::<Msg>() == 64);
+const _: () = assert!(size_of::<Msg>() == 80);
 
 impl Msg {
     pub fn new(kind: u32) -> Msg {
@@ -55,6 +64,44 @@ impl Msg {
         msg.version = VERSION;
         msg.kind = kind;
         msg
+    }
+}
+
+/// `CLOCK_MONOTONIC` in microseconds.
+pub fn now_us() -> i64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: writes into the timespec
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    // the casts widen on 32-bit targets
+    #[allow(clippy::unnecessary_cast)]
+    let us = ts.tv_sec as i64 * 1_000_000 + ts.tv_nsec as i64 / 1000;
+    us
+}
+
+/// The frames Nightcap has asked the layer for and not got yet.
+#[derive(Default)]
+pub struct Requests([Option<i64>; SLOTS]);
+
+impl Requests {
+    pub const fn new() -> Requests {
+        Requests([None; SLOTS])
+    }
+
+    pub fn add(&mut self, slot: u32, at_us: i64) {
+        if let Some(request) = self.0.get_mut(slot as usize) {
+            *request = Some(at_us);
+        }
+    }
+
+    /// The image the frame presented at `now_us` goes into: that of the earliest request that is due.
+    pub fn due(&self, now_us: i64) -> Option<usize> {
+        let due =
+            self.0.iter().enumerate().filter_map(|(slot, &at)| at.filter(|&at| at <= now_us).map(|at| (at, slot)));
+        due.min().map(|(_, slot)| slot)
+    }
+
+    pub fn done(&mut self, slot: usize) {
+        self.0[slot] = None;
     }
 }
 
@@ -194,5 +241,30 @@ pub fn recv(socket: i32, flags: i32) -> Received {
             return Received::Closed;
         }
         Received::Message(msg, fd)
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_is_copied_only_once_a_request_is_due_and_the_earliest_first() {
+        let mut requests = Requests::new();
+        requests.add(2, 30);
+        requests.add(5, 20);
+        assert_eq!(requests.due(19), None);
+        assert_eq!(requests.due(35), Some(5));
+        requests.done(5);
+        assert_eq!(requests.due(35), Some(2));
+        requests.done(2);
+        assert_eq!(requests.due(35), None);
+    }
+
+    #[test]
+    fn a_slot_past_the_ring_is_ignored() {
+        let mut requests = Requests::new();
+        requests.add(SLOTS as u32, 0);
+        assert_eq!(requests.due(1), None);
     }
 }

@@ -1,5 +1,5 @@
-//! The shared image and the copy into it: an exportable dmabuf image of the captured swapchain's size and
-//! format, and per swapchain image the commands and semaphores of one copy.
+//! The shared images and the copy into them: a ring of exportable dmabuf images of the captured swapchain's
+//! size and format, and per swapchain image the commands and semaphores of one copy.
 
 use alloc::vec::Vec;
 use core::ffi::{CStr, c_void};
@@ -11,7 +11,7 @@ use vulkanalia_sys::layer::PFN_vkSetDeviceLoaderData;
 
 use crate::link::Link;
 use crate::next::{InstanceData, Swapchain, functions};
-use crate::protocol::{self, Msg};
+use crate::protocol::{self, Msg, SLOTS};
 
 functions!(
     /// The device functions a copy takes.
@@ -123,20 +123,33 @@ struct Slot {
     export: vk::Semaphore,
 }
 
+/// An image of the ring.
+#[derive(Clone, Copy)]
+struct Shared {
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    /// The image's dmabuf, kept so a reconnected Nightcap can have it again.
+    fd: i32,
+    modifier: u64,
+    stride: u32,
+    offset: u32,
+}
+
+/// Where a copy goes, and when its frame was presented.
+pub struct Target {
+    pub slot: usize,
+    pub presented_us: i64,
+}
+
 pub struct Capture {
     pub device: vk::Device,
     pub swapchain: vk::SwapchainKHR,
     extent: vk::Extent2D,
     color_space: vk::ColorSpaceKHR,
-    family: u32,
-    image: vk::Image,
-    memory: vk::DeviceMemory,
-    /// The image's dmabuf, kept so a reconnected Nightcap can have it again.
-    fd: i32,
+    format: vk::Format,
     fourcc: u32,
-    modifier: u64,
-    stride: u32,
-    offset: u32,
+    /// Each made when Nightcap first asks for it.
+    images: [Option<Shared>; SLOTS],
     pool: vk::CommandPool,
     slots: Vec<Option<Slot>>,
 }
@@ -149,28 +162,53 @@ impl Capture {
             swapchain: swapchain.handle,
             extent: swapchain.extent,
             color_space: swapchain.color_space,
-            family,
-            image: vk::Image::null(),
-            memory: vk::DeviceMemory::null(),
-            fd: -1,
+            format,
             fourcc,
-            modifier: 0,
-            stride: 0,
-            offset: 0,
+            images: [None; SLOTS],
             pool: vk::CommandPool::null(),
             slots: swapchain.images.iter().map(|_| None).collect(),
         };
-        // SAFETY: the device is valid; everything made here is destroyed by `destroy`
-        match unsafe { capture.make_image(gpu, format) } {
-            Ok(()) => Some(capture),
-            Err(_) => {
-                capture.destroy(gpu);
-                None
+        let pool = vk::CommandPoolCreateInfo {
+            flags: vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER,
+            queue_family_index: family,
+            ..Default::default()
+        };
+        // SAFETY: a valid create info on a valid device
+        let made = unsafe { (gpu.fns.create_pool)(gpu.device, &pool, null(), &mut capture.pool) };
+        check(made).ok()?;
+        Some(capture)
+    }
+
+    /// The image of `slot`, made if it isn't there yet.
+    fn shared(&mut self, gpu: &Gpu, slot: usize) -> Result<Shared, vk::Result> {
+        if let Some(shared) = self.images[slot] {
+            return Ok(shared);
+        }
+        let mut shared = Shared {
+            image: vk::Image::null(),
+            memory: vk::DeviceMemory::null(),
+            fd: -1,
+            modifier: 0,
+            stride: 0,
+            offset: 0,
+        };
+        // SAFETY: the device is valid; what is made is destroyed here or by `destroy`
+        unsafe {
+            match self.make_image(gpu, &mut shared) {
+                Ok(()) => {
+                    self.images[slot] = Some(shared);
+                    Ok(shared)
+                }
+                Err(e) => {
+                    free(gpu, &shared);
+                    Err(e)
+                }
             }
         }
     }
 
-    unsafe fn make_image(&mut self, gpu: &Gpu, format: vk::Format) -> Result<(), vk::Result> {
+    unsafe fn make_image(&self, gpu: &Gpu, shared: &mut Shared) -> Result<(), vk::Result> {
+        let format = self.format;
         let modifiers = modifiers(gpu, format);
         if modifiers.is_empty() {
             return Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED);
@@ -200,10 +238,10 @@ impl Capture {
                 usage: vk::ImageUsageFlags::TRANSFER_DST,
                 ..Default::default()
             };
-            check((f.create_image)(device, &info, null(), &mut self.image))?;
+            check((f.create_image)(device, &info, null(), &mut shared.image))?;
 
             let mut requirements = vk::MemoryRequirements::default();
-            (f.image_memory_requirements)(device, self.image, &mut requirements);
+            (f.image_memory_requirements)(device, shared.image, &mut requirements);
             let types = &gpu.memory.memory_types;
             let count = gpu.memory.memory_type_count as usize;
             let usable = |i: usize| requirements.memory_type_bits & (1 << i) != 0;
@@ -211,7 +249,7 @@ impl Capture {
                 .find(|&i| usable(i) && types[i].property_flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL))
                 .or_else(|| (0..count).find(|&i| usable(i)))
                 .ok_or(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)?;
-            let dedicated = vk::MemoryDedicatedAllocateInfo { image: self.image, ..Default::default() };
+            let dedicated = vk::MemoryDedicatedAllocateInfo { image: shared.image, ..Default::default() };
             let export = vk::ExportMemoryAllocateInfo {
                 next: (&dedicated as *const vk::MemoryDedicatedAllocateInfo).cast(),
                 handle_types: vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
@@ -223,34 +261,27 @@ impl Capture {
                 memory_type_index: index as u32,
                 ..Default::default()
             };
-            check((f.allocate_memory)(device, &allocate, null(), &mut self.memory))?;
-            check((f.bind_image_memory)(device, self.image, self.memory, 0))?;
+            check((f.allocate_memory)(device, &allocate, null(), &mut shared.memory))?;
+            check((f.bind_image_memory)(device, shared.image, shared.memory, 0))?;
 
             let get_fd = vk::MemoryGetFdInfoKHR {
-                memory: self.memory,
+                memory: shared.memory,
                 handle_type: vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
                 ..Default::default()
             };
-            check((f.memory_fd)(device, &get_fd, &mut self.fd))?;
+            check((f.memory_fd)(device, &get_fd, &mut shared.fd))?;
             let mut chosen = vk::ImageDrmFormatModifierPropertiesEXT::default();
-            check((f.image_modifier)(device, self.image, &mut chosen))?;
-            self.modifier = chosen.drm_format_modifier;
+            check((f.image_modifier)(device, shared.image, &mut chosen))?;
+            shared.modifier = chosen.drm_format_modifier;
             let plane = vk::ImageSubresource {
                 aspect_mask: vk::ImageAspectFlags::MEMORY_PLANE_0_EXT,
                 mip_level: 0,
                 array_layer: 0,
             };
             let mut layout = vk::SubresourceLayout::default();
-            (f.image_layout)(device, self.image, &plane, &mut layout);
-            self.stride = layout.row_pitch as u32;
-            self.offset = layout.offset as u32;
-
-            let pool = vk::CommandPoolCreateInfo {
-                flags: vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER,
-                queue_family_index: self.family,
-                ..Default::default()
-            };
-            check((f.create_pool)(device, &pool, null(), &mut self.pool))?;
+            (f.image_layout)(device, shared.image, &plane, &mut layout);
+            shared.stride = layout.row_pitch as u32;
+            shared.offset = layout.offset as u32;
         }
         Ok(())
     }
@@ -295,7 +326,7 @@ impl Capture {
         }
     }
 
-    /// Copies swapchain image `source` (number `index`) into the shared image and tells Nightcap. Returns
+    /// Copies swapchain image `source` (number `index`) into the target's image and tells Nightcap. Returns
     /// the semaphore the present must wait on instead of `waits`.
     ///
     /// # Safety
@@ -305,12 +336,13 @@ impl Capture {
         &mut self,
         gpu: &Gpu,
         queue: vk::Queue,
-        source: vk::Image,
-        index: usize,
+        (source, index): (vk::Image, usize),
         waits: &[vk::Semaphore],
+        target: Target,
         link: &mut Link,
     ) -> Option<vk::Semaphore> {
-        let (image, extent) = (self.image, self.extent);
+        let shared = self.shared(gpu, target.slot).ok()?;
+        let (image, extent) = (shared.image, self.extent);
         let slot = self.slot(gpu, index).ok()?;
         let (device, f) = (gpu.device, &gpu.fns);
         // SAFETY: the slot's objects are idle once its fence is signaled; the image is ours
@@ -413,7 +445,7 @@ impl Capture {
                 let _ = (f.wait_for_fences)(device, 1, &slot.fence, vk::TRUE, 1_000_000_000);
                 sync = -1;
             }
-            self.send(link, sync);
+            self.send(link, &shared, &target, sync);
             if sync >= 0 {
                 libc::close(sync);
             }
@@ -421,22 +453,27 @@ impl Capture {
         Some(slot.present)
     }
 
-    /// Tells Nightcap about the frame (and first about the shared image, if it hasn't got it).
-    fn send(&self, link: &mut Link, sync: i32) {
-        if !link.texture_sent {
+    /// Tells Nightcap about the frame (and first about its image, if it hasn't got it).
+    fn send(&self, link: &mut Link, shared: &Shared, target: &Target, sync: i32) {
+        let slot = target.slot as u32;
+        if link.textures_sent & (1 << slot) == 0 {
             let mut msg = Msg::new(protocol::TEXTURE);
+            msg.slot = slot;
             msg.width = self.extent.width;
             msg.height = self.extent.height;
             msg.fourcc = self.fourcc;
-            msg.modifier = self.modifier;
-            msg.stride = self.stride;
-            msg.offset = self.offset;
+            msg.modifier = shared.modifier;
+            msg.stride = shared.stride;
+            msg.offset = shared.offset;
             msg.color_space = self.color_space.as_raw() as u32;
-            link.send(&msg, Some(self.fd));
-            link.texture_sent = true;
+            link.send(&msg, Some(shared.fd));
+            link.textures_sent |= 1 << slot;
         }
-        link.send(&Msg::new(protocol::FRAME), (sync >= 0).then_some(sync));
-        link.requested = false;
+        let mut msg = Msg::new(protocol::FRAME);
+        msg.slot = slot;
+        msg.time_us = target.presented_us;
+        link.send(&msg, (sync >= 0).then_some(sync));
+        link.requests.done(target.slot);
     }
 
     /// Frees everything, once the copies still running are done.
@@ -451,11 +488,22 @@ impl Capture {
                 (f.destroy_semaphore)(device, slot.export, null());
             }
             (f.destroy_pool)(device, self.pool, null());
-            (f.destroy_image)(device, self.image, null());
-            (f.free_memory)(device, self.memory, null());
-            if self.fd >= 0 {
-                libc::close(self.fd);
+            for shared in self.images.iter().flatten() {
+                free(gpu, shared);
             }
+        }
+    }
+}
+
+/// # Safety
+/// `shared` was made on this GPU's device and no copy into it is running.
+unsafe fn free(gpu: &Gpu, shared: &Shared) {
+    // SAFETY: as above; null handles are allowed to be destroyed
+    unsafe {
+        (gpu.fns.destroy_image)(gpu.device, shared.image, null());
+        (gpu.fns.free_memory)(gpu.device, shared.memory, null());
+        if shared.fd >= 0 {
+            libc::close(shared.fd);
         }
     }
 }
