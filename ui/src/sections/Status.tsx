@@ -37,7 +37,7 @@ export function Status({ status, video, marker, buffer, checklist, highlight, on
         Marker hotkey: {markerKey(marker)}
       </p>
       {warnings.map((w) => (
-        <section key={w.id} className={`card${w.id === highlight ? " highlight" : ""}`} ref={w.id === highlight ? scrollTo : undefined}>
+        <section key={w.id} className={`card${w.quiet ? " quiet" : ""}${w.id === highlight ? " highlight" : ""}`} ref={w.id === highlight ? scrollTo : undefined}>
           <h3>{w.title}</h3>
           <p>{w.body}</p>
           <div className="card-actions">

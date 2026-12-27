@@ -56,7 +56,8 @@ const PAD: Record<string, string> = { MINUS: "-", PLUS: "+", MULTIPLY: "*", DIVI
 
 /** Nightcap's name of a hotkey (`Ctrl+PAD_MINUS`) as a person reads it (`Ctrl+Num -`). */
 export function keyLabel(hotkey: string): string {
-  return hotkey.replace(/PAD_(\w+)$/, (_, key: string) => `Num ${PAD[key] ?? key}`);
+  // and a desktop's own words for a keypad key it has bound, "Num+-"
+  return hotkey.replace(/PAD_(\w+)$/, (_, key: string) => `Num ${PAD[key] ?? key}`).replace(/Num\+(?=.)/, "Num ");
 }
 
 /** The sections that need a look. */
@@ -64,9 +65,9 @@ export function dotted(warnings: Warning[]): Set<SectionId> {
   return new Set(warnings.flatMap((w) => (w.quiet ? [w.section] : [w.section, "status" as const])));
 }
 
-/** "12.3 GB", as the Buffer counts (10^9 bytes). */
+/** "12.3 GB", as the Buffer counts (10^9 bytes); below 1 GB "512 MB". */
 export function gigabytes(bytes: number): string {
-  return `${(bytes / 1e9).toFixed(1)} GB`;
+  return bytes < 999_500_000 ? `${(bytes / 1e6).toFixed(0)} MB` : `${(bytes / 1e9).toFixed(1)} GB`;
 }
 
 const COLOURS = ["#3d6fe0", "#2a9d6f", "#8e59c9", "#c97a2b", "#c0507a", "#2c8fa8", "#7a8a2e", "#a8553c"];

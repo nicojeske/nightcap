@@ -26,6 +26,8 @@ The same with `scripts/tag-release 0.3.0-beta.1`. It is published as a prereleas
 
 The `feeds` release is a prerelease that only carries `beta.json`. Don't delete it or its tag. Its tag must come from Forgejo (`git tag feeds main && git push origin feeds`, once, before the first release): the mirror deletes tags and branches that exist only on GitHub. To withdraw a bad beta, delete its release and upload an older `latest.json` to `feeds` as `beta.json`.
 
+`beta.json` is made by the `feeds` workflow when the first release or beta is published: after publishing it, check that the workflow ran and the Beta URL answers. A copy with Beta updates on that finds no `beta.json` checks `latest.json` instead.
+
 Installed copies check their feed at each start and on "Check now", and install only on a click. To try one against a feed of your own, start Nightcap with `NIGHTCAP_UPDATE_FEEDS` set to the URL of a folder that serves `latest.json` and `beta.json`; what it downloads must still be signed with the key below and be newer than what runs. A release build takes only `https` there.
 
 ## Signing key

@@ -67,6 +67,10 @@ describe("Updates", () => {
     expect(renderUpdate({ checking: true })).toContain("Checking");
     expect(renderUpdate({ error: "Couldn't check for updates" })).toContain("Couldn");
   });
+  it("doesn't claim to be up to date after a check that failed", () => {
+    const html = renderUpdate({ error: "Couldn't check for updates. The log says why." });
+    expect(html).not.toContain("up to date");
+  });
   it("says so where the build can't update itself", () => {
     const html = renderUpdate({ supported: false, checked: false });
     expect(html).toContain("doesn&#x27;t update itself");

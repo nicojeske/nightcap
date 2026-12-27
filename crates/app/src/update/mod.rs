@@ -251,7 +251,7 @@ impl Updates {
         inner.wanted = false;
         inner.bytes = None;
         inner.status.install = None;
-        inner.status.error = Some(format!("{what}: {error:#}"));
+        inner.status.error = Some(format!("{what}. The log says why."));
         self.publish(&inner);
     }
 
@@ -282,7 +282,7 @@ impl Updates {
             }
             Err(e) => {
                 log::warn!("can't check for updates: {e:#}");
-                inner.status.error = Some(format!("Couldn't check for updates: {e:#}"));
+                inner.status.error = Some("Couldn't check for updates. The log says why.".into());
             }
         }
         self.publish(&inner);
@@ -599,7 +599,7 @@ mod tests {
         world.run();
         let status = world.status();
         assert_eq!(status.available.as_deref(), Some("0.3.0"));
-        assert_eq!(status.error.as_deref(), Some("Couldn't check for updates: no network"));
+        assert_eq!(status.error.as_deref(), Some("Couldn't check for updates. The log says why."));
     }
 
     #[test]

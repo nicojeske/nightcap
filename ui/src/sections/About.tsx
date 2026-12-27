@@ -109,13 +109,14 @@ export function UpdateSettings({ update, onCheck, onInstall, onBeta }: Updating)
   );
 }
 
-function describe({ available, install, checking, checked }: UpdateStatus) {
+function describe({ available, install, checking, checked, error }: UpdateStatus) {
   if (install?.state === "waiting") return `Installs when ${install.game} closes.`;
   if (install?.state === "downloading") return `Downloading Nightcap ${available}…`;
   if (install?.state === "installing") return `Installing Nightcap ${available}…`;
   if (checking) return "Checking for updates…";
   if (available) return `Nightcap ${available} is available. Installing restarts Nightcap.`;
-  return checked ? "Nightcap is up to date." : "";
+  // a check that failed found nothing out
+  return checked && !error ? "Nightcap is up to date." : "";
 }
 
 interface Question {

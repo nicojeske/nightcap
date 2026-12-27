@@ -39,12 +39,17 @@ impl<R: Runtime> PluginSource<R> {
 
 impl<R: Runtime> Source for PluginSource<R> {
     fn check(&self, beta: bool) -> Result<Option<Arc<dyn Package>>> {
-        let url = feed(self.feeds.as_deref(), beta);
-        let url = url.parse().with_context(|| format!("the feed's address {url}"))?;
+        // the plugin takes the first that answers: with no beta.json (before the first release) the releases' feed
+        let channels = if beta { &[true, false][..] } else { &[false] };
+        let parse = |&beta| {
+            let url = feed(self.feeds.as_deref(), beta);
+            url.parse().with_context(|| format!("the feed's address {url}"))
+        };
+        let urls = channels.iter().map(parse).collect::<Result<Vec<_>>>()?;
         let mut builder = self
             .app
             .updater_builder()
-            .endpoints(vec![url])?
+            .endpoints(urls)?
             .timeout(CHECK_TIMEOUT)
             .version_comparator(move |current, release| offered(&current, &release.version, beta))
             // Windows: the plugin would have the installer start the new version with this process's own

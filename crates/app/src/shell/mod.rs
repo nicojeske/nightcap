@@ -164,6 +164,8 @@ pub(crate) fn open_window(app: &AppHandle, view: Option<View>) {
             .inner_size(820.0, 580.0)
             .min_inner_size(720.0, 480.0)
             .background_color(tauri::window::Color(0x23, 0x26, 0x29, 0xff))
+            // the title bar and, on Linux, the dropdowns' popups, as dark as the page
+            .theme(Some(tauri::Theme::Dark))
             .build();
         match built {
             // else Windows leaves a new window behind the Game in front

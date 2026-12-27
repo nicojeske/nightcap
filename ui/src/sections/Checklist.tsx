@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, type BufferInfo, type Marker, type SectionId, type State } from "../api";
 import { encoder, keyLabel, WARNING } from "../model";
 
-type Status = Pick<State["status"], "warnings" | "probe">;
+type Status = Pick<State["status"], "recording" | "warnings" | "probe">;
 
 interface Props {
   status: Status;
@@ -70,7 +70,7 @@ export function ChecklistView({ status, buffer, marker, voice, onGo, onConfirm, 
   const steam = status.warnings.some((w) => w.id === WARNING.steamRecording);
   return (
     <section className="checklist">
-      <h3>Nightcap is recording. Check these once</h3>
+      <h3>{heading(status)}. Check these once</h3>
       <ul>
         <Item name="Steam recording" done={!steam}>
           {steam ? "On. Turn it off in Steam under Settings → Game Recording." : "Off"}
@@ -103,6 +103,11 @@ export function ChecklistView({ status, buffer, marker, voice, onGo, onConfirm, 
       </div>
     </section>
   );
+}
+
+function heading({ recording, warnings }: Status) {
+  if (warnings.some((w) => w.id === WARNING.noNvenc)) return "Nightcap can't record yet";
+  return recording ? "Nightcap is recording" : "Nightcap is ready";
 }
 
 function Item({ name, done, children }: { name: string; done: boolean; children: ReactNode }) {

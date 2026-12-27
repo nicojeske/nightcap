@@ -5,7 +5,7 @@ import { ChecklistView } from "./Checklist";
 
 type Props = Parameters<typeof ChecklistView>[0];
 
-const status: Props["status"] = { warnings: [], probe: { gpu: "RTX 4080", hevc: true, av1: true } };
+const status: Props["status"] = { recording: null, warnings: [], probe: { gpu: "RTX 4080", hevc: true, av1: true } };
 const marker: Marker = {
   kind: "windows",
   hotkey: "Ctrl+F12",
@@ -44,10 +44,17 @@ function item(html: string, name: string) {
 describe("first-run checklist", () => {
   it("asks to be checked once, with Done", () => {
     const html = render();
-    expect(html).toContain("Nightcap is recording. Check these once");
+    expect(html).toContain("Check these once");
     expect(html).toContain(">Done</button>");
   });
 
+  it("says in its heading whether Nightcap is recording", () => {
+    const recording = { appid: 1, game: "G", seconds: 3 };
+    expect(render({ status: { ...status, recording } })).toContain("Nightcap is recording. Check these once");
+    expect(render()).toContain("Nightcap is ready. Check these once");
+    const none = { ...status, warnings: [warning("no-nvenc", "No card.")] };
+    expect(render({ status: none })).toContain("Nightcap can&#x27;t record yet. Check these once");
+  });
   it("ticks Steam recording once it is off", () => {
     const off = item(render(), "Steam recording");
     expect(off.done).toBe(true);
@@ -111,7 +118,7 @@ describe("first-run checklist", () => {
     expect(found.done).toBe(true);
     expect(found.text).toContain("RTX 4080, HEVC and AV1");
     const probe = { gpu: null, hevc: false, av1: false };
-    const none = item(render({ status: { probe, warnings: [warning("no-nvenc", "No card.")] } }), "Encoder");
+    const none = item(render({ status: { recording: null, probe, warnings: [warning("no-nvenc", "No card.")] } }), "Encoder");
     expect(none.done).toBe(false);
     expect(none.text).toContain("No card.");
   });

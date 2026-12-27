@@ -47,7 +47,7 @@ impl Footage {
 
     /// The size as the question says it.
     pub fn size(&self) -> String {
-        let size = format!("{:.1} GB", self.bytes() as f64 / 1e9);
+        let size = human_size(self.bytes());
         match self.unreachable.first() {
             Some(root) => format!("{size}, not counting {}, which can't be reached", root.display()),
             None => size,
@@ -113,6 +113,11 @@ fn remove_layer(data_home: &Path) -> Result<()> {
     remove_empty(&data_home.join("nightcap/layer"));
     remove_empty(&data_home.join("nightcap"));
     Ok(())
+}
+
+/// "12.3 GB", and below 1 GB "512 MB", as the window says it (`gigabytes` in ui/src/model.ts).
+pub fn human_size(bytes: u64) -> String {
+    if bytes < 999_500_000 { format!("{:.0} MB", bytes as f64 / 1e6) } else { format!("{:.1} GB", bytes as f64 / 1e9) }
 }
 
 /// Removes Nightcap from this PC: always what it put into the desktop, the footage and settings if asked.
@@ -234,6 +239,6 @@ mod tests {
         let i = installed();
         // two 3 s chunks in six streams, 100 bytes each
         assert_eq!(Footage::of(&i.paths).bytes(), 1200);
-        assert_eq!(Footage::of(&i.paths).size(), "0.0 GB");
+        assert_eq!(Footage::of(&i.paths).size(), "0 MB");
     }
 }

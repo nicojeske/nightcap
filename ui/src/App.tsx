@@ -45,7 +45,7 @@ export function App() {
           <button className="link" onClick={api.openLog}>
             Open log
           </button>
-          <button className="link muted" onClick={() => go("about")}>
+          <button className={`link ${view.section === "about" ? "current" : "muted"}`} onClick={() => go("about")}>
             Nightcap {state.version}
             {state.status.update.available && <span className="dot" aria-label="update available" />}
           </button>

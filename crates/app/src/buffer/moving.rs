@@ -1,6 +1,7 @@
 //! Changing the root: the footage is moved to the new one (finished Recordings, one at a time, copied and then
 //! deleted) or discarded. The running Recording finishes where it is and moves when it has ended.
 
+use crate::removal::human_size;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -48,9 +49,9 @@ impl Buffer {
             let free = (self.free)(&target).unwrap_or(u64::MAX);
             if free < bytes + self.floor {
                 bail!(
-                    "the footage ({:.1} GB) doesn't fit there with 10 GB to spare ({:.1} GB are free)",
-                    bytes as f64 / 1e9,
-                    free as f64 / 1e9
+                    "the footage ({}) doesn't fit there with 10 GB to spare ({} are free)",
+                    human_size(bytes),
+                    human_size(free)
                 );
             }
         }

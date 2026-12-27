@@ -48,4 +48,9 @@ describe("Status", () => {
     });
     for (const text of ["Disk almost full", "Why.", "Change limits", "Open log"]) expect(html).toContain(text);
   });
+  it("shows a quiet warning quietly", () => {
+    const card = { id: "marker-hotkey", section: "marker", title: "Marker hotkey not set", body: "b", action: null } as const;
+    expect(render({ recording: null, warnings: [{ ...card, quiet: true }] })).toContain('class="card quiet"');
+    expect(render({ recording: null, warnings: [{ ...card, quiet: false }] })).not.toContain("quiet");
+  });
 });
