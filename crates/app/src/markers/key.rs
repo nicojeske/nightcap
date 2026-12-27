@@ -183,11 +183,18 @@ impl Hotkeys {
     pub fn state(&self) -> State {
         let saved = self.load();
         let hotkey = saved.hotkey.flatten();
+        let kind = self.binder.kind();
+        let active = self.binder.bound();
+        // a portal's binding is the desktop's: its dialog may have been given another key than Steam's
+        let bound_to_it = match (kind, &active, hotkey.as_deref().and_then(|n| n.parse::<Hotkey>().ok())) {
+            (Kind::Portal, Some(words), Some(hotkey)) => hotkey.described_as(words),
+            _ => true,
+        };
         State {
-            kind: self.binder.kind(),
-            from_steam: saved.from_steam && hotkey.is_some(),
+            kind,
+            from_steam: saved.from_steam && hotkey.is_some() && bound_to_it,
             hotkey,
-            active: self.binder.bound(),
+            active,
             sound: saved.sound,
             command: self.command.clone(),
         }
@@ -223,6 +230,8 @@ mod tests {
         kind: Option<Kind>,
         /// Another program has these.
         taken: Vec<&'static str>,
+        /// What the desktop's dialog ended up binding, whatever was asked for.
+        chosen: Option<&'static str>,
         bound: Mutex<Option<String>>,
     }
 
@@ -237,7 +246,7 @@ mod tests {
                 *self.bound.lock().unwrap() = None;
                 return Err("already registered".into());
             }
-            *self.bound.lock().unwrap() = name;
+            *self.bound.lock().unwrap() = self.chosen.map(Into::into).or(name);
             Ok(())
         }
 
@@ -288,6 +297,17 @@ mod tests {
         let again = setup.start(Fake::default());
         assert_eq!(again.state().hotkey.as_deref(), Some("Ctrl+F9"));
         assert!(!again.state().from_steam, "the user's own choice");
+    }
+
+    #[test]
+    fn a_key_the_user_picked_in_the_desktops_dialog_isnt_steams() {
+        let setup = Setup::new(Some("KEY_F9"));
+        // the dialog was offered F9, and the user chose F8
+        let hotkeys = setup.start(Fake { kind: Some(Kind::Portal), chosen: Some("F8"), ..Fake::default() });
+        assert!(!hotkeys.state().from_steam);
+        let setup = Setup::new(Some("Ctrl\tKEY_F9"));
+        let hotkeys = setup.start(Fake { kind: Some(Kind::Portal), chosen: Some("Strg+F9"), ..Fake::default() });
+        assert!(hotkeys.state().from_steam, "the desktop's own words for Steam's key");
     }
 
     #[test]
