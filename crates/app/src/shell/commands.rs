@@ -8,9 +8,10 @@ use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt as _;
 
 use super::{Shell, View};
+use crate::config::AudioSettings;
 use crate::devices::{self, Devices};
 use crate::ipc::Status;
-use crate::settings::{self, Audio};
+use crate::settings;
 
 pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![state, take_view, audio, set_audio, audio_devices, open_log, open_root]
@@ -44,12 +45,12 @@ fn take_view(shell: State<Shell>) -> Option<View> {
 }
 
 #[tauri::command]
-fn audio(shell: State<Shell>) -> Result<Audio, String> {
+fn audio(shell: State<Shell>) -> Result<AudioSettings, String> {
     settings::load_audio(&shell.files.settings).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-fn set_audio(shell: State<Shell>, audio: Audio) -> Result<(), String> {
+fn set_audio(shell: State<Shell>, audio: AudioSettings) -> Result<(), String> {
     settings::save_audio(&shell.files.settings, &audio).map_err(|e| {
         log::error!("can't save the settings: {e:#}");
         format!("{e:#}")

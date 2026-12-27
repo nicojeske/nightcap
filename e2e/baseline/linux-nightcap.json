@@ -1,10 +1,10 @@
 {
   "about": "Regression baseline for e2e/run (see e2e/src/nightcap_e2e/metrics.py). Update only on purpose: e2e/run linux --update-baseline.",
-  "updated": "2026-12-27T00:46:12+00:00",
-  "run": "20261227T004440Z",
+  "updated": "2026-12-27T01:29:58+00:00",
+  "run": "20261227T012814Z",
   "metrics": {
-    "recorder_cpu_s_per_min": 2.435,
-    "recorder_peak_rss_mb": 416.2,
+    "recorder_cpu_s_per_min": 2.894,
+    "recorder_peak_rss_mb": 427.0,
     "recorder_peak_vram_mb": 368.0,
     "idle_cpu_s_per_min": 0.011,
     "idle_rss_mb": 24.5,

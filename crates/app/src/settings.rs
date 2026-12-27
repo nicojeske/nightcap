@@ -13,31 +13,18 @@
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::config::read_or_empty;
+use crate::config::{AudioSettings, read_or_empty};
 use crate::recording::writer::write_atomically;
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub struct Audio {
-    #[serde(default = "default_voice_apps")]
-    pub voice_apps: Vec<String>,
-    #[serde(default)]
-    pub mic: Option<String>,
-}
-
-fn default_voice_apps() -> Vec<String> {
-    ["Discord", "TeamSpeak", "Mumble"].map(String::from).to_vec()
-}
-
-/// The Audio tracks settings in the file at `path` (the defaults without one).
-pub fn load_audio(path: &Path) -> Result<Audio> {
-    serde_json::from_str(&read_or_empty(path)?).with_context(|| format!("the settings file {}", path.display()))
+/// The Audio tracks settings in the file at `path` (the defaults without one), read as a Recording reads them.
+pub fn load_audio(path: &Path) -> Result<AudioSettings> {
+    AudioSettings::new(&read_or_empty(path)?).with_context(|| format!("reading {}", path.display()))
 }
 
 /// Puts `audio` into the file at `path`, keeping its other settings.
-pub fn save_audio(path: &Path, audio: &Audio) -> Result<()> {
+pub fn save_audio(path: &Path, audio: &AudioSettings) -> Result<()> {
     let text = read_or_empty(path)?;
     let mut settings: Map<String, Value> =
         serde_json::from_str(&text).with_context(|| format!("the settings file {}", path.display()))?;
@@ -69,7 +56,8 @@ mod tests {
         let path = dir.path().join("sub/settings.json");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, r#"{"root": "/mnt/big", "later": {"a": 1}}"#).unwrap();
-        let audio = Audio { voice_apps: vec!["Discord".into(), "vesktop".into()], mic: Some("alsa_input.usb".into()) };
+        let audio =
+            AudioSettings { voice_apps: vec!["Discord".into(), "vesktop".into()], mic: Some("alsa_input.usb".into()) };
         save_audio(&path, &audio).unwrap();
         assert_eq!(load_audio(&path).unwrap(), audio);
         let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -80,9 +68,9 @@ mod tests {
     fn no_voice_apps_stays_none_and_the_default_mic_leaves_the_key_out() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        save_audio(&path, &Audio { voice_apps: vec![], mic: Some("m".into()) }).unwrap();
-        save_audio(&path, &Audio { voice_apps: vec![], mic: None }).unwrap();
-        assert_eq!(load_audio(&path).unwrap(), Audio { voice_apps: vec![], mic: None });
+        save_audio(&path, &AudioSettings { voice_apps: vec![], mic: Some("m".into()) }).unwrap();
+        save_audio(&path, &AudioSettings { voice_apps: vec![], mic: None }).unwrap();
+        assert_eq!(load_audio(&path).unwrap(), AudioSettings { voice_apps: vec![], mic: None });
         assert!(!std::fs::read_to_string(&path).unwrap().contains("mic"));
     }
 
@@ -91,7 +79,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         std::fs::write(&path, "{oops").unwrap();
-        assert!(save_audio(&path, &Audio { voice_apps: vec![], mic: None }).is_err());
+        assert!(save_audio(&path, &AudioSettings { voice_apps: vec![], mic: None }).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{oops");
     }
 }
