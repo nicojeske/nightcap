@@ -42,7 +42,7 @@ pub struct Script {
     /// A small helper window first, which stays; the game window opens this long after.
     pub helper_s: Option<f64>,
     /// No picture to record for this long: on Linux a window nothing is presented to with Vulkan (as a game
-    /// that renders otherwise has; X11 only, a Wayland window with nothing drawn isn't shown), on Windows
+    /// that renders otherwise has; on X11, because a Wayland window with nothing drawn isn't shown), on Windows
     /// black frames.
     pub no_picture_s: Option<f64>,
     /// Minimized, with nothing drawn, from here for this long.
@@ -448,7 +448,14 @@ pub fn run(cfg: Config) -> Result<u32> {
         }
         None => None,
     };
-    let event_loop = EventLoop::new()?;
+    let mut builder = EventLoop::builder();
+    // A window nothing is drawn to is only there on X11, where its process shows too. Asked of winit, because
+    // Steam's runtime container names a Wayland display whatever the environment said
+    #[cfg(target_os = "linux")]
+    if cfg.script.no_picture_s.is_some() {
+        winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut builder);
+    }
+    let event_loop = builder.build()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App {
         cfg,

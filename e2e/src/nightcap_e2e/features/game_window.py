@@ -34,7 +34,7 @@ def _size(platform: str) -> tuple[int, int]:
 class Game:
     """A fake Game launched through the fake Steam, on either platform."""
 
-    def __init__(self, r, game: FakeGame, args: str, duration: float, name: str, x11=False, elevated=False):
+    def __init__(self, r, game: FakeGame, args: str, duration: float, name: str, elevated=False):
         self.r, self.appid = r, game.appid
         w, h = _size(r.platform)
         fps = 60 if r.platform == "linux" else 30
@@ -45,11 +45,9 @@ class Game:
             path = f"{STEAM}/steamapps/common/{game.installdir}/fakeapp"
             (s.home / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(fakeapp.build(), s.home / path)
-            # without a Wayland display the window goes through XWayland, where its process can be seen
-            env = {"WAYLAND_DISPLAY": ""} if x11 else {}
             with open(r.dir / "logs" / f"game-{name}.log", "w") as log:
                 self.process = s.steam_launch(
-                    game.appid, f"{s.inside_home}/{path}", *args, runtime=True, env=env,
+                    game.appid, f"{s.inside_home}/{path}", *args, runtime=True,
                     stdout=subprocess.DEVNULL, stderr=log,
                 )  # fmt: skip
         else:
@@ -147,7 +145,8 @@ def _one_game(args: str, duration: float, name: str, **kw):
 def _made(ev: Evidence, seen: dict) -> list[dict]:
     """The Recordings a scenario left, oldest first: appid, size, length and the folder."""
     out = []
-    for folder in seen["folders"]:
+    # by when each began: the folders are named bg_<appid>_<date>_<time>
+    for folder in sorted(seen["folders"], key=lambda name: name.split("_", 2)[2]):
         rec = Recording(ev.root / "video" / folder)
         p = probe(rec.stream_file(0, ev.analysis / folder))
         out.append({
@@ -284,7 +283,7 @@ def _no_picture(ev, seen, made) -> list[str]:
 _register(
     "window.cant_capture",
     "no_picture",
-    _one_game(f"--no-picture {NO_PICTURE_S} --no-audio", NO_PICTURE_S + 22, "no-picture", x11=True),
+    _one_game(f"--no-picture {NO_PICTURE_S} --no-audio", NO_PICTURE_S + 22, "no-picture"),
     _no_picture,
 )
 
