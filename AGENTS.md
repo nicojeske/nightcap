@@ -12,6 +12,10 @@ Related projects:
 
 Nothing is built yet. What to build and how is still open.
 
+## Format contract
+
+[`docs/format.md`](docs/format.md) is the contract for what Nightcap writes and SteamReplay reads. Change it in the same commit as the writer or the e2e checks, and bump the format version when it says to.
+
 ## Agent skills
 
 ### Asking the user

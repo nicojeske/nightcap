@@ -12,5 +12,5 @@ FFmpeg's dash muxer writes the chunks, but Nightcap writes `session.mpd` itself,
 
 ## Consequences
 
-- The format is a contract with SteamReplay, written down in `docs/format.md` and versioned in each Recording's `nightcap.json`. There is no shared crate and no shared fixture.
+- The format is a contract with SteamReplay, written down in [`docs/format.md`](../format.md) and versioned in each Recording's `nightcap.json`. There is no shared crate and no shared fixture.
 - Folder names must stay suffix-free, or SteamReplay skips them. When two Recordings would get the same second, Nightcap waits instead.

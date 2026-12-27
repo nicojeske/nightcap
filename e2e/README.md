@@ -27,14 +27,14 @@ Linux takes about 2 minutes, Windows about 4 (most of it resuming the VM). The a
 
 ### The checks
 
-They judge only what a user could observe: the files under Nightcap's root and what fakeapp drew and played (`nightcap_e2e/checks.py`; thresholds per platform in `EXPECT`).
+The layout they hold a Recording to is the contract, `docs/format.md`. They judge only what a user could observe: the files under Nightcap's root and what fakeapp drew and played (`nightcap_e2e/checks.py`; thresholds per platform in `EXPECT`).
 
 | Check | Passes when |
 |---|---|
 | `recording.pointer` | the pointer file names a root with a `video/` folder |
 | `recording.found` | exactly one Recording for the appid, named `bg_<appid>_<YYYYMMDD_HHMMSS>` (no suffix), its UTC time just after the launch |
-| `recording.layout` | `init-stream0..5.m4s`, contiguous `chunk-streamK-NNNNN.m4s` and as many per stream, no `.tmp` left, a static `session.mpd` with representations 0..5, 3 s segments, Steam's names and `startNumber` = the first chunk, and `nightcap.json` with format, version, appid, game, start and the stream-to-Track map |
-| `recording.codecs` | the video is H.264 or HEVC at the platform's rate (60 / 30 fps), every Track AAC-LC 48 kHz stereo |
+| `recording.layout` | `init-stream0..5.m4s`, contiguous `chunk-streamK-NNNNN.m4s` and as many per stream, no `.tmp` left, a static `session.mpd` with representations 0..5, 3 s segments, Steam's names and `startNumber` = the first chunk, `Period start` to match, and `nightcap.json` with format 1, version, appid, game, start (the folder's time) and the stream-to-Track map |
+| `recording.codecs` | the video is HEVC (`hev1`), AV1 or H.264 at the platform's rate (60 / 30 fps), every Track AAC-LC 48 kHz stereo, and `session.mpd` names each codec |
 | `recording.duration` | every stream is as long as the video and as the manifest says, and the footage starts within 5 s (Windows: 15 s) of the game's first frame and ends within 1 s of its last |
 | `video.decodes` | every frame shows a whole game frame (fakeapp's frame code, CRC-checked), in order, after at most 2 s of blank lead-in (a window captured before its first present) |
 | `video.frame_rate` | the footage runs at the platform's rate, and at least 97 % (Windows: 70 %) of its frames show a new game frame |

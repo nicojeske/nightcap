@@ -24,7 +24,17 @@ from pathlib import Path
 import numpy as np
 
 from . import fakeapp
-from .recording import STREAMS, TRACK_ROLES, Recording, packet_times, probe, recordings
+from .recording import (
+    FORMAT_VERSION,
+    INIT_NAME,
+    MEDIA_NAME,
+    STREAMS,
+    TRACK_ROLES,
+    Recording,
+    packet_times,
+    probe,
+    recordings,
+)
 
 # --- results and the registry -------------------------------------------------------------------
 
@@ -91,6 +101,7 @@ class Expect:
     decode_size: tuple[int, int] = (640, 360)
 
 
+# Nightcap writes 60 fps on both (docs/format.md); windows' 30 is the stand-in's rate, for its adapter only.
 # Linux: fakeapp at 240 fps captured at 60: every footage frame is a new game frame, 16.7 ms apart. The
 # session runs at idle priority on a shared desktop, so a hitch of a few frames happens; a gap is longer.
 # Windows VM: fakeapp at 30 fps, WGC on a GPU-less VM jitters (the spike: max interval ~78 ms, ~9 % repeats).
@@ -242,13 +253,16 @@ def layout(ev: Evidence) -> Result:
         for x in reps:
             if x.timescale and abs(x.duration / x.timescale - 3) > 0.01:
                 problems.append(f"representation {x.id}: segments of {x.duration / x.timescale} s, want 3")
-            if x.init != "init-stream$RepresentationID$.m4s" or not x.media.startswith("chunk-stream$Representation"):
+            if x.init != INIT_NAME or x.media != MEDIA_NAME:
                 problems.append(f"representation {x.id}: Steam's segment names expected, got {x.init} / {x.media}")
         if r.mpd.get("type") != "static":
             problems.append(f"session.mpd type={r.mpd.get('type')}, want static for a finished Recording")
         first = min((n for n, _ in r.chunks(0)), default=1)
-        if reps and reps[0].start_number != first:
-            problems.append(f"startNumber {reps[0].start_number}, but the first chunk on disk is {first}")
+        for x in reps:
+            if x.start_number != first:
+                problems.append(f"representation {x.id}: startNumber {x.start_number}, but the first chunk is {first}")
+        if abs(r.period_start - (first - 1) * 3) > 0.001:
+            problems.append(f"Period start {r.period_start} s, want {(first - 1) * 3} s for first chunk {first}")
     except (OSError, ValueError) as e:  # ET.ParseError is a ValueError
         problems.append(f"session.mpd: {e}")
     info = r.info
@@ -258,6 +272,11 @@ def layout(ev: Evidence) -> Result:
         for key in ("format", "nightcap", "appid", "game", "start", "streams"):
             if key not in info:
                 problems.append(f"nightcap.json lacks {key!r}")
+        if info.get("format") != FORMAT_VERSION:
+            problems.append(f"nightcap.json format {info.get('format')}, want {FORMAT_VERSION}")
+        # to the second, `start` is the folder name's time
+        if r.start and not str(info.get("start")).startswith(f"{r.start:%Y-%m-%dT%H:%M:%S}."):
+            problems.append(f"nightcap.json start {info.get('start')} isn't the folder's {r.start:%H:%M:%S} UTC")
         if info.get("appid") != ev.appid:
             problems.append(f"nightcap.json appid {info.get('appid')}, want {ev.appid}")
         if {str(k): v for k, v in STREAMS.items()} != info.get("streams"):
@@ -267,16 +286,26 @@ def layout(ev: Evidence) -> Result:
     return ok(f"6 streams x {counts[0]} chunks of 3 s, session.mpd and nightcap.json in order", chunks=counts)
 
 
+# The video codecs docs/format.md allows (H.264 from e2e builds only), with their sample entry
+VIDEO_CODECS = {"hevc": "hev1", "av1": "av01", "h264": "avc1"}
+
+
 @check("recording.codecs")
 @needs_recording
 def codecs(ev: Evidence) -> Result:
     problems, seen = [], {}
+    declared = {x.id: x.codecs for x in ev.recording.representations}
     for k in range(6):
         p = probe(ev.stream(k))
         seen[STREAMS[k]] = {x: p.get(x) for x in ("codec_name", "profile", "sample_rate", "channels", "r_frame_rate")}
         if k == 0:
-            if p.get("codec_name") not in ("h264", "hevc"):
+            prefix = VIDEO_CODECS.get(p.get("codec_name"))
+            if prefix is None:
                 problems.append(f"video is {p.get('codec_name')}")
+            elif p.get("codec_tag_string") != prefix:
+                problems.append(f"video is tagged {p.get('codec_tag_string')}, want {prefix}")
+            elif not declared.get(0, "").startswith(f"{prefix}."):
+                problems.append(f"session.mpd says video codecs={declared.get(0)!r}, want {prefix}.…")
             num, _, den = (p.get("r_frame_rate") or "0/1").partition("/")
             if abs(int(num) / int(den or 1) - ev.expect.fps) > 0.5:
                 problems.append(f"video at {p.get('r_frame_rate')} fps, want {ev.expect.fps}")
@@ -288,6 +317,8 @@ def codecs(ev: Evidence) -> Result:
         ):
             problems.append(f"{STREAMS[k]}: {p.get('codec_name')} {p.get('profile')} {p.get('sample_rate')} Hz "
                             f"{p.get('channels')} ch, want AAC LC 48000 Hz stereo")  # fmt: skip
+        if k and declared.get(k) != "mp4a.40.2":
+            problems.append(f"session.mpd says {STREAMS[k]} codecs={declared.get(k)!r}, want mp4a.40.2")
     return fail("; ".join(problems), streams=seen) if problems else ok("video + 5 x AAC-LC 48 kHz stereo", streams=seen)
 
 
