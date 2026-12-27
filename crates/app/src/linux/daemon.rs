@@ -17,8 +17,9 @@ use super::protocol::{self, Msg, Received};
 use super::worker::{stop_on_signals, stopping};
 use super::x11::X11;
 use crate::config::Paths;
+use crate::encode::NO_NVENC_EXIT;
 use crate::game_window::{Current, Watch, area, cant_capture, qualifies, switch_to};
-use crate::hub::{Hub, Section, Warning};
+use crate::hub::{Hub, NO_NVENC, Section, Warning, no_nvenc};
 use crate::report::{self, Report};
 use crate::steam::names::game_name;
 
@@ -243,12 +244,17 @@ impl Daemon<'_> {
         }
         if worker.since.is_some_and(|since| since.elapsed() >= WORKING_AFTER) {
             self.hub.clear(WORKER_FAILED);
+            self.hub.clear(NO_NVENC);
         }
     }
 
     /// Says so when the newest Game has run for a while without a picture Nightcap can record.
     fn watch(&mut self, newest: Option<Launch>) {
-        let waiting = newest.filter(|l| !self.captured.contains(&(l.pid, l.started)) && self.worker.is_none());
+        // a run Nightcap has given up on already has its own warning
+        let waiting = newest.filter(|l| {
+            let run = (l.pid, l.started);
+            !self.captured.contains(&run) && !self.failed.contains(&run) && self.worker.is_none()
+        });
         if let Some(old) = self.watched.take_if(|w| waiting != Some(w.launch)) {
             self.hub.clear(&cant_capture(old.launch.appid));
         }
@@ -356,7 +362,15 @@ impl Daemon<'_> {
         let Some(worker) = self.worker.take() else { return };
         self.hub.recording_ended();
         match ended {
-            Some(status) if status.success() => self.hub.clear(WORKER_FAILED),
+            Some(status) if status.success() => {
+                self.hub.clear(WORKER_FAILED);
+                self.hub.clear(NO_NVENC);
+            }
+            Some(status) if status.code() == Some(i32::from(NO_NVENC_EXIT)) => {
+                log::error!("no NVENC: this run of {} isn't recorded", worker.game);
+                self.failed.insert((worker.launch.pid, worker.launch.started));
+                self.hub.raise(no_nvenc(&worker.game));
+            }
             Some(status) if !worker.stopping => {
                 log::error!("the worker for {} failed ({status})", worker.game);
                 self.give_up(worker.launch, &worker.game);

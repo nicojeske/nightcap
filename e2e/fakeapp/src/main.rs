@@ -1,5 +1,6 @@
 //! fakeapp: Nightcap's synthetic test game and fake apps. See `contract.json` and README.md.
 mod audio;
+mod colour;
 mod contract;
 mod frame;
 mod name;
@@ -86,6 +87,15 @@ struct RunArgs {
     /// Don't play audio.
     #[arg(long)]
     no_audio: bool,
+    /// Draw into an HDR10 surface (BT.2020 PQ), SDR white at the contract's paper white; implies --patches.
+    #[arg(long)]
+    hdr: bool,
+    /// Draw the contract's colour patches.
+    #[arg(long)]
+    patches: bool,
+    /// Draw a strip of noise that changes every frame: footage that fills any bit rate.
+    #[arg(long)]
+    noise: bool,
     /// Graphics backend for the game window; default: vulkan on Linux, dx12 on Windows.
     #[arg(long, value_enum)]
     backend: Option<Backend>,
@@ -261,6 +271,9 @@ fn run(a: RunArgs) -> Result<i32> {
             until,
             stop: stop.clone(),
             backend,
+            hdr: a.hdr,
+            patches: a.patches || a.hdr,
+            noise: a.noise,
         };
         let frames = window::run(cfg);
         stop.store(true, Ordering::Relaxed);

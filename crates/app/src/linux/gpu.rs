@@ -1,5 +1,6 @@
-//! The GPU half of the capture: the game's dmabuf imported through EGL into a GL texture, blitted into a
-//! plain one (CUDA can't register the imported one), and copied with CUDA into the encoder's frames. Every
+//! The GPU half of the capture: the game's dmabuf imported through EGL into a GL texture, drawn as BT.709
+//! NV12 into two plain ones (`colour`; CUDA can't register the imported one), and copied with CUDA into the
+//! encoder's frames. Every
 //! library is loaded at runtime: nothing of the GPU stack is needed to build.
 
 use std::ffi::{CStr, c_char, c_void};
@@ -10,6 +11,8 @@ use ffmpeg_next as ffmpeg;
 use ffmpeg_next::ffi;
 
 use super::protocol::Msg;
+use crate::colour::{self, Source};
+use crate::encode::{VideoEncoder, VideoSettings};
 
 type EglDisplay = *mut c_void;
 type EglDevice = *mut c_void;
@@ -34,14 +37,21 @@ const EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT: isize = 0x3444;
 
 const GL_DEVICE_UUID_EXT: u32 = 0x9597;
 const GL_TEXTURE_2D: u32 = 0x0DE1;
-const GL_RGBA8: i32 = 0x8058;
-const GL_RGBA: u32 = 0x1908;
+const GL_R8: i32 = 0x8229;
+const GL_RG8: i32 = 0x822B;
+const GL_RED: u32 = 0x1903;
+const GL_RG: u32 = 0x8227;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
-const GL_READ_FRAMEBUFFER: u32 = 0x8CA8;
 const GL_DRAW_FRAMEBUFFER: u32 = 0x8CA9;
 const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
-const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
-const GL_NEAREST: u32 = 0x2600;
+const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+const GL_NEAREST: i32 = 0x2600;
+const GL_TRIANGLES: u32 = 0x0004;
+const GL_VERTEX_SHADER: u32 = 0x8B31;
+const GL_FRAGMENT_SHADER: u32 = 0x8B30;
+const GL_COMPILE_STATUS: u32 = 0x8B81;
+const GL_LINK_STATUS: u32 = 0x8B82;
 
 const CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY: u32 = 1;
 const CU_MEMORYTYPE_DEVICE: u32 = 2;
@@ -105,8 +115,24 @@ functions!(Gl {
     delete_framebuffers: c"glDeleteFramebuffers" fn(i32, *const u32);
     bind_framebuffer: c"glBindFramebuffer" fn(u32, u32);
     framebuffer_texture: c"glFramebufferTexture2D" fn(u32, u32, u32, u32, i32);
-    blit: c"glBlitFramebuffer" fn(i32, i32, i32, i32, i32, i32, i32, i32, u32, u32);
+    tex_parameter: c"glTexParameteri" fn(u32, u32, i32);
+    viewport: c"glViewport" fn(i32, i32, i32, i32);
+    draw_arrays: c"glDrawArrays" fn(u32, i32, i32);
     finish: c"glFinish" fn();
+    create_shader: c"glCreateShader" fn(u32) -> u32;
+    shader_source: c"glShaderSource" fn(u32, i32, *const *const c_char, *const i32);
+    compile_shader: c"glCompileShader" fn(u32);
+    get_shader: c"glGetShaderiv" fn(u32, u32, *mut i32);
+    shader_log: c"glGetShaderInfoLog" fn(u32, i32, *mut i32, *mut c_char);
+    delete_shader: c"glDeleteShader" fn(u32);
+    create_program: c"glCreateProgram" fn() -> u32;
+    attach_shader: c"glAttachShader" fn(u32, u32);
+    link_program: c"glLinkProgram" fn(u32);
+    get_program: c"glGetProgramiv" fn(u32, u32, *mut i32);
+    use_program: c"glUseProgram" fn(u32);
+    uniform_location: c"glGetUniformLocation" fn(u32, *const c_char) -> i32;
+    uniform_int: c"glUniform1i" fn(i32, i32);
+    uniform_float: c"glUniform1f" fn(i32, f32);
 });
 
 #[repr(C)]
@@ -153,6 +179,117 @@ fn cu(result: i32, what: &str) -> Result<()> {
     Ok(())
 }
 
+const VERTEX: &str = "#version 330
+void main() {
+    // one triangle over the whole target
+    gl_Position = vec4(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0, 0.0, 1.0);
+}
+";
+const GLSL_HEAD: &str = "#version 330
+#define float2 vec2
+#define float3 vec3
+#define lerp mix
+#define saturate(x) clamp(x, 0.0, 1.0)
+uniform sampler2D source;
+uniform int mode;
+uniform float paper_white;
+out vec4 result;
+";
+const LUMA_MAIN: &str = "
+void main() {
+    result = vec4(luma(to_sdr(texelFetch(source, ivec2(gl_FragCoord.xy), 0).rgb, mode, paper_white)));
+}
+";
+const CHROMA_MAIN: &str = "
+void main() {
+    ivec2 at = 2 * ivec2(gl_FragCoord.xy);
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 4; i++)
+        sum += to_sdr(texelFetch(source, at + ivec2(i & 1, i >> 1), 0).rgb, mode, paper_white);
+    result = vec4(chroma(sum / 4.0), 0.0, 1.0);
+}
+";
+
+/// A program that draws one plane, and where its `mode` goes.
+#[derive(Clone, Copy)]
+struct Program {
+    name: u32,
+    mode: i32,
+}
+
+fn compile(gl: &Gl, kind: u32, source: &str) -> Result<u32> {
+    let source = std::ffi::CString::new(source)?;
+    // SAFETY: the GL context is current on this thread; the source is NUL-terminated
+    unsafe {
+        let shader = (gl.create_shader)(kind);
+        (gl.shader_source)(shader, 1, &source.as_ptr(), null());
+        (gl.compile_shader)(shader);
+        let mut done = 0;
+        (gl.get_shader)(shader, GL_COMPILE_STATUS, &mut done);
+        if done == 0 {
+            let mut log = [0 as c_char; 1024];
+            (gl.shader_log)(shader, log.len() as i32, null_mut(), log.as_mut_ptr());
+            bail!("GL can't compile a shader: {}", CStr::from_ptr(log.as_ptr()).to_string_lossy());
+        }
+        Ok(shader)
+    }
+}
+
+fn program(gl: &Gl, main: &str) -> Result<Program> {
+    let fragment = format!("{GLSL_HEAD}{}{main}", colour::SHADER);
+    let shaders = [compile(gl, GL_VERTEX_SHADER, VERTEX)?, compile(gl, GL_FRAGMENT_SHADER, &fragment)?];
+    // SAFETY: the GL context is current on this thread
+    unsafe {
+        let name = (gl.create_program)();
+        for shader in shaders {
+            (gl.attach_shader)(name, shader);
+            (gl.delete_shader)(shader);
+        }
+        (gl.link_program)(name);
+        let mut done = 0;
+        (gl.get_program)(name, GL_LINK_STATUS, &mut done);
+        if done == 0 {
+            bail!("GL can't link a shader");
+        }
+        (gl.use_program)(name);
+        (gl.uniform_float)((gl.uniform_location)(name, c"paper_white".as_ptr()), colour::PAPER_WHITE_NITS);
+        Ok(Program { name, mode: (gl.uniform_location)(name, c"mode".as_ptr()) })
+    }
+}
+
+/// Whether `av1_nvenc` opens on the first NVIDIA GPU. Leaves the process: see `worker::run`.
+pub fn probe_av1() -> ! {
+    let opened = open_av1().map_err(|e| log::info!("no AV1 here: {e:#}")).is_ok();
+    // SAFETY: nothing to flush but the log, which isn't buffered
+    unsafe { libc::_exit(i32::from(!opened)) }
+}
+
+fn open_av1() -> Result<()> {
+    ffmpeg::init()?;
+    let (mut device, settings) = (null_mut(), VideoSettings::probe());
+    // SAFETY: FFmpeg fills in the device and the frames, which live until the process ends
+    unsafe {
+        let kind = ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA;
+        if ffi::av_hwdevice_ctx_create(&mut device, kind, null(), null_mut(), 0) < 0 {
+            bail!("no CUDA device");
+        }
+        let frames = ffi::av_hwframe_ctx_alloc(device);
+        if frames.is_null() {
+            bail!("no CUDA frames");
+        }
+        let context = (*frames).data.cast::<ffi::AVHWFramesContext>();
+        (*context).format = ffi::AVPixelFormat::AV_PIX_FMT_CUDA;
+        (*context).sw_format = ffi::AVPixelFormat::AV_PIX_FMT_NV12;
+        (*context).width = settings.width as i32;
+        (*context).height = settings.height as i32;
+        if ffi::av_hwframe_ctx_init(frames) < 0 {
+            bail!("can't make CUDA frames");
+        }
+        VideoEncoder::open_nvenc(settings, ffmpeg::format::Pixel::CUDA, frames)?;
+    }
+    Ok(())
+}
+
 /// A GL context on the game's GPU and FFmpeg's CUDA device on it.
 pub struct Gpu {
     egl: Egl,
@@ -160,6 +297,8 @@ pub struct Gpu {
     cuda: Cuda,
     display: EglDisplay,
     device: *mut ffi::AVBufferRef,
+    /// Draws the luma plane, and the chroma plane.
+    programs: [Program; 2],
 }
 
 impl Gpu {
@@ -173,6 +312,7 @@ impl Gpu {
         let get = |name: &CStr| unsafe { proc_address(name.as_ptr()) };
         let egl = Egl::load(get)?;
         let (display, gl) = open_display(&egl, get, uuid)?;
+        let programs = [program(&gl, LUMA_MAIN)?, program(&gl, CHROMA_MAIN)?];
         let cuda = Cuda::load(library(c"libcuda.so.1")?)?;
         let mut device = null_mut();
         // SAFETY: FFmpeg fills in the device
@@ -182,7 +322,7 @@ impl Gpu {
         if r < 0 {
             bail!("no CUDA device: {}", ffmpeg::Error::from(r));
         }
-        Ok(Gpu { egl, gl, cuda, display, device })
+        Ok(Gpu { egl, gl, cuda, display, device, programs })
     }
 
     /// Runs `f` with FFmpeg's CUDA context current on this thread.
@@ -200,42 +340,44 @@ impl Gpu {
     }
 
     /// Takes the game's shared image (`texture` describes it, `fd` is its dmabuf) and makes the encoder
-    /// frames of its size.
+    /// frames of its size (even, for the chroma's half resolution).
     pub fn import(&self, texture: &Msg, fd: i32) -> Result<Image<'_>> {
-        let (width, height) = (texture.width as i32, texture.height as i32);
+        let (width, height) = (texture.width as i32 & !1, texture.height as i32 & !1);
         let mut image = Image {
             gpu: self,
-            width: texture.width,
-            height: texture.height,
+            width: width as u32,
+            height: height as u32,
+            source: Source::from_vulkan(texture.color_space),
             egl_image: null_mut(),
-            textures: [0; 2],
+            imported: 0,
+            planes: [0; 2],
             framebuffers: [0; 2],
-            resource: null_mut(),
+            resources: [null_mut(); 2],
             frames: null_mut(),
         };
         // SAFETY: the GL context is current on this thread; the objects are freed by Image's drop
         unsafe {
-            (self.gl.gen_textures)(1, &mut image.textures[1]);
+            (self.gl.gen_textures)(2, image.planes.as_mut_ptr());
             (self.gl.gen_framebuffers)(2, image.framebuffers.as_mut_ptr());
-            let plain = image.textures[1];
-            (self.gl.bind_texture)(GL_TEXTURE_2D, plain);
-            (self.gl.tex_image)(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, null());
-            let draw = image.framebuffers[1];
-            (self.gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, draw);
-            (self.gl.framebuffer_texture)(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, plain, 0);
+            let formats = [(GL_R8, GL_RED, width, height), (GL_RG8, GL_RG, width / 2, height / 2)];
+            for (plane, (internal, format, w, h)) in formats.into_iter().enumerate() {
+                (self.gl.bind_texture)(GL_TEXTURE_2D, image.planes[plane]);
+                (self.gl.tex_image)(GL_TEXTURE_2D, 0, internal, w, h, 0, format, GL_UNSIGNED_BYTE, null());
+                (self.gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, image.framebuffers[plane]);
+                let target = image.planes[plane];
+                (self.gl.framebuffer_texture)(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
+            }
         }
         image.bind_source(texture, fd)?;
         self.with_cuda(|| {
-            // SAFETY: a plain 2D texture of this context
-            let r = unsafe {
-                (self.cuda.register_image)(
-                    &mut image.resource,
-                    image.textures[1],
-                    GL_TEXTURE_2D,
-                    CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY,
-                )
-            };
-            cu(r, "registering the texture")
+            for (resource, &plane) in image.resources.iter_mut().zip(&image.planes) {
+                // SAFETY: a plain 2D texture of this context
+                let r = unsafe {
+                    (self.cuda.register_image)(resource, plane, GL_TEXTURE_2D, CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY)
+                };
+                cu(r, "registering a texture")?;
+            }
+            Ok(())
         })?;
         // SAFETY: FFmpeg allocates and initialises the frames context
         unsafe {
@@ -245,8 +387,7 @@ impl Gpu {
             }
             let frames = (*image.frames).data.cast::<ffi::AVHWFramesContext>();
             (*frames).format = ffi::AVPixelFormat::AV_PIX_FMT_CUDA;
-            // GL_RGBA8 holds R, G, B, A bytes; the blit already swizzled a BGRA source
-            (*frames).sw_format = ffi::AVPixelFormat::AV_PIX_FMT_RGB0;
+            (*frames).sw_format = ffi::AVPixelFormat::AV_PIX_FMT_NV12;
             (*frames).width = width;
             (*frames).height = height;
             if ffi::av_hwframe_ctx_init(image.frames) < 0 {
@@ -327,11 +468,14 @@ pub struct Image<'a> {
     gpu: &'a Gpu,
     pub width: u32,
     pub height: u32,
+    /// How the game's values are to be read.
+    source: Source,
     egl_image: EglImage,
-    /// The imported texture, and the plain one the frames are copied from.
-    textures: [u32; 2],
+    imported: u32,
+    /// The luma and chroma planes the frames are copied from.
+    planes: [u32; 2],
     framebuffers: [u32; 2],
-    resource: *mut c_void,
+    resources: [*mut c_void; 2],
     frames: *mut ffi::AVBufferRef,
 }
 
@@ -346,12 +490,13 @@ impl Image<'_> {
     pub fn replace(&mut self, texture: &Msg, fd: i32) -> Result<()> {
         // SAFETY: our texture and image; zero names and null handles are ignored
         unsafe {
-            (self.gpu.gl.delete_textures)(1, &self.textures[0]);
+            (self.gpu.gl.delete_textures)(1, &self.imported);
             if !self.egl_image.is_null() {
                 (self.gpu.egl.destroy_image)(self.gpu.display, self.egl_image);
                 self.egl_image = null_mut();
             }
         }
+        self.source = Source::from_vulkan(texture.color_space);
         self.bind_source(texture, fd)
     }
 
@@ -384,12 +529,12 @@ impl Image<'_> {
             if self.egl_image.is_null() {
                 bail!("EGL can't import the game's image");
             }
-            (gpu.gl.gen_textures)(1, &mut self.textures[0]);
-            let source = self.textures[0];
-            (gpu.gl.bind_texture)(GL_TEXTURE_2D, source);
+            (gpu.gl.gen_textures)(1, &mut self.imported);
+            (gpu.gl.bind_texture)(GL_TEXTURE_2D, self.imported);
             (gpu.gl.image_target_texture)(GL_TEXTURE_2D, self.egl_image);
-            (gpu.gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, self.framebuffers[0]);
-            (gpu.gl.framebuffer_texture)(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source, 0);
+            // without mipmaps the default filter leaves the texture incomplete
+            (gpu.gl.tex_parameter)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            (gpu.gl.tex_parameter)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             let error = (gpu.gl.get_error)();
             if error != 0 {
                 bail!("GL can't use the game's image (error {error:#x})");
@@ -401,53 +546,71 @@ impl Image<'_> {
     /// Takes the shared image's current content; the game may write it again afterwards.
     pub fn take(&self) {
         let (w, h) = (self.width as i32, self.height as i32);
-        // SAFETY: the framebuffers are bound and complete
+        let gl = &self.gpu.gl;
+        // SAFETY: the programs are linked, the framebuffers bound here are complete
         unsafe {
-            (self.gpu.gl.blit)(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-            (self.gpu.gl.finish)();
+            (gl.bind_texture)(GL_TEXTURE_2D, self.imported);
+            for (plane, (w, h)) in [(w, h), (w / 2, h / 2)].into_iter().enumerate() {
+                let program = self.gpu.programs[plane];
+                (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, self.framebuffers[plane]);
+                (gl.viewport)(0, 0, w, h);
+                (gl.use_program)(program.name);
+                (gl.uniform_int)(program.mode, self.source.mode());
+                (gl.draw_arrays)(GL_TRIANGLES, 0, 3);
+            }
+            (gl.finish)();
         }
     }
 
     /// The last taken content as an encoder frame.
     pub fn frame(&mut self) -> Result<ffmpeg::frame::Video> {
         let mut frame = ffmpeg::frame::Video::empty();
-        // SAFETY: an initialised frames context and an empty frame; the first plane is then a CUDA pointer
-        // with `linesize[0]` pitch
-        let (destination, pitch) = unsafe {
+        // SAFETY: an initialised frames context and an empty frame; its two planes are then CUDA pointers
+        // with `linesize` pitches
+        let planes = unsafe {
             if ffi::av_hwframe_get_buffer(self.frames, frame.as_mut_ptr(), 0) < 0 {
                 bail!("out of CUDA frames");
             }
-            ((*frame.as_ptr()).data[0] as u64, (*frame.as_ptr()).linesize[0] as usize)
+            let raw = &*frame.as_ptr();
+            [0, 1].map(|p| (raw.data[p] as u64, raw.linesize[p] as usize))
         };
-        let (gpu, resource) = (self.gpu, &mut self.resource);
+        let (gpu, resources) = (self.gpu, &mut self.resources);
         let (width, height) = (self.width as usize, self.height as usize);
         gpu.with_cuda(|| {
-            // SAFETY: a registered resource, mapped for the copy
+            // SAFETY: registered resources, mapped for the copy
             unsafe {
-                cu((gpu.cuda.map)(1, resource, null_mut()), "mapping the texture")?;
-                let mut array = null_mut();
-                let mut r = (gpu.cuda.mapped_array)(&mut array, *resource, 0, 0);
-                if r == 0 {
-                    r = (gpu.cuda.copy)(&CuMemcpy2d {
-                        src_x: 0,
-                        src_y: 0,
-                        src_type: CU_MEMORYTYPE_ARRAY,
-                        src_host: null(),
-                        src_device: 0,
-                        src_array: array,
-                        src_pitch: 0,
-                        dst_x: 0,
-                        dst_y: 0,
-                        dst_type: CU_MEMORYTYPE_DEVICE,
-                        dst_host: null_mut(),
-                        dst_device: destination,
-                        dst_array: null_mut(),
-                        dst_pitch: pitch,
-                        width_bytes: width * 4,
-                        height,
-                    });
+                cu((gpu.cuda.map)(2, resources.as_mut_ptr(), null_mut()), "mapping the textures")?;
+                let mut r = 0;
+                // the chroma plane is half as high, its pairs of bytes as wide as the luma's row
+                for ((&mut resource, (destination, pitch)), rows) in
+                    resources.iter_mut().zip(planes).zip([height, height / 2])
+                {
+                    let mut array = null_mut();
+                    if r == 0 {
+                        r = (gpu.cuda.mapped_array)(&mut array, resource, 0, 0);
+                    }
+                    if r == 0 {
+                        r = (gpu.cuda.copy)(&CuMemcpy2d {
+                            src_x: 0,
+                            src_y: 0,
+                            src_type: CU_MEMORYTYPE_ARRAY,
+                            src_host: null(),
+                            src_device: 0,
+                            src_array: array,
+                            src_pitch: 0,
+                            dst_x: 0,
+                            dst_y: 0,
+                            dst_type: CU_MEMORYTYPE_DEVICE,
+                            dst_host: null_mut(),
+                            dst_device: destination,
+                            dst_array: null_mut(),
+                            dst_pitch: pitch,
+                            width_bytes: width,
+                            height: rows,
+                        });
+                    }
                 }
-                (gpu.cuda.unmap)(1, resource, null_mut());
+                (gpu.cuda.unmap)(2, resources.as_mut_ptr(), null_mut());
                 cu(r, "copying the frame")
             }
         })
@@ -459,18 +622,18 @@ impl Image<'_> {
 impl Drop for Image<'_> {
     fn drop(&mut self) {
         let gpu = self.gpu;
-        if !self.resource.is_null() {
-            let resource = self.resource;
+        for &resource in self.resources.iter().filter(|r| !r.is_null()) {
             let _ = gpu.with_cuda(|| {
                 // SAFETY: registered in import
-                cu(unsafe { (gpu.cuda.unregister)(resource) }, "unregistering the texture")
+                cu(unsafe { (gpu.cuda.unregister)(resource) }, "unregistering a texture")
             });
         }
         // SAFETY: our objects; zero names and null handles are ignored
         unsafe {
             ffi::av_buffer_unref(&mut self.frames);
             (gpu.gl.delete_framebuffers)(2, self.framebuffers.as_ptr());
-            (gpu.gl.delete_textures)(2, self.textures.as_ptr());
+            (gpu.gl.delete_textures)(2, self.planes.as_ptr());
+            (gpu.gl.delete_textures)(1, &self.imported);
             if !self.egl_image.is_null() {
                 (gpu.egl.destroy_image)(gpu.display, self.egl_image);
             }

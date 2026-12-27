@@ -4,6 +4,7 @@ One Rust program that pretends to be a game, a voice-chat app, a music player or
 
 ```
 fakeapp [--role game|voice|other|mic] [--duration S] [--size WxH] [--fps N] [--frame-log F.csv]
+        [--hdr] [--patches] [--noise]
         [--name NAME | --keep-name] [--stream-name S] [--device D] [--title T] [--no-audio] [--backend vulkan|dx12|gl]
 fakeapp contract                                        # print contract.json
 fakeapp frame --frame N [--time-ms T] [--size WxH] --out f.pgm   # one game frame, drawn on the CPU
@@ -32,6 +33,8 @@ Build with `cargo build --release -p fakeapp` (Linux) or `--target x86_64-pc-win
 **`--frame-log`** writes one CSV row per presented frame: `frame,t_us,work_us`. `t_us` is the render start since T0. `work_us` is the time from there until present returns, which is where a capture layer adds its cost: compare a run with the layer against one with `NIGHTCAP_DISABLE=1`.
 
 **What else the window can do**, for the checks of which window Nightcap records: `--windowed` (title bar and borders), `--helper S` (a 200x150 window first, the game window S s later), `--launcher S` (a 960x540 window that after S s starts the game as a child, with the same other arguments, and stays until it ends), `--minimize-at S [--minimize-for S]` (minimized, drawing nothing), `--drop-window-at S` (the window closes, the process goes on) and `--no-picture S` (nothing to record for S s: on Linux a window nothing is presented to with Vulkan, so no Vulkan layer sees it (X11 only), then a new one that is; on Windows the frames are black).
+
+**HDR mode.** `--hdr` presents an HDR10 (BT.2020 PQ) surface: the frame code's white is at 203 nits, and the contract's colour patches (which `--patches` draws in SDR too) include highlights up to 1000 nits. The NVIDIA driver offers it in the isolated session; the Windows VM's WARP can't. **`--noise`** draws a strip of random grey that changes every frame, so that footage of it fills any bit rate.
 
 **Stopping.** After `--duration`, on SIGINT/SIGTERM/Ctrl-C, or when the window closes. Under the fake Steam's reaper every descendant has to exit before the "game" ends, and fakeapp leaves none behind.
 

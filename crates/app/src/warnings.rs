@@ -40,6 +40,20 @@ impl Warning {
     }
 }
 
+/// The id of the warning that a Game run isn't recorded because NVENC didn't open.
+pub const NO_NVENC: &str = "no-nvenc";
+
+/// Why this run of `game` isn't recorded.
+pub fn no_nvenc(game: &str) -> Warning {
+    let body = format!(
+        "Nightcap records with NVIDIA's video encoder (NVENC), and it didn't open, so this run of {game} isn't \
+         being recorded: the game doesn't render on an NVIDIA GPU, the graphics driver is too old, or other \
+         programs use all the encoder's sessions. Nightcap tries again when you next start a game. The log says \
+         what went wrong."
+    );
+    Warning::new(NO_NVENC, Section::Video, "Nightcap can't record: no NVENC", body)
+}
+
 /// The active warnings, oldest first.
 #[derive(Default, Debug)]
 pub struct Warnings(Vec<Warning>);

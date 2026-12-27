@@ -1,7 +1,8 @@
 //! Windows.Graphics.Capture of the Game window: border and cursor off, into a D3D11 device without the
 //! video-support flag (the VM's basic display adapter has none, and WGC doesn't need it). The newest frame
-//! is kept in a texture of our own. Of a window with a frame, only the picture inside it (no title bar or
-//! borders); while it is minimized, the last picture stays.
+//! is kept in a texture of our own: BGRA of an SDR display, FP16 (scRGB) of an HDR one. Of a window with
+//! a frame, only the picture inside it (no title bar or borders); while it is minimized, the last picture
+//! stays.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -14,9 +15,9 @@ use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HMODULE, HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
-    ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
@@ -26,7 +27,9 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::{Interface, Ref};
 
+use super::display;
 use super::window;
+use crate::colour::{PAPER_WHITE_NITS, Source};
 
 /// The newest frame of the window.
 #[derive(Default)]
@@ -38,6 +41,9 @@ pub struct Latest {
 }
 
 pub struct WindowCapture {
+    /// How the pictures' values are to be read, and SDR's white in them, in nits.
+    pub source: Source,
+    pub paper_white: f32,
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
     latest: Arc<Mutex<Latest>>,
@@ -57,7 +63,13 @@ impl WindowCapture {
         let _ = unsafe { context.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true) };
         let winrt = winrt_device(&device)?;
         let first = item.Size()?;
-        let format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+        let (format, source, paper_white) = match display::hdr_white(hwnd) {
+            Some(white) => {
+                log::info!("the window is on an HDR display (SDR white at {white:.0} nits): tone mapping");
+                (DirectXPixelFormat::R16G16B16A16Float, Source::Scrgb, white)
+            }
+            None => (DirectXPixelFormat::B8G8R8A8UIntNormalized, Source::Sdr, PAPER_WHITE_NITS),
+        };
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt, format, 2, first)?;
         // the size of the pool's frames
         let size = Mutex::new(first);
@@ -103,7 +115,7 @@ impl WindowCapture {
             log::warn!("the cursor is recorded: {e}");
         }
         session.StartCapture()?;
-        Ok(WindowCapture { device, context, latest, session, pool })
+        Ok(WindowCapture { source, paper_white, device, context, latest, session, pool })
     }
 
     /// The newest frame. While it is held no new one comes in.
@@ -132,16 +144,29 @@ impl WindowCapture {
             let staging = staging.context("no staging texture")?;
             self.context.CopyResource(&staging, source);
             self.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            // FP16 on an HDR display
+            let bytes = if self.source == Source::Scrgb { 8 } else { 4 };
             let mut black = true;
             for y in (0..latest.height as usize).step_by(16) {
                 let row = map.pData.cast::<u8>().add(y * map.RowPitch as usize);
-                let row = std::slice::from_raw_parts(row, latest.width as usize * 4);
-                // BGRA: the alpha says nothing
-                black &= row.as_chunks::<4>().0.iter().step_by(16).all(|p| p[..3].iter().all(|&c| c < 8));
+                let row = std::slice::from_raw_parts(row, latest.width as usize * bytes);
+                black &= row.chunks_exact(bytes).step_by(16).all(|p| dark(p, self.source));
             }
             self.context.Unmap(&staging, 0);
             Ok(black)
         }
+    }
+}
+
+/// Whether a pixel of a picture from `source` is black to the eye. The alpha, its last channel, says nothing.
+fn dark(pixel: &[u8], source: Source) -> bool {
+    match source {
+        // half floats of linear light: below 1/400 of SDR white, or negative
+        Source::Scrgb => pixel.as_chunks::<2>().0.iter().take(3).all(|&half| {
+            let bits = u16::from_le_bytes(half);
+            !(0x191f..0x8000).contains(&bits)
+        }),
+        _ => pixel.iter().take(3).all(|&c| c < 8),
     }
 }
 
@@ -158,7 +183,7 @@ fn winrt_device(device: &ID3D11Device) -> windows::core::Result<IDirect3DDevice>
     unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?) }?.cast()
 }
 
-fn d3d_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
+pub fn d3d_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
     let mut last = windows::core::Error::empty();
     // WARP where there is no GPU at all
     for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
@@ -220,7 +245,8 @@ fn own_texture(
     unsafe { surface.GetDesc(&mut description) };
     let description = D3D11_TEXTURE2D_DESC {
         Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: 0,
+        // the converter's shader reads it
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
         CPUAccessFlags: 0,
         MiscFlags: 0,
         Width: width,

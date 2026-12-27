@@ -21,7 +21,7 @@ use super::frames::Frames;
 use super::tracks::Captures;
 use super::{now_us, window};
 use crate::audio::Mixer;
-use crate::config::AudioSettings;
+use crate::config::{AudioSettings, VideoPrefs};
 use crate::encode::VideoSettings;
 use crate::game_window::{Picture, Presence};
 use crate::recording::muxer::Muxer;
@@ -119,7 +119,9 @@ fn record(
     size: (u32, u32),
     stopped: &impl Fn() -> bool,
 ) -> Result<Option<(u32, u32)>> {
-    let settings = VideoSettings { width: size.0, height: size.1, fps: FPS };
+    // read again for every Recording: a change applies from the next one
+    let VideoPrefs { quality, codec } = VideoPrefs::load()?;
+    let settings = VideoSettings { width: size.0, height: size.1, fps: FPS, quality, codec };
     let (mut frames_of, mut encoder) = Frames::open(capture, settings)?;
     let new = NewRecording {
         version: env!("CARGO_PKG_VERSION"),

@@ -33,6 +33,7 @@ from .recording import (
     STREAMS,
     TRACK_ROLES,
     Recording,
+    bitstream_colours,
     packet_times,
     probe,
     recordings,
@@ -453,6 +454,22 @@ def gaps(ev: Evidence) -> Result:
         return fail(f"{len(bad)} gaps over {ev.expect.max_gap_ms:.0f} ms (worst {worst:.0f} ms missing, "
                     f"at {d['at_s'][0]:.1f} s)", **d)  # fmt: skip
     return ok(f"no gaps: at most {worst:.0f} ms of game time unshown between frames", **d)
+
+
+BT709 = {"color_range": "tv", "color_space": "bt709", "color_transfer": "bt709", "color_primaries": "bt709"}
+
+
+@check("video.colour_tags")
+@needs_recording
+def colour_tags(ev: Evidence) -> Result:
+    """The bitstream says what the container says: BT.709, limited range."""
+    if ev.notes.get("recorder") != "nightcap":
+        return skip("the stand-in encodes RGB, which NVENC turns into BT.601")
+    tags = bitstream_colours(ev.stream(0))
+    wrong = {k: tags.get(k) for k, v in BT709.items() if tags.get(k) != v}
+    if wrong:
+        return fail(f"the bitstream says {wrong}, want BT.709 in the limited range", tags=tags)
+    return ok("the bitstream says BT.709, limited range", tags=tags)
 
 
 # --- audio -------------------------------------------------------------------------------------------

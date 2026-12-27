@@ -41,3 +41,12 @@ main { flex: 1; overflow: auto; padding: 18px 22px; }
 .chip.add { padding: 1px 10px; color: #7aa7ff; }
 .picker { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; padding: 8px; background: #1d1d22; border-radius: 6px; }
 .picker .muted:first-child { flex-basis: 100%; }
+
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; display: flex; flex-direction: column; align-items: center; min-width: 110px; }
+.seg button:first-child { border-radius: 5px 0 0 5px; }
+.seg button:last-child { border-radius: 0 5px 5px 0; }
+.seg button + button { border-left: none; }
+.seg button[aria-pressed="true"] { background: #3d6fe0; border-color: #3d6fe0; color: #fff; }
+.seg small { font-size: 11.5px; opacity: .75; }
+.field > label.choice { width: auto; display: inline-flex; align-items: center; gap: 5px; }
