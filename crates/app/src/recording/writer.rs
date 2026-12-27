@@ -319,8 +319,9 @@ mod tests {
     /// Encodes `seconds` of flat frames with libx265 (no GPU needed) and a tone on the Mix, through the writer.
     /// Returns the folder; `during` sees the folder after `look_at` seconds were written.
     fn record(root: &Path, seconds: f64, look_at: f64, during: impl FnOnce(&Path)) -> PathBuf {
-        let settings = VideoSettings { width: 320, height: 240, fps: FPS };
-        let mut enc = VideoEncoder::open_software("libx265", settings).unwrap();
+        let settings =
+            VideoSettings { width: 320, height: 240, fps: FPS, quality: Default::default(), codec: Default::default() };
+        let mut enc = VideoEncoder::open_software("libx265", settings, ffmpeg::format::Pixel::YUV420P).unwrap();
         let mut w = Writer::create(
             root,
             NewRecording {
@@ -430,8 +431,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("video/bg_4000001_20261227_193005")).unwrap();
         let mut times = vec![datetime!(2026-12-27 19:30:06.001 UTC), datetime!(2026-12-27 19:30:05.900 UTC)];
-        let settings = VideoSettings { width: 320, height: 240, fps: FPS };
-        let enc = VideoEncoder::open_software("libx265", settings).unwrap();
+        let settings =
+            VideoSettings { width: 320, height: 240, fps: FPS, quality: Default::default(), codec: Default::default() };
+        let enc = VideoEncoder::open_software("libx265", settings, ffmpeg::format::Pixel::YUV420P).unwrap();
         let w = Writer::create(
             dir.path(),
             NewRecording {

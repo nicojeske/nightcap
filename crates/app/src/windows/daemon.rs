@@ -1,6 +1,7 @@
 //! The main process: finds the Games Steam runs, runs a worker per Game window and tells the hub what it does.
 
 use std::collections::{BTreeSet, HashSet};
+use std::io::Write as _;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -19,7 +20,8 @@ use windows::core::PCWSTR;
 
 use super::{procs, registry, window};
 use crate::config::Paths;
-use crate::hub::{Hub, Section, Warning};
+use crate::encode::NO_NVENC_EXIT;
+use crate::hub::{Hub, NO_NVENC, Section, Warning, no_nvenc};
 use crate::ipc::Game;
 use crate::settings;
 use crate::steam::names::{game_folder, game_name};
@@ -35,6 +37,8 @@ struct Worker {
     /// The run it records.
     run: u64,
     game: String,
+    /// The Game's processes, as last told.
+    pids: Vec<u32>,
     stopping: bool,
     since: Instant,
 }
@@ -140,11 +144,16 @@ impl Daemon<'_> {
         if let Some(worker) = &mut self.worker {
             if worker.since.elapsed() >= WORKING_AFTER {
                 self.hub.clear(WORKER_FAILED);
+                self.hub.clear(NO_NVENC);
             }
-            if newest.is_none_or(|n| n.id != worker.run) && !worker.stopping {
-                log::info!("{} is no longer the Game to record", worker.game);
-                drop(worker.child.stdin.take());
-                worker.stopping = true;
+            match newest.filter(|n| n.id == worker.run) {
+                Some(run) if !worker.stopping => worker.tell(sorted(run.pids())),
+                None if !worker.stopping => {
+                    log::info!("{} is no longer the Game to record", worker.game);
+                    drop(worker.child.stdin.take());
+                    worker.stopping = true;
+                }
+                _ => {}
             }
             return;
         }
@@ -155,10 +164,11 @@ impl Daemon<'_> {
         let Some(hwnd) = window::game_window(&run.pids().collect()) else { return };
         let (id, appid) = (run.id, run.appid);
         let Some(game) = self.game.as_ref().map(|g| g.name.clone()) else { return };
-        match self.spawn(hwnd, appid, &game) {
+        let pids = sorted(run.pids());
+        match self.spawn(hwnd, appid, &game, &pids) {
             Ok(child) => {
                 self.hub.recording_started(appid, &game);
-                self.worker = Some(Worker { child, run: id, game, stopping: false, since: Instant::now() });
+                self.worker = Some(Worker { child, run: id, game, pids, stopping: false, since: Instant::now() });
             }
             Err(e) => {
                 log::error!("can't start a worker for {game}: {e:#}");
@@ -167,11 +177,12 @@ impl Daemon<'_> {
         }
     }
 
-    fn spawn(&self, hwnd: isize, appid: u32, game: &str) -> Result<Child> {
+    fn spawn(&self, hwnd: isize, appid: u32, game: &str, pids: &[u32]) -> Result<Child> {
         let exe = std::env::current_exe().context("finding Nightcap's own binary")?;
         let mut command = Command::new(exe);
         command.arg("worker").arg("--root").arg(&self.paths.root);
         command.args(["--appid", &appid.to_string(), "--game", game, "--hwnd", &hwnd.to_string()]);
+        command.args(["--pids", &pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")]);
         command.stdin(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
         let mut child = command.spawn().context("starting the worker")?;
         // nothing records unsupervised
@@ -197,7 +208,15 @@ impl Daemon<'_> {
         let Some(worker) = self.worker.take() else { return };
         self.hub.recording_ended();
         match ended {
-            Some(status) if status.success() => self.hub.clear(WORKER_FAILED),
+            Some(status) if status.success() => {
+                self.hub.clear(WORKER_FAILED);
+                self.hub.clear(NO_NVENC);
+            }
+            Some(status) if status.code() == Some(i32::from(NO_NVENC_EXIT)) => {
+                log::error!("no NVENC: this run of {} isn't recorded", worker.game);
+                self.failed.insert(worker.run);
+                self.hub.raise(no_nvenc(&worker.game));
+            }
             Some(status) if !worker.stopping => {
                 log::error!("the worker for {} failed ({status})", worker.game);
                 self.give_up(worker.run, &worker.game);
@@ -233,6 +252,28 @@ impl Daemon<'_> {
         let _ = worker.child.kill();
         let _ = worker.child.wait();
     }
+}
+
+impl Worker {
+    /// Tells the worker the Game's processes, if they changed.
+    fn tell(&mut self, pids: Vec<u32>) {
+        if pids == self.pids {
+            return;
+        }
+        let line = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+        // a worker that is gone is reaped at the next look
+        if let Some(stdin) = &mut self.child.stdin
+            && writeln!(stdin, "{line}").is_ok()
+        {
+            self.pids = pids;
+        }
+    }
+}
+
+fn sorted(pids: impl Iterator<Item = u32>) -> Vec<u32> {
+    let mut pids: Vec<u32> = pids.collect();
+    pids.sort_unstable();
+    pids
 }
 
 /// A job whose processes are killed when its last handle closes: this process's, at the latest.

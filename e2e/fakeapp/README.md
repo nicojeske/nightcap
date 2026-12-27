@@ -4,6 +4,7 @@ One Rust program that pretends to be a game, a voice-chat app, a music player or
 
 ```
 fakeapp [--role game|voice|other|mic] [--duration S] [--size WxH] [--fps N] [--frame-log F.csv]
+        [--hdr] [--patches] [--noise]
         [--name NAME | --keep-name] [--stream-name S] [--device D] [--title T] [--no-audio] [--backend vulkan|dx12|gl]
 fakeapp contract                                        # print contract.json
 fakeapp frame --frame N [--time-ms T] [--size WxH] --out f.pgm   # one game frame, drawn on the CPU
@@ -30,6 +31,8 @@ Build with `cargo build --release -p fakeapp` (Linux) or `--target x86_64-pc-win
 **The game window** is drawn with wgpu: Vulkan on Linux, so Nightcap's implicit layer (and the stand-in layer) sees every present; DX12 on Windows, which in the GPU-less VM is WARP ("Microsoft Basic Render Driver"). It's borderless, exactly `--size` (default 2560×1440), and the frames are paced to `--fps` (default 240; `0` is as fast as it goes) with Immediate presentation where the surface offers it. If it falls behind, it doesn't burst to catch up. In the Windows VM, run it at 30 fps: the VM's compositor tops out at about 43.
 
 **`--frame-log`** writes one CSV row per presented frame: `frame,t_us,work_us`. `t_us` is the render start since T0. `work_us` is the time from there until present returns, which is where a capture layer adds its cost: compare a run with the layer against one with `NIGHTCAP_DISABLE=1`.
+
+**HDR mode.** `--hdr` presents an HDR10 (BT.2020 PQ) surface: the frame code's white is at 203 nits, and the contract's colour patches (which `--patches` draws in SDR too) include highlights up to 1000 nits. The NVIDIA driver offers it in the isolated session; the Windows VM's WARP can't. **`--noise`** draws a strip of random grey that changes every frame, so that footage of it fills any bit rate.
 
 **Stopping.** After `--duration`, on SIGINT/SIGTERM/Ctrl-C, or when the window closes. Under the fake Steam's reaper every descendant has to exit before the "game" ends, and fakeapp leaves none behind.
 

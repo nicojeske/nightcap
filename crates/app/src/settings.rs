@@ -8,20 +8,35 @@
 //! - `skipped_games`: appids of the Skipped games. Followed at once: the running main process reads it all
 //!   the time.
 //! - `mic`: the microphone for the Mic Track, as the sound system names the device (PipeWire's
-//!   `node.name`). Absent or null: the system's default.
+//!   `node.name`; on Windows the endpoint's id, or its name). Absent or null: the system's default.
+//! - `quality`: `low`, `standard` (absent) or `high`.
+//! - `codec`: `hevc` (absent) or `av1`.
 //!
 //! A Recording reads the file when it starts, so a change applies from the next one.
 
 use std::collections::BTreeSet;
 use std::path::Path;
-
 use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context as _, Result};
 use serde_json::{Map, Value};
 
-use crate::config::{AudioSettings, read_or_empty};
+use crate::config::{AudioSettings, VideoPrefs, read_or_empty};
 use crate::recording::writer::write_atomically;
+
+/// The video settings in the file at `path` (the defaults without one).
+pub fn load_video(path: &Path) -> Result<VideoPrefs> {
+    VideoPrefs::new(&read_or_empty(path)?).with_context(|| format!("reading {}", path.display()))
+}
+
+/// Puts `video` into the file at `path`, keeping its other settings.
+pub fn save_video(path: &Path, video: &VideoPrefs) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("quality".into(), serde_json::to_value(video.quality)?);
+        settings.insert("codec".into(), serde_json::to_value(video.codec)?);
+        Ok(())
+    })
+}
 
 /// The Audio tracks settings in the file at `path` (the defaults without one), read as a Recording reads them.
 pub fn load_audio(path: &Path) -> Result<AudioSettings> {
@@ -30,46 +45,53 @@ pub fn load_audio(path: &Path) -> Result<AudioSettings> {
 
 /// The Skipped games in the file at `path`.
 pub fn load_skipped(path: &Path) -> Result<BTreeSet<u32>> {
-    let settings = load(path)?;
-    let listed = settings.get("skipped_games").cloned().unwrap_or_else(|| Value::Array(vec![]));
-    serde_json::from_value(listed).with_context(|| format!("skipped_games in {}", path.display()))
+    skipped_in(&load(path)?).with_context(|| format!("skipped_games in {}", path.display()))
 }
 
 /// Makes the Game `appid` a Skipped game, or records it again.
 pub fn set_skipped(path: &Path, appid: u32, skipped: bool) -> Result<()> {
-    // the tray, the window and the command line change it each on their own thread
-    static CHANGING: Mutex<()> = Mutex::new(());
-    let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut games = load_skipped(path)?;
-    if skipped {
-        games.insert(appid);
-    } else {
-        games.remove(&appid);
-    }
-    let mut settings = load(path)?;
-    settings.insert("skipped_games".into(), games.into_iter().collect::<Vec<_>>().into());
-    save(path, &settings)
+    change(path, |settings| {
+        let mut games = skipped_in(settings).with_context(|| format!("skipped_games in {}", path.display()))?;
+        if skipped {
+            games.insert(appid);
+        } else {
+            games.remove(&appid);
+        }
+        settings.insert("skipped_games".into(), games.into_iter().collect::<Vec<_>>().into());
+        Ok(())
+    })
+}
+
+fn skipped_in(settings: &Map<String, Value>) -> serde_json::Result<BTreeSet<u32>> {
+    settings.get("skipped_games").map_or_else(|| Ok(BTreeSet::new()), |listed| serde_json::from_value(listed.clone()))
 }
 
 fn load(path: &Path) -> Result<Map<String, Value>> {
     serde_json::from_str(&read_or_empty(path)?).with_context(|| format!("the settings file {}", path.display()))
 }
 
-fn save(path: &Path, settings: &Map<String, Value>) -> Result<()> {
-    let dir = path.parent().context("the settings file has no folder")?;
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    write_atomically(path, format!("{}\n", serde_json::to_string_pretty(settings)?))
-}
-
 /// Puts `audio` into the file at `path`, keeping its other settings.
 pub fn save_audio(path: &Path, audio: &AudioSettings) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("voice_apps".into(), audio.voice_apps.clone().into());
+        match &audio.mic {
+            Some(mic) => settings.insert("mic".into(), mic.clone().into()),
+            None => settings.remove("mic"),
+        };
+        Ok(())
+    })
+}
+
+/// Rewrites the file at `path` with what `edit` does to its settings.
+fn change(path: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> Result<()>) -> Result<()> {
+    // the tray, the window and the command line change it each on their own thread
+    static CHANGING: Mutex<()> = Mutex::new(());
+    let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut settings = load(path)?;
-    settings.insert("voice_apps".into(), audio.voice_apps.clone().into());
-    match &audio.mic {
-        Some(mic) => settings.insert("mic".into(), mic.clone().into()),
-        None => settings.remove("mic"),
-    };
-    save(path, &settings)
+    edit(&mut settings)?;
+    let dir = path.parent().context("the settings file has no folder")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    write_atomically(path, format!("{}\n", serde_json::to_string_pretty(&settings)?))
 }
 
 #[cfg(test)]
@@ -121,6 +143,17 @@ mod tests {
         set_skipped(&path, 730, false).unwrap();
         assert_eq!(load_skipped(&path).unwrap(), BTreeSet::from([3_000_000_000]));
         assert_eq!(load_audio(&path).unwrap().voice_apps, ["a"]);
+    }
+
+    #[test]
+    fn the_video_settings_are_read_back_beside_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        save_audio(&path, &AudioSettings { voice_apps: vec![], mic: None }).unwrap();
+        let video = VideoPrefs { quality: crate::encode::Quality::High, codec: crate::encode::Codec::Av1 };
+        save_video(&path, &video).unwrap();
+        assert_eq!(load_video(&path).unwrap(), video);
+        assert!(load_audio(&path).unwrap().voice_apps.is_empty());
     }
 
     #[test]

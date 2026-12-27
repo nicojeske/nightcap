@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::ipc::{Game, Recording, Reply, Request, Server, Status};
 use crate::settings;
 use crate::warnings::Warnings;
-pub use crate::warnings::{Action, Section, Warning};
+pub use crate::warnings::{Action, NO_NVENC, Section, Warning, no_nvenc};
 
 /// What the tray and the window react to.
 #[derive(Debug, Clone)]

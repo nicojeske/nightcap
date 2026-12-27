@@ -1,6 +1,6 @@
 //! Windows.Graphics.Capture of the Game window: border and cursor off, into a D3D11 device without the
 //! video-support flag (the VM's basic display adapter has none, and WGC doesn't need it). The newest frame
-//! is kept in a texture of our own.
+//! is kept in a texture of our own: BGRA of an SDR display, FP16 (scRGB) of an HDR one.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -13,13 +13,16 @@ use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11CreateDevice,
-    ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::core::{Interface, Ref};
+
+use super::display;
+use crate::colour::{PAPER_WHITE_NITS, Source};
 
 /// The newest frame of the window.
 #[derive(Default)]
@@ -31,6 +34,9 @@ pub struct Latest {
 }
 
 pub struct WindowCapture {
+    /// How the pictures' values are to be read, and SDR's white in them, in nits.
+    pub source: Source,
+    pub paper_white: f32,
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
     latest: Arc<Mutex<Latest>>,
@@ -50,7 +56,13 @@ impl WindowCapture {
         let _ = unsafe { context.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true) };
         let winrt = winrt_device(&device)?;
         let first = item.Size()?;
-        let format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+        let (format, source, paper_white) = match display::hdr_white(window) {
+            Some(white) => {
+                log::info!("the window is on an HDR display (SDR white at {white:.0} nits): tone mapping");
+                (DirectXPixelFormat::R16G16B16A16Float, Source::Scrgb, white)
+            }
+            None => (DirectXPixelFormat::B8G8R8A8UIntNormalized, Source::Sdr, PAPER_WHITE_NITS),
+        };
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt, format, 2, first)?;
         // the size of the pool's frames
         let size = Mutex::new(first);
@@ -91,7 +103,7 @@ impl WindowCapture {
             log::warn!("the cursor is recorded: {e}");
         }
         session.StartCapture()?;
-        Ok(WindowCapture { device, context, latest, session, pool })
+        Ok(WindowCapture { source, paper_white, device, context, latest, session, pool })
     }
 
     /// The newest frame. While it is held no new one comes in.
@@ -113,7 +125,7 @@ fn winrt_device(device: &ID3D11Device) -> windows::core::Result<IDirect3DDevice>
     unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?) }?.cast()
 }
 
-fn d3d_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
+pub fn d3d_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
     let mut last = windows::core::Error::empty();
     // WARP where there is no GPU at all
     for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
@@ -148,7 +160,8 @@ fn own_texture(device: &ID3D11Device, surface: &ID3D11Texture2D) -> windows::cor
     unsafe { surface.GetDesc(&mut description) };
     let description = D3D11_TEXTURE2D_DESC {
         Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: 0,
+        // the converter's shader reads it
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
         CPUAccessFlags: 0,
         MiscFlags: 0,
         ..description

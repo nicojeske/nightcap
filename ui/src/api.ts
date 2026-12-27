@@ -50,7 +50,27 @@ export interface Games {
   anti_cheat_opt_out: boolean;
 }
 
+export type Quality = "low" | "standard" | "high";
+export type Codec = "hevc" | "av1";
+
+export interface VideoPrefs {
+  quality: Quality;
+  codec: Codec;
+}
+
+export interface VideoInfo extends VideoPrefs {
+  /** `av1_nvenc` opens on this PC. */
+  av1: boolean;
+  width: number;
+  height: number;
+  /** The size is the recorded Game window's, not the assumed one. */
+  game_window: boolean;
+  gb_per_hour: Record<Quality, number>;
+}
+
 export const api = {
+  video: () => invoke<VideoInfo>("video"),
+  setVideo: (video: VideoPrefs) => invoke<void>("set_video", { video }),
   games: (search: string) => invoke<Games>("games", { search }),
   setSkipped: (appid: number, skipped: boolean) => invoke<void>("set_skipped", { appid, skipped }),
   state: () => invoke<State>("state"),
