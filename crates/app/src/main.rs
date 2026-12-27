@@ -1,4 +1,5 @@
-//! `nightcap`: one binary for the main process (no arguments), its workers, and the commands to it.
+//! `nightcap`: one binary for the supervisor (no arguments), the main process it runs, the main process's
+//! workers, and the commands to it.
 
 // A release build opens no console window when it is started from Explorer or the Run key.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -14,7 +15,7 @@ use clap::{Parser, Subcommand};
 use nightcap::buffer::{self, Buffer};
 use nightcap::config::{BufferPrefs, Paths};
 use nightcap::encode::{DISK_FULL_EXIT, NO_NVENC_EXIT, NoNvenc, disk_full};
-use nightcap::hub::Hub;
+use nightcap::hub::{Hub, restarted};
 use nightcap::ipc::{self, Endpoint, Reply, Request, Server};
 #[cfg(target_os = "linux")]
 use nightcap::linux::daemon;
@@ -24,7 +25,7 @@ use nightcap::markers::key::Binder;
 use nightcap::markers::key::Hotkeys;
 #[cfg(windows)]
 use nightcap::windows::daemon;
-use nightcap::{logfile, shell};
+use nightcap::{logfile, shell, steam_recording, supervisor};
 
 /// Records your Steam games in the background.
 #[derive(Parser)]
@@ -40,6 +41,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// The main process (the supervisor runs it)
+    #[command(hide = true)]
+    Main {
+        /// The one before it crashed
+        #[arg(long)]
+        restarted: bool,
+    },
     /// What Nightcap is doing, and what is wrong
     Status {
         /// For scripts
@@ -53,6 +61,8 @@ enum Command {
     /// Install the update that was found (what the tray menu's "Update to" does)
     #[command(hide = true)]
     InstallUpdate,
+    /// Never record the Game that is running (the tray's "Don't record <Game>")
+    Skip,
     /// Exits successfully if `av1_nvenc` opens here (the main process asks this)
     #[command(hide = true)]
     ProbeAv1,
@@ -92,7 +102,7 @@ fn main() -> ExitCode {
     nightcap::windows::real_pixels();
     let cli = Cli::parse();
     let path = logfile::this_users();
-    // only a starting main process moves the log: its workers and the commands append to it
+    // only a starting Nightcap moves the log: its workers and the commands append to it
     if cli.command.is_none()
         && let Ok(path) = &path
     {
@@ -125,7 +135,7 @@ fn main() -> ExitCode {
 fn attach_to_the_terminal() {
     use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
-    if std::env::args_os().nth(1).is_some_and(|arg| arg != "worker") {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg != "main" && arg != "worker") {
         // SAFETY: no arguments to keep valid; it fails when the parent has no console, which is fine
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
@@ -136,7 +146,8 @@ fn run(cli: Cli) -> Result<()> {
         wait_for_the_old_version()?;
     }
     match cli.command {
-        None => main_process(),
+        None => supervise(),
+        Some(Command::Main { restarted }) => main_process(restarted),
         Some(Command::Status { json }) => {
             let Reply::Status(status) = ipc::send(&Endpoint::of_this_user()?, Request::Status)? else {
                 bail!("Nightcap didn't answer with its status");
@@ -152,6 +163,14 @@ fn run(cli: Cli) -> Result<()> {
                     println!("Warning: {}. {}", warning.title, warning.body);
                 }
             }
+            Ok(())
+        }
+        Some(Command::Skip) => {
+            let Reply::Skipped { game } = ipc::send(&Endpoint::of_this_user()?, Request::Skip)? else {
+                bail!("Nightcap didn't answer");
+            };
+            let Some(game) = game else { bail!("no Game is running") };
+            println!("{} is now a Skipped game", game.name);
             Ok(())
         }
         Some(Command::Marker) => {
@@ -200,7 +219,15 @@ fn probe_av1() -> Result<()> {
     nightcap::windows::probe_av1()
 }
 
-fn main_process() -> Result<()> {
+fn supervise() -> Result<()> {
+    // a second launch shows the window of the Nightcap that runs
+    if ipc::send(&Endpoint::of_this_user()?, Request::Open).is_ok() {
+        return Ok(());
+    }
+    supervisor::run()
+}
+
+fn main_process(after_a_crash: bool) -> Result<()> {
     let endpoint = Endpoint::of_this_user()?;
     // a second launch shows the window of the Nightcap that runs
     if ipc::send(&endpoint, Request::Open).is_ok() {
@@ -208,16 +235,32 @@ fn main_process() -> Result<()> {
     }
     let server = Server::bind(&endpoint)?;
     let paths = Paths::load()?;
-    let files = shell::Files { settings: paths.settings.clone(), log: logfile::this_users()? };
+    let files = shell::Files {
+        settings: paths.settings.clone(),
+        steam_root: paths.steam_root.clone(),
+        log: logfile::this_users()?,
+    };
     let hub = Arc::new(Hub::default());
+    if after_a_crash {
+        hub.raise(restarted());
+    }
+    let steam_root = paths.steam_root.clone();
     let buffer = Arc::new(Buffer::open(&paths, BufferPrefs::load()?)?);
     hub.set_buffer(buffer.clone());
     set_up_markers(&hub, &paths, buffer.clone())?;
     // everything a Game needs is in place before `status` is answered
     let recorder = daemon::prepare(paths, buffer.clone())?;
     keep_the_buffer(&hub, buffer)?;
+    steam_recording::watch(hub.clone(), move || {
+        // on Windows Steam may be installed while Nightcap runs
+        let found = steam_root.clone();
+        #[cfg(windows)]
+        let found = found.or_else(nightcap::windows::registry::steam_path);
+        found
+    })?;
     let serving = hub.clone();
-    thread::Builder::new().name("ipc".into()).spawn(move || serving.serve(&server))?;
+    let settings = files.settings.clone();
+    thread::Builder::new().name("ipc".into()).spawn(move || serving.serve(&server, &settings))?;
     shell::run(hub, files, move |hub| recorder.run(hub))
 }
 

@@ -19,6 +19,7 @@ use self::policy::{Disk, Footage, Limits, Plan, plan};
 use self::store::Recording;
 use crate::config::{BufferPrefs, Paths};
 use crate::hub::{Hub, Section, Warning};
+use crate::recording::repair::repair_unfinished;
 use crate::settings;
 use crate::warnings::Action;
 
@@ -389,6 +390,10 @@ impl Buffer {
             .flat_map(|root| store::names(&root).into_iter().map(move |name| (root.clone(), name)))
             .collect();
         drop(recordings);
+        // what a writer that died left: the last chunk's real length is read from the chunk itself
+        for root in self.roots() {
+            repair_unfinished(&root, running.as_deref());
+        }
         for (root, name) in listed {
             let folder = root.join("video").join(&name);
             if running.as_deref() == Some(folder.as_path()) {
@@ -653,6 +658,24 @@ mod tests {
         assert!(!buffer.ready(&f.hub, "A Game"));
         // the pointer still names it (docs/format.md: the disk is gone)
         assert!(std::fs::read_to_string(&f.paths.pointer).unwrap().contains("disk/nightcap"));
+    }
+
+    #[test]
+    fn a_dead_workers_recording_is_repaired_only_once_the_buffer_hears_it_ended() {
+        let f = Fixture::new();
+        let buffer = f.open(PREFS);
+        buffer.recording_started(7, "A Game");
+        let name = crate::recording::info::folder_name(7, time::OffsetDateTime::now_utc());
+        let made = make(&f.root(), 7, 0, 6000, 10);
+        let folder = f.root().join("video").join(&name);
+        std::fs::rename(f.root().join("video").join(made), &folder).unwrap();
+        let tmp = folder.join("chunk-stream0-00003.m4s.tmp");
+        std::fs::write(&tmp, "half").unwrap();
+        buffer.repair();
+        assert!(tmp.exists(), "the worker is at it");
+        buffer.recording_ended();
+        buffer.repair();
+        assert!(!tmp.exists());
     }
 
     #[test]

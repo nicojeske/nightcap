@@ -269,6 +269,8 @@ impl Writer {
         if self.frames > 0 {
             self.write_manifest(self.frames * 1000 / u64::from(self.fps))?;
         }
+        // FFmpeg holds the muxer's own manifest open, and Windows removes no open file
+        drop(self.output);
         for entry in fs::read_dir(&self.folder)?.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
@@ -322,7 +324,7 @@ fn audio_frame(interleaved: &[f32], samples: usize, pts: u64) -> ffmpeg::frame::
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::encode::{VideoEncoder, VideoSettings};
     use time::macros::datetime;
@@ -331,7 +333,7 @@ mod tests {
 
     /// Encodes `seconds` of flat frames with libx265 (no GPU needed) and a tone on the Mix, through the writer.
     /// Returns the folder; `during` sees the folder after `look_at` seconds were written.
-    fn record(root: &Path, seconds: f64, look_at: f64, during: impl FnOnce(&Path)) -> PathBuf {
+    pub(crate) fn record(root: &Path, seconds: f64, look_at: f64, during: impl FnOnce(&Path)) -> PathBuf {
         let settings =
             VideoSettings { width: 320, height: 240, fps: FPS, quality: Default::default(), codec: Default::default() };
         let mut enc = VideoEncoder::open_software("libx265", settings, ffmpeg::format::Pixel::YUV420P).unwrap();

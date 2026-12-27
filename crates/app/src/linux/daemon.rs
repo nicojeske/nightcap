@@ -1,36 +1,42 @@
 //! The main process: finds the Games Steam runs, takes their layers' connections, runs a worker per
 //! Recording and tells the hub what it does.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, mpsc};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
 use super::layer;
+use super::power;
 use super::procs::{self, Launch, Scanner, game_of};
 use super::protocol::{self, Msg, Received};
+use super::skips::Skips;
 use super::worker::{stop_on_signals, stopping};
 use super::x11::X11;
 use crate::buffer::{Buffer, DISK_FULL};
 use crate::config::Paths;
-use crate::encode::{DISK_FULL_EXIT, NO_NVENC_EXIT};
 use crate::game_window::{Current, Watch, area, cant_capture, qualifies, switch_to};
-use crate::hub::{Hub, NO_NVENC, Section, Warning, no_nvenc};
+use crate::hub::{Hub, NO_NVENC, RESTARTED, Section, WORKER_FAILED, Warning, no_nvenc, worker_failed};
+use crate::ipc::Game;
+use crate::power::{Power, SLEEP_LIMIT};
 use crate::report::{self, Report};
+use crate::settings;
 use crate::steam::names::game_name;
+use crate::workers::{Exit, Failures, Watchdog, exit_of};
 
 /// The fd the worker finds the layer's connection at.
 pub const WORKER_SOCKET: RawFd = 3;
 
-/// The warning of a Recording that failed.
-const WORKER_FAILED: &str = "worker-failed";
 /// A worker that has run this long records again: the warning is over.
 const WORKING_AFTER: Duration = Duration::from_secs(10);
+/// How long a Recording gets to be written when Nightcap quits.
+const QUIT_LIMIT: Duration = Duration::from_secs(30);
 
 /// A layer that said hello and isn't recorded (yet).
 struct Client {
@@ -55,6 +61,9 @@ struct Worker {
     lost: bool,
     /// When its Recording started.
     since: Option<Instant>,
+    watchdog: Watchdog,
+    /// The watchdog killed it.
+    hung: bool,
 }
 
 struct Daemon<'a> {
@@ -67,10 +76,19 @@ struct Daemon<'a> {
     scanned: Instant,
     clients: Vec<Client>,
     worker: Option<Worker>,
-    /// Launches whose recording failed: not tried again.
+    /// Launches that are not recorded (any more): not tried again.
     failed: HashSet<(u32, u64)>,
+    /// How often each launch's workers failed.
+    failures: Failures<(u32, u64)>,
+    /// The PC is going to sleep: nothing is recorded until it wakes.
+    sleeping: bool,
     /// The appids warned about for their old layer.
     outdated: HashSet<u32>,
+    /// The Skipped games, and the marks that keep the layers out of them.
+    skipped: BTreeSet<u32>,
+    skips: Skips,
+    /// The running Game that would be recorded.
+    game: Option<Game>,
     /// Launches that have been recorded: they can be captured.
     captured: HashSet<(u32, u64)>,
     /// The newest running Game, as the hub was last told.
@@ -97,19 +115,29 @@ pub struct Recorder {
     paths: Paths,
     buffer: Arc<Buffer>,
     listener: OwnedFd,
+    skipped: BTreeSet<u32>,
+    skips: Skips,
 }
 
-/// Installs the layer.
+/// Marks the Skipped games and installs the layer.
 pub fn prepare(paths: Paths, buffer: Arc<Buffer>) -> Result<Recorder> {
+    // the Skipped games are marked before a layer can connect
+    let skipped = settings::load_skipped(&paths.settings).unwrap_or_else(|e| {
+        log::error!("can't read the Skipped games: {e:#}");
+        BTreeSet::new()
+    });
+    // SAFETY: getuid never fails
+    let mut skips = Skips::new(unsafe { libc::getuid() });
+    skips.set(&skipped);
     let listener = listen()?;
     install_layer(&paths);
-    Ok(Recorder { paths, buffer, listener })
+    Ok(Recorder { paths, buffer, listener, skipped, skips })
 }
 
 impl Recorder {
     /// Records until the hub is told to quit, or a signal.
     pub fn run(self, hub: &Hub) -> Result<()> {
-        let Recorder { paths, buffer, listener } = self;
+        let Recorder { paths, buffer, listener, skipped, skips } = self;
         stop_on_signals();
         log::info!("waiting for a Game; recording into {}", buffer.root().display());
         let mut daemon = Daemon {
@@ -123,17 +151,28 @@ impl Recorder {
             clients: vec![],
             worker: None,
             failed: HashSet::new(),
+            failures: Failures::default(),
+            sleeping: false,
             outdated: HashSet::new(),
+            skipped,
+            skips,
+            game: None,
             captured: HashSet::new(),
             named: None,
             watched: None,
             x11: X11::default(),
         };
+        let (announce, events) = mpsc::channel();
+        power::watch(announce);
         while !stopping() && !hub.quitting() {
-            thread::sleep(Duration::from_millis(200));
+            match events.recv_timeout(Duration::from_millis(200)) {
+                Ok(event) => daemon.power(event),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => thread::sleep(Duration::from_millis(200)),
+            }
             daemon.tick();
         }
-        daemon.stop();
+        daemon.stop(QUIT_LIMIT);
         Ok(())
     }
 }
@@ -148,6 +187,7 @@ impl Daemon<'_> {
             .filter(|c| !c.current)
             .filter_map(|c| game_of(c.pid, &self.launches))
             .map(|l| l.appid)
+            .filter(|appid| !self.skipped.contains(appid))
             .collect();
         for appid in self.outdated.difference(&outdated) {
             self.hub.clear(&old_layer(*appid));
@@ -169,15 +209,40 @@ impl Daemon<'_> {
         steam.and_then(|steam| game_name(steam, appid)).unwrap_or_else(|| format!("App {appid}"))
     }
 
-    /// Tells the hub which Game runs; its name is read once.
+    /// Tells the hub which Game runs, Skipped or not; its name is read once.
     fn tell_of(&mut self, running: Option<u32>) {
         if running != self.named.as_ref().map(|(appid, _)| *appid) {
             self.named = running.map(|appid| (appid, self.name_of(appid)));
         }
-        self.hub.set_game(self.named.as_ref().map(|(_, name)| name.as_str()));
+        self.hub.set_any_game(self.named.as_ref().map(|(_, name)| name.as_str()));
+    }
+
+    /// Follows the settings: a Game may be skipped or unskipped at any time.
+    fn read_skipped(&mut self) {
+        // a file that can't be read (being edited by hand) changes nothing
+        let Ok(skipped) = settings::load_skipped(&self.paths.settings) else { return };
+        if skipped == self.skipped {
+            return;
+        }
+        log::info!("Skipped games: {skipped:?}");
+        self.skips.set(&skipped);
+        self.skipped = skipped;
+        // a layer already connected in such a Game is let go; it looks before it comes back
+        let launches = &self.launches;
+        let skipped = &self.skipped;
+        self.clients.retain(|c| !(c.current && game_of(c.pid, launches).is_some_and(|l| skipped.contains(&l.appid))));
+    }
+
+    /// Tells the hub which running Game would be recorded.
+    fn show_game(&mut self, newest: Option<Launch>) {
+        if newest.map(|l| l.appid) != self.game.as_ref().map(|g| g.appid) {
+            self.game = newest.map(|l| Game { appid: l.appid, name: self.name_of(l.appid) });
+            self.hub.game_running(self.game.as_ref());
+        }
     }
 
     fn tick(&mut self) {
+        self.read_skipped();
         let arrived = self.accept();
         let looked = arrived || self.scanned.elapsed() >= Duration::from_millis(500);
         if looked {
@@ -188,10 +253,13 @@ impl Daemon<'_> {
         self.reap();
         self.warn_of_old_layers();
         self.hear_the_worker();
-        // only the newest running Game records
-        let newest = self.launches.iter().max_by_key(|l| (l.started, l.pid)).copied();
+        // only the newest running Game records; a Skipped game counts as none
+        let games = self.launches.iter().filter(|l| !self.skipped.contains(&l.appid));
+        let newest = games.max_by_key(|l| (l.started, l.pid)).copied();
+        self.show_game(newest);
         if looked {
-            self.tell_of(newest.map(|l| l.appid));
+            // an update waits for a Skipped game too
+            self.tell_of(self.launches.iter().max_by_key(|l| (l.started, l.pid)).map(|l| l.appid));
             self.watch(newest);
         }
         if let Some(worker) = &mut self.worker {
@@ -222,7 +290,7 @@ impl Daemon<'_> {
             }
             return;
         }
-        let Some(launch) = newest else { return };
+        let Some(launch) = newest.filter(|_| !self.sleeping) else { return };
         if self.failed.contains(&(launch.pid, launch.started)) {
             return;
         }
@@ -238,7 +306,7 @@ impl Daemon<'_> {
             Ok(worker) => self.worker = Some(worker),
             Err(e) => {
                 log::error!("can't start a worker for {game}: {e:#}");
-                self.give_up(launch, &game);
+                self.count_failure(launch, &game);
             }
         }
     }
@@ -257,8 +325,9 @@ impl Daemon<'_> {
     fn hear_the_worker(&mut self) {
         let Some(worker) = &mut self.worker else { return };
         while let Ok(report) = worker.reports.try_recv() {
+            worker.watchdog.observe(&report, Instant::now());
             match report {
-                Report::Recording(width, height) => {
+                Report::Recording { width, height, .. } => {
                     worker.area = area(width, height);
                     worker.lost = false;
                     worker.since = Some(Instant::now());
@@ -267,16 +336,22 @@ impl Daemon<'_> {
                 }
                 Report::Lost => worker.lost = true,
                 Report::Found => worker.lost = false,
-                Report::Black => {}
+                Report::Black | Report::Waiting | Report::Busy => {}
             }
         }
         if worker.since.is_some_and(|since| since.elapsed() >= WORKING_AFTER) {
             self.hub.clear(WORKER_FAILED);
             self.hub.clear(NO_NVENC);
+            self.hub.clear(RESTARTED);
             // not while this Recording is the one that filled the disk
             if !self.buffer.must_end() && !worker.stopping {
                 self.hub.clear(DISK_FULL);
             }
+        }
+        if !worker.hung && worker.watchdog.stalled(Instant::now()) {
+            log::error!("the worker for {} writes nothing any more: killing it", worker.game);
+            worker.hung = true;
+            let _ = worker.child.kill();
         }
     }
 
@@ -285,7 +360,7 @@ impl Daemon<'_> {
         // a run Nightcap has given up on already has its own warning
         let waiting = newest.filter(|l| {
             let run = (l.pid, l.started);
-            !self.captured.contains(&run) && !self.failed.contains(&run) && self.worker.is_none()
+            !self.captured.contains(&run) && !self.failed.contains(&run) && self.worker.is_none() && !self.sleeping
         });
         if let Some(old) = self.watched.take_if(|w| waiting != Some(w.launch)) {
             self.hub.clear(&cant_capture(old.launch.appid));
@@ -378,6 +453,8 @@ impl Daemon<'_> {
             area: client.shown.map_or(0, |(width, height)| area(width, height)),
             lost: false,
             since: None,
+            watchdog: Watchdog::new(Instant::now()),
+            hung: false,
         })
     }
 
@@ -392,61 +469,105 @@ impl Daemon<'_> {
             }
         };
         let Some(worker) = self.worker.take() else { return };
+        self.ended(worker, ended);
+    }
+
+    /// Takes in how a worker ended: a Recording it didn't finish is repaired, and a failure is counted.
+    fn ended(&mut self, worker: Worker, status: Option<ExitStatus>) {
         self.hub.recording_ended();
+        // only now that the worker has exited does nothing write the Recording: the Buffer may repair it
         self.buffer.recording_ended();
-        match ended {
-            Some(status) if status.success() => {
+        let code = status.and_then(|s| s.code());
+        if code != Some(0) {
+            self.buffer.repair();
+        }
+        match exit_of(code, worker.stopping, || self.buffer.disk_is_full()) {
+            Exit::Finished => {
                 self.hub.clear(WORKER_FAILED);
                 self.hub.clear(NO_NVENC);
             }
-            Some(status) if status.code() == Some(i32::from(NO_NVENC_EXIT)) => {
+            Exit::NoNvenc => {
                 log::error!("no NVENC: this run of {} isn't recorded", worker.game);
                 self.failed.insert((worker.launch.pid, worker.launch.started));
                 self.hub.raise(no_nvenc(&worker.game));
             }
-            Some(status)
-                if status.code() == Some(i32::from(DISK_FULL_EXIT))
-                    || (!worker.stopping && self.buffer.disk_is_full()) =>
-            {
+            // no failure to try again after: recording resumes at the next Game start
+            Exit::DiskFull => {
                 log::error!("the disk is full: the Recording of {} ended", worker.game);
                 self.failed.insert((worker.launch.pid, worker.launch.started));
                 self.buffer.out_of_space(self.hub, &worker.game);
             }
-            Some(status) if !worker.stopping => {
+            Exit::Failed => {
+                let status = status.map_or_else(|| "lost".into(), |s| s.to_string());
                 log::error!("the worker for {} failed ({status})", worker.game);
-                self.give_up(worker.launch, &worker.game);
+                self.count_failure(worker.launch, &worker.game);
             }
-            _ => {}
+            Exit::Stopped => {}
         }
     }
 
-    /// Doesn't try to record this run of the Game again, and says so.
-    fn give_up(&mut self, launch: Launch, game: &str) {
-        self.failed.insert((launch.pid, launch.started));
-        let body = format!(
-            "Nightcap's recorder stopped with an error, so this run of {game} isn't being recorded. \
-             Nightcap tries again when you next start a game. The log says what went wrong."
-        );
-        self.hub.raise(Warning::new(WORKER_FAILED, Section::Status, format!("Recording {game} failed"), body));
+    /// After too many failures, this run of the Game isn't recorded any more, and Nightcap says so.
+    fn count_failure(&mut self, launch: Launch, game: &str) {
+        if self.failures.failed((launch.pid, launch.started)) {
+            self.failed.insert((launch.pid, launch.started));
+            self.hub.raise(worker_failed(game));
+        }
     }
 
-    /// Ends the running Recording and waits for it to be written.
-    fn stop(&mut self) {
+    /// Ends the running Recording and waits up to `limit` for it to be written.
+    fn stop(&mut self, limit: Duration) {
+        self.show_game(None);
         let Some(mut worker) = self.worker.take() else { return };
-        self.hub.recording_ended();
+        worker.stopping = true;
         terminate(&worker.child);
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
-            if !matches!(worker.child.try_wait(), Ok(None)) {
-                self.buffer.recording_ended();
-                return;
+        let deadline = Instant::now() + limit;
+        let status = loop {
+            match worker.child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if Instant::now() < deadline && !worker.stalled() => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                _ => {
+                    log::error!("the worker didn't finish: killing it");
+                    let _ = worker.child.kill();
+                    break worker.child.wait().ok();
+                }
             }
-            thread::sleep(Duration::from_millis(50));
+        };
+        self.ended(worker, status);
+    }
+
+    /// Ends the Recording before the PC sleeps or shuts down.
+    fn power(&mut self, event: Power) {
+        match event {
+            Power::Sleep(done) => {
+                log::info!("the PC goes to sleep");
+                self.sleeping = true;
+                self.stop(SLEEP_LIMIT);
+                drop(done);
+            }
+            Power::Wake => {
+                log::info!("the PC is awake");
+                self.sleeping = false;
+            }
+            Power::Shutdown(done) => {
+                log::info!("logging out or shutting down");
+                self.stop(QUIT_LIMIT);
+                self.hub.quit();
+                drop(done);
+            }
         }
-        log::error!("the worker didn't finish: killing it");
-        let _ = worker.child.kill();
-        let _ = worker.child.wait();
-        self.buffer.recording_ended();
+    }
+}
+
+impl Worker {
+    /// Whether the watchdog gives up on it, while nothing but that is asked of its reports.
+    fn stalled(&mut self) -> bool {
+        let now = Instant::now();
+        for report in self.reports.try_iter() {
+            self.watchdog.observe(&report, now);
+        }
+        self.watchdog.stalled(now)
     }
 }
 

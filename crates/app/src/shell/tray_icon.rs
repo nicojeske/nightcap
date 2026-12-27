@@ -17,6 +17,8 @@ const ID: &str = "nightcap";
 const FLASH: Duration = Duration::from_millis(600);
 /// The menu ids of warning lines: this plus the warning's id.
 const WARNING: &str = "warning:";
+/// The menu id of "Don't record <Game>": this plus the appid.
+const SKIP: &str = "skip:";
 
 /// What the tray shows now, to leave it alone while nothing changes.
 #[derive(Default)]
@@ -40,6 +42,9 @@ fn menu(app: &AppHandle, view: &Tray) -> tauri::Result<Menu<Wry>> {
         menu.append(&MenuItem::with_id(app, "update", line, *clickable, None::<&str>)?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
+    if let Some((appid, line)) = &view.skip {
+        menu.append(&MenuItem::with_id(app, format!("{SKIP}{appid}"), line, true, None::<&str>)?)?;
+    }
     menu.append(&MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "log", "Open log", true, None::<&str>)?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -79,6 +84,9 @@ fn clicked(app: &AppHandle, id: &str) {
         }
         "log" => super::commands::open(app, &shell.files.log),
         "quit" => shell.hub.quit(),
+        _ if let Some(appid) = id.strip_prefix(SKIP).and_then(|a| a.parse().ok()) => {
+            shell.hub.skip(&shell.files.settings, appid);
+        }
         _ => {
             let Some(warning) = id.strip_prefix(WARNING) else { return };
             open_window(app, Some(View { section: Section::Status, warning: Some(warning.into()) }));

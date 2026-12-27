@@ -10,6 +10,7 @@ mod frames;
 pub mod hotkey;
 mod procs;
 pub mod registry;
+mod session;
 mod tracks;
 mod window;
 pub mod worker;

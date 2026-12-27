@@ -54,13 +54,15 @@ pub fn run(job: Job) -> Result<()> {
     let stopped = || stop.load(Ordering::Relaxed);
     // the window's first picture that shows something; later black ones are the Game's own
     let gone = || stopped() || !window::there(job.hwnd);
-    let Some(mut size) = first_size(&capture, &gone) else { return Ok(()) };
-    loop {
-        match record(&job, &capture, &audio, size, &stopped)? {
-            Some(resized) => size = resized,
-            None => return Ok(()),
+    Report::Waiting.send();
+    if let Some(mut size) = first_size(&capture, &gone) {
+        while let Some(resized) = record(&job, &capture, &audio, size, &stopped)? {
+            size = resized;
         }
     }
+    // a hang while the captures are torn down is watched too
+    Report::Busy.send();
+    Ok(())
 }
 
 /// Takes the Game's processes from standard input. The main process closes it to end the Recording (and so
@@ -123,6 +125,7 @@ fn record(
     size: (u32, u32),
     stopped: &impl Fn() -> bool,
 ) -> Result<Option<(u32, u32)>> {
+    Report::Busy.send();
     // read again for every Recording: a change applies from the next one
     let VideoPrefs { quality, codec } = VideoPrefs::load()?;
     let settings = VideoSettings { width: size.0, height: size.1, fps: FPS, quality, codec };
@@ -137,8 +140,9 @@ fn record(
     };
     let writer = Writer::create(&job.root, new, OffsetDateTime::now_utc)?;
     log::info!("recording {} at {}x{} into {}", job.game, size.0, size.1, writer.folder().display());
+    let folder = writer.folder().into();
     let muxer = Muxer::start(writer)?;
-    Report::Recording(size.0, size.1).send();
+    Report::Recording { width: size.0, height: size.1, folder }.send();
 
     let start = now_us();
     let mut mixer = Mixer::new();

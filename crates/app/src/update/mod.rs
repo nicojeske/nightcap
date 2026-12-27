@@ -509,13 +509,13 @@ mod tests {
         let world = World::new(Some("0.3.0"));
         world.run();
         world.fake.take();
-        world.hub.set_game(Some("Portal 2"));
+        world.hub.set_any_game(Some("Portal 2"));
         world.hub.recording_started(620, "Portal 2");
         world.updates.install();
         world.run();
         assert_eq!(world.status().install, Some(Install::Waiting { game: "Portal 2".into() }));
         // the Game has closed, the Recording is still being written
-        world.hub.set_game(None);
+        world.hub.set_any_game(None);
         world.run();
         assert!(world.fake.take().is_empty());
         world.hub.recording_ended();
@@ -528,7 +528,7 @@ mod tests {
         let world = World::new(Some("0.3.0"));
         world.run();
         world.fake.take();
-        world.hub.set_game(Some("Skipped"));
+        world.hub.set_any_game(Some("Skipped"));
         world.updates.install();
         world.run();
         assert!(world.fake.take().is_empty());
@@ -540,12 +540,12 @@ mod tests {
         world.run();
         world.fake.take();
         let hub = world.hub.clone();
-        *world.fake.during_download.lock().unwrap() = Some(Box::new(move || hub.set_game(Some("Portal 2"))));
+        *world.fake.during_download.lock().unwrap() = Some(Box::new(move || hub.set_any_game(Some("Portal 2"))));
         world.updates.install();
         world.run();
         assert_eq!(world.fake.take(), ["download 0.3.0"]);
         assert_eq!(world.status().install, Some(Install::Waiting { game: "Portal 2".into() }));
-        world.hub.set_game(None);
+        world.hub.set_any_game(None);
         world.run();
         assert_eq!(world.fake.take(), ["install 0.3.0", "relaunch"]);
     }
@@ -557,11 +557,11 @@ mod tests {
         world.updates.install();
         world.updates.step(); // download
         world.updates.step(); // install
-        world.hub.set_game(Some("Portal 2"));
+        world.hub.set_any_game(Some("Portal 2"));
         world.fake.take();
         world.run();
         assert!(world.fake.take().is_empty() && !world.hub.quitting());
-        world.hub.set_game(None);
+        world.hub.set_any_game(None);
         world.run();
         assert_eq!(world.fake.take(), ["relaunch"]);
     }
@@ -575,12 +575,12 @@ mod tests {
         world.run();
         assert_eq!(world.status().available.as_deref(), Some("0.4.0-beta.1"));
         assert!(world.status().beta);
-        world.hub.set_game(Some("Portal 2"));
+        world.hub.set_any_game(Some("Portal 2"));
         world.updates.install();
         world.run();
         world.updates.set_beta(false).unwrap();
         assert_eq!((world.status().available, world.status().install), (None, None));
-        world.hub.set_game(None);
+        world.hub.set_any_game(None);
         world.run();
         assert_eq!(world.fake.take(), ["check beta=false", "check beta=true", "check beta=false"]);
         // and the switch is remembered
