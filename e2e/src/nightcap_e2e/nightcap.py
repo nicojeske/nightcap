@@ -112,6 +112,14 @@ class LinuxNightcap:
                 self.proc.wait(60)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+        # The window's WebKit processes outlive Nightcap by a few seconds and keep its scope: the next
+        # start() takes the same unit name, so wait for it to go.
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            active = ["systemctl", "--user", "is-active", "--quiet", self.unit]
+            if subprocess.run(active, check=False).returncode != 0:
+                break
+            time.sleep(0.2)
         self.log.close()
 
     def pointer(self) -> str | None:
