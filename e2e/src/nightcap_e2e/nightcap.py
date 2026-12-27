@@ -343,7 +343,7 @@ class WindowsNightcap:
         raise TimeoutError(f"Nightcap didn't {what} in {timeout:.0f} s (status {st})")
 
     def wait_ready(self, timeout: float = 60) -> None:
-        self._wait("answer", lambda st: st["recording"] is None, timeout)
+        self._wait("answer and probe", lambda st: st["recording"] is None and st["probe"], timeout)
 
     def wait_recording(self, timeout: float = 60) -> None:
         self._wait("start recording", lambda st: st["recording"] is not None, timeout)
