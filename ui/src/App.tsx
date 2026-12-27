@@ -1,0 +1,65 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, type SectionId, type State, type View } from "./api";
+import { dotted, SECTIONS } from "./model";
+import { AudioTracks } from "./sections/AudioTracks";
+import { Buffer } from "./sections/Buffer";
+import { Status } from "./sections/Status";
+
+export function App() {
+  const [state, setState] = useState<State | null>(null);
+  const [view, setView] = useState<View>({ section: "status", warning: null });
+
+  const refresh = useCallback(() => void api.state().then(setState), []);
+  useEffect(() => {
+    refresh();
+    void api.takeView().then((v) => v && setView(v));
+    const stop = [api.onChanged(refresh), api.onNavigate(setView)];
+    // "how long" moves on by itself
+    const timer = setInterval(refresh, 10_000);
+    return () => {
+      clearInterval(timer);
+      stop.forEach((s) => void s.then((unlisten) => unlisten()));
+    };
+  }, [refresh]);
+
+  if (!state) return null;
+  const dots = dotted(state.status.warnings);
+  const go = (section: SectionId) => setView({ section, warning: null });
+  return (
+    <div className="layout">
+      <nav>
+        {SECTIONS.map(({ id, name }) => (
+          <button key={id} className={id === view.section ? "active" : ""} onClick={() => go(id)}>
+            {name}
+            {dots.has(id) && <span className="dot" aria-label="needs a look" />}
+          </button>
+        ))}
+        <div className="foot">
+          <button className="link" onClick={api.openLog}>
+            Open log
+          </button>
+          <span className="muted">Nightcap {state.version}</span>
+        </div>
+      </nav>
+      <main>{section(view, state, go)}</main>
+    </div>
+  );
+}
+
+function section(view: View, state: State, go: (section: SectionId) => void) {
+  switch (view.section) {
+    case "status":
+      return <Status status={state.status} highlight={view.warning} onGo={go} onOpenLog={api.openLog} />;
+    case "audio":
+      return <AudioTracks />;
+    case "buffer":
+      return <Buffer root={state.root} />;
+    default:
+      return (
+        <>
+          <h2>{SECTIONS.find((s) => s.id === view.section)?.name}</h2>
+          <p className="muted">Not built yet.</p>
+        </>
+      );
+  }
+}

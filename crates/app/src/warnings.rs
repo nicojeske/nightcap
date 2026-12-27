@@ -1,0 +1,72 @@
+//! The warning model: a cause raises one warning, which lasts until the cause clears it. A cause is named
+//! by the warning's `id`; a slice that brings a new cause picks a new id.
+
+use serde::{Deserialize, Serialize};
+
+/// The settings window's sections, in sidebar order.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Section {
+    Status,
+    Video,
+    Audio,
+    Marker,
+    Games,
+    Buffer,
+}
+
+/// The button on a warning's card, beside "Open log".
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Action {
+    pub label: String,
+    /// The section it leads to.
+    pub section: Section,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    pub id: String,
+    /// The section that gets a dot.
+    pub section: Section,
+    pub title: String,
+    /// One paragraph: why.
+    pub body: String,
+    pub action: Option<Action>,
+}
+
+impl Warning {
+    pub fn new(id: &str, section: Section, title: impl Into<String>, body: impl Into<String>) -> Warning {
+        Warning { id: id.into(), section, title: title.into(), body: body.into(), action: None }
+    }
+}
+
+/// The active warnings, oldest first.
+#[derive(Default, Debug)]
+pub struct Warnings(Vec<Warning>);
+
+impl Warnings {
+    /// True if the cause had no warning yet.
+    pub fn raise(&mut self, warning: Warning) -> bool {
+        match self.0.iter_mut().find(|w| w.id == warning.id) {
+            Some(old) => {
+                *old = warning;
+                false
+            }
+            None => {
+                self.0.push(warning);
+                true
+            }
+        }
+    }
+
+    /// True if the cause had one.
+    pub fn clear(&mut self, id: &str) -> bool {
+        let before = self.0.len();
+        self.0.retain(|w| w.id != id);
+        self.0.len() != before
+    }
+
+    pub fn active(&self) -> &[Warning] {
+        &self.0
+    }
+}

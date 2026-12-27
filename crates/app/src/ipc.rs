@@ -9,6 +9,8 @@ use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{ListenerOptions, Name, Stream};
 use serde::{Deserialize, Serialize};
 
+use crate::warnings::Warning;
+
 /// Where the main process listens.
 #[derive(Clone, Debug)]
 pub enum Endpoint {
@@ -42,6 +44,8 @@ impl Endpoint {
 #[serde(rename_all = "lowercase")]
 pub enum Request {
     Status,
+    /// Show the settings window (a second launch).
+    Open,
     Quit,
 }
 
@@ -50,14 +54,16 @@ pub enum Request {
 pub struct Recording {
     pub appid: u32,
     pub game: String,
+    /// How long it has run.
+    pub seconds: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Status {
     /// None: idle.
     pub recording: Option<Recording>,
-    /// What keeps Nightcap from recording or from keeping what is set, one line each.
-    pub warnings: Vec<String>,
+    /// What keeps Nightcap from recording or from keeping what is set.
+    pub warnings: Vec<Warning>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -134,12 +140,15 @@ mod tests {
     fn status_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let server = Server::bind(&endpoint(&dir)).unwrap();
-        let status = Status { recording: Some(Recording { appid: 7, game: "A \"Game\"\n".into() }), warnings: vec![] };
+        let status = Status {
+            recording: Some(Recording { appid: 7, game: "A \"Game\"\n".into(), seconds: 3 }),
+            warnings: vec![],
+        };
         let reply = status.clone();
         std::thread::spawn(move || {
             server.serve(move |r| match r {
                 Request::Status => Reply::Status(reply.clone()),
-                Request::Quit => Reply::Done,
+                Request::Open | Request::Quit => Reply::Done,
             });
         });
         assert_eq!(send(&endpoint(&dir), Request::Status).unwrap(), Reply::Status(status));

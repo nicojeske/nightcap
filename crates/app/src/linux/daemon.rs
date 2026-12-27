@@ -1,11 +1,10 @@
 //! The main process: finds the Games Steam runs, takes their layers' connections, runs a worker per
-//! Recording and answers the command line.
+//! Recording and tells the hub what it does.
 
 use std::collections::HashSet;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
-use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,11 +15,16 @@ use super::procs::{Launch, Scanner, game_of};
 use super::protocol::{self, Msg, Received};
 use super::worker::{stop_on_signals, stopping};
 use crate::config::Paths;
-use crate::ipc::{Endpoint, Recording, Reply, Request, Server, Status};
+use crate::hub::{Hub, Section, Warning};
 use crate::steam::names::game_name;
 
 /// The fd the worker finds the layer's connection at.
 pub const WORKER_SOCKET: RawFd = 3;
+
+/// The warning of a Recording that failed.
+const WORKER_FAILED: &str = "worker-failed";
+/// A worker that has run this long records again: the warning is over.
+const WORKING_AFTER: Duration = Duration::from_secs(10);
 
 /// A layer that said hello and isn't recorded (yet).
 struct Client {
@@ -36,9 +40,11 @@ struct Worker {
     launch: Launch,
     game: String,
     stopping: bool,
+    since: Instant,
 }
 
-struct Daemon {
+struct Daemon<'a> {
+    hub: &'a Hub,
     paths: Paths,
     listener: OwnedFd,
     scanner: Scanner,
@@ -48,81 +54,81 @@ struct Daemon {
     worker: Option<Worker>,
     /// Launches whose recording failed: not tried again.
     failed: HashSet<(u32, u64)>,
+    /// The appids warned about for their old layer.
+    outdated: HashSet<u32>,
 }
 
-/// Runs until `nightcap quit` or a signal.
-pub fn run(paths: Paths) -> Result<()> {
-    let endpoint = Endpoint::of_this_user()?;
-    let server = Server::bind(&endpoint)?;
+/// The id of the warning about `appid`'s old layer.
+fn old_layer(appid: u32) -> String {
+    format!("old-layer:{appid}")
+}
+
+/// A recorder that is ready for Games, and doesn't record yet.
+pub struct Recorder {
+    paths: Paths,
+    listener: OwnedFd,
+}
+
+/// Installs the layer and makes the root.
+pub fn prepare(paths: Paths) -> Result<Recorder> {
     let listener = listen()?;
     install_layer(&paths);
     std::fs::create_dir_all(&paths.root).with_context(|| format!("creating {}", paths.root.display()))?;
     paths.write_pointer()?;
-    stop_on_signals();
-
-    let (commands, inbox) = mpsc::channel::<(Request, mpsc::Sender<Reply>)>();
-    let (done, finished) = mpsc::channel::<()>();
-    thread::Builder::new().name("ipc".into()).spawn(move || {
-        server.serve(|request| {
-            let (reply, answer) = mpsc::channel();
-            let answer = commands.send((request, reply)).ok().and_then(|()| answer.recv().ok());
-            if request == Request::Quit {
-                let _ = done.send(());
-            }
-            answer.unwrap_or(Reply::Done)
-        })
-    })?;
-
-    log::info!("waiting for a Game; recording into {}", paths.root.display());
-    let mut daemon = Daemon {
-        paths,
-        listener,
-        scanner: Scanner::default(),
-        launches: vec![],
-        scanned: Instant::now() - Duration::from_secs(1),
-        clients: vec![],
-        worker: None,
-        failed: HashSet::new(),
-    };
-    while !stopping() {
-        match inbox.recv_timeout(Duration::from_millis(200)) {
-            Ok((Request::Status, reply)) => drop(reply.send(Reply::Status(daemon.status()))),
-            Ok((Request::Quit, reply)) => {
-                daemon.stop();
-                let _ = reply.send(Reply::Done);
-                // let the answer leave before the process does
-                let _ = finished.recv_timeout(Duration::from_secs(1));
-                thread::sleep(Duration::from_millis(50));
-                return Ok(());
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("the command listener ended"),
-        }
-        daemon.tick();
-    }
-    daemon.stop();
-    Ok(())
+    Ok(Recorder { paths, listener })
 }
 
-impl Daemon {
-    fn status(&self) -> Status {
-        let recording = self.worker.as_ref().map(|w| Recording { appid: w.launch.appid, game: w.game.clone() });
-        Status { recording, warnings: self.warnings() }
+impl Recorder {
+    /// Records until the hub is told to quit, or a signal.
+    pub fn run(self, hub: &Hub) -> Result<()> {
+        let Recorder { paths, listener } = self;
+        stop_on_signals();
+        log::info!("waiting for a Game; recording into {}", paths.root.display());
+        let mut daemon = Daemon {
+            hub,
+            paths,
+            listener,
+            scanner: Scanner::default(),
+            launches: vec![],
+            scanned: Instant::now() - Duration::from_secs(1),
+            clients: vec![],
+            worker: None,
+            failed: HashSet::new(),
+            outdated: HashSet::new(),
+        };
+        while !stopping() && !hub.quitting() {
+            thread::sleep(Duration::from_millis(200));
+            daemon.tick();
+        }
+        daemon.stop();
+        Ok(())
     }
+}
 
-    /// The Games that hold a layer of another version (from before Nightcap was updated): only a restart
-    /// of the Game loads the new one.
-    fn warnings(&self) -> Vec<String> {
-        let mut outdated: Vec<u32> = self
+impl Daemon<'_> {
+    /// Warns about the Games that hold a layer of another version (from before Nightcap was updated): only
+    /// a restart of the Game loads the new one. The warning goes with the Game's connection.
+    fn warn_of_old_layers(&mut self) {
+        let outdated: HashSet<u32> = self
             .clients
             .iter()
             .filter(|c| !c.current)
             .filter_map(|c| game_of(c.pid, &self.launches))
             .map(|l| l.appid)
             .collect();
-        outdated.sort_unstable();
-        outdated.dedup();
-        outdated.into_iter().map(|appid| format!("restart {} to record it", self.name_of(appid))).collect()
+        for appid in self.outdated.difference(&outdated) {
+            self.hub.clear(&old_layer(*appid));
+        }
+        for &appid in outdated.difference(&self.outdated) {
+            let game = self.name_of(appid);
+            let title = format!("Restart {game} to record it");
+            let body = format!(
+                "{game} was started before Nightcap was updated and still holds the old version of its capture \
+                 layer. It is recorded again once you have restarted it."
+            );
+            self.hub.raise(Warning::new(&old_layer(appid), Section::Status, title, body));
+        }
+        self.outdated = outdated;
     }
 
     fn name_of(&self, appid: u32) -> String {
@@ -138,9 +144,13 @@ impl Daemon {
         }
         self.clients.retain(|c| !gone(c.socket.as_raw_fd()));
         self.reap();
+        self.warn_of_old_layers();
         // only the newest running Game records
         let newest = self.launches.iter().max_by_key(|l| (l.started, l.pid)).copied();
         if let Some(worker) = &mut self.worker {
+            if worker.since.elapsed() >= WORKING_AFTER {
+                self.hub.clear(WORKER_FAILED);
+            }
             if newest.is_none_or(|n| n.pid != worker.launch.pid) && !worker.stopping {
                 log::info!("{} is no longer the Game to record", worker.game);
                 terminate(&worker.child);
@@ -157,10 +167,13 @@ impl Daemon {
         let client = self.clients.swap_remove(at);
         let game = self.name_of(launch.appid);
         match self.spawn(&client, launch, &game) {
-            Ok(child) => self.worker = Some(Worker { child, launch, game, stopping: false }),
+            Ok(child) => {
+                self.hub.recording_started(launch.appid, &game);
+                self.worker = Some(Worker { child, launch, game, stopping: false, since: Instant::now() });
+            }
             Err(e) => {
                 log::error!("can't start a worker for {game}: {e:#}");
-                self.failed.insert((launch.pid, launch.started));
+                self.give_up(launch, &game);
             }
         }
     }
@@ -222,25 +235,40 @@ impl Daemon {
 
     fn reap(&mut self) {
         let Some(worker) = &mut self.worker else { return };
-        match worker.child.try_wait() {
-            Ok(None) => {}
-            Ok(Some(status)) => {
-                if !status.success() && !worker.stopping {
-                    log::error!("the worker for {} failed ({status}): not recording this run", worker.game);
-                    self.failed.insert((worker.launch.pid, worker.launch.started));
-                }
-                self.worker = None;
-            }
+        let ended = match worker.child.try_wait() {
+            Ok(None) => return,
+            Ok(Some(status)) => Some(status),
             Err(e) => {
                 log::error!("lost the worker: {e}");
-                self.worker = None;
+                None
             }
+        };
+        let Some(worker) = self.worker.take() else { return };
+        self.hub.recording_ended();
+        match ended {
+            Some(status) if status.success() => self.hub.clear(WORKER_FAILED),
+            Some(status) if !worker.stopping => {
+                log::error!("the worker for {} failed ({status})", worker.game);
+                self.give_up(worker.launch, &worker.game);
+            }
+            _ => {}
         }
+    }
+
+    /// Doesn't try to record this run of the Game again, and says so.
+    fn give_up(&mut self, launch: Launch, game: &str) {
+        self.failed.insert((launch.pid, launch.started));
+        let body = format!(
+            "Nightcap's recorder stopped with an error, so this run of {game} isn't being recorded. \
+             Nightcap tries again when you next start a game. The log says what went wrong."
+        );
+        self.hub.raise(Warning::new(WORKER_FAILED, Section::Status, format!("Recording {game} failed"), body));
     }
 
     /// Ends the running Recording and waits for it to be written.
     fn stop(&mut self) {
         let Some(mut worker) = self.worker.take() else { return };
+        self.hub.recording_ended();
         terminate(&worker.child);
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
