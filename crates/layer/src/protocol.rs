@@ -11,7 +11,7 @@
 use core::mem::{size_of, zeroed};
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"NCLY");
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// The shared images in the ring: at 60 fps, enough for a GPU wait of over 100 ms.
 pub const SLOTS: usize = 8;
 
@@ -24,6 +24,9 @@ pub const TEXTURE: u32 = 3;
 /// Layer to Nightcap, with a sync fd that is signaled when the image in `slot` holds the frame presented at
 /// `time_us` (without one: it already does).
 pub const FRAME: u32 = 4;
+/// Layer to Nightcap: `width` and `height` of the swapchain being captured, after the hello and whenever it
+/// changes; 0x0 once it is destroyed.
+pub const SHOWING: u32 = 5;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

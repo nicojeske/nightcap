@@ -528,6 +528,7 @@ unsafe extern "system" fn destroy_swapchain(
         d.swapchains.retain(|s| s.handle != swapchain);
         if state.target == Some(swapchain) {
             state.target = None;
+            state.link.show(0, 0);
         }
         if let Some(gpu) = &d.gpu
             && state.capture.as_ref().is_some_and(|c| c.swapchain == swapchain)
@@ -600,9 +601,10 @@ impl State {
         if !link.poll(&gpu.uuid) {
             return None;
         }
+        let swapchain = device.swapchains.iter().find(|s| Some(s.handle) == *target)?;
+        link.show(swapchain.extent.width, swapchain.extent.height);
         let now = protocol::now_us();
         let slot = link.requests.due(now)?;
-        let swapchain = device.swapchains.iter().find(|s| Some(s.handle) == *target)?;
         if capture.as_ref().is_none_or(|c| c.swapchain != swapchain.handle) {
             if let Some(old) = capture.take()
                 && let Some(owner) = devices.iter().find(|d| d.device == old.device).and_then(|d| d.gpu.as_ref())

@@ -1,12 +1,13 @@
 //! The worker: one process per Game run (ADR 0003). It takes the frames the Game's layer offers and what the
 //! PC plays, and writes a Recording from the first frame until the Game is gone or it is told to stop. A new
-//! size of the Game's window starts a new Recording.
+//! size of the Game's window starts a new Recording. A window that is gone leaves its last frame standing for
+//! up to two minutes.
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use time::OffsetDateTime;
@@ -19,10 +20,14 @@ use super::ring::Ring;
 use crate::audio::Mixer;
 use crate::config::{AudioSettings, VideoPrefs};
 use crate::encode::{self, NO_NVENC_EXIT, NoNvenc, VideoEncoder, VideoSettings};
+use crate::game_window::{Picture, Presence};
 use crate::recording::muxer::Muxer;
 use crate::recording::writer::{NewRecording, SAMPLE_RATE, Writer};
+use crate::report::Report;
 
 pub const FPS: u32 = 60;
+/// How long a window that was said to present may take for its first frame.
+const FIRST_FRAME_WITHIN: Duration = Duration::from_secs(10);
 /// How far the Tracks are written behind the video, for the captured audio to arrive.
 const AUDIO_LAG: u64 = SAMPLE_RATE as u64 / 5;
 
@@ -69,6 +74,8 @@ struct Frames {
     socket: RawFd,
     /// Each arrived frame with what says when its copy is done.
     ring: Ring<Option<OwnedFd>>,
+    /// What the latest message read says about the window: there, or gone.
+    there: Option<bool>,
 }
 
 impl Frames {
@@ -104,7 +111,10 @@ impl Frames {
     fn read(&mut self, image: &mut Image<'_>, mut timeout_us: i64) -> Result<Option<Texture>> {
         while let Some((msg, fd)) = receive(self.socket, timeout_us)? {
             timeout_us = 0;
-            if msg.kind == protocol::FRAME {
+            if msg.kind == protocol::SHOWING && msg.width == 0 {
+                self.there = Some(false);
+            } else if msg.kind == protocol::FRAME {
+                self.there = Some(true);
                 self.ring.arrived(msg.slot as usize, msg.time_us, fd);
             } else if msg.kind == protocol::TEXTURE {
                 let fd = fd.context("an image without its dmabuf")?;
@@ -113,7 +123,9 @@ impl Frames {
                     self.ring.discard_arrived();
                     return Ok(Some(Texture { msg, fd }));
                 }
+                // the same window again (a new swapchain): the last frame stays until the next one
                 image.bind(&msg, fd.as_raw_fd())?;
+                self.there = Some(true);
             }
         }
         Ok(None)
@@ -159,13 +171,16 @@ fn record_game(job: &Job) -> Result<()> {
     let gpu = Gpu::new(&job.gpu).context(NoNvenc)?;
     let settings = AudioSettings::load()?;
     let audio = Capture::start(job.reaper, settings).context("capturing the audio")?;
-    let mut frames = Frames { socket: job.socket.as_raw_fd(), ring: Ring::new() };
+    let mut frames = Frames { socket: job.socket.as_raw_fd(), ring: Ring::new(), there: None };
     // the first image says the size of the window
     let mut shape: Option<Texture> = None;
-    frames.ask_one(now_us())?;
-    while !stopping() {
+    // a layer that is gone by now leaves nothing to record
+    let mut first_frame_by = Instant::now() + FIRST_FRAME_WITHIN;
+    let alive = frames.ask_one(now_us()).is_ok();
+    while alive && !stopping() && Instant::now() < first_frame_by {
         let Some(texture) = shape.take() else {
-            match receive(frames.socket, 100_000)? {
+            let Ok(message) = receive(frames.socket, 100_000) else { break };
+            match message {
                 Some((msg, fd)) if msg.kind == protocol::TEXTURE => {
                     shape = Some(Texture { msg, fd: fd.context("an image without its dmabuf")? });
                 }
@@ -181,6 +196,7 @@ fn record_game(job: &Job) -> Result<()> {
             End::Resized(next) => {
                 log::info!("the window is {}x{} now: a new Recording", next.msg.width, next.msg.height);
                 shape = Some(next);
+                first_frame_by = Instant::now() + FIRST_FRAME_WITHIN;
             }
         }
     }
@@ -210,10 +226,13 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
     log::info!("recording {} at {}x{} into {}", job.game, image.width, image.height, writer.folder().display());
     let muxer = Muxer::start(writer)?;
 
+    Report::Recording(image.width, image.height).send();
+
     let mut stats = Stats::default();
     // Opening the encoder took a while: the Recording starts with what the Game shows now, not with a frame
     // that would have to stand still until the first tick catches up
-    let mut resized = fresh_frame(frames, image, &mut stats)?;
+    let mut resized = fresh_frame(frames, image, &mut stats);
+    frames.there = None;
     let start = now_us();
     let tick = |n: u64| start + (n * 1_000_000 / u64::from(FPS)) as i64;
     let mut mixer = Mixer::new();
@@ -221,24 +240,55 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
     let mut written: u64 = 0;
     // the tick the next request is for
     let mut ahead: u64 = 0;
+    // asks ahead, a tick per free slot: the layer goes on copying while we wait for the GPU
+    let mut ask_ahead = |frames: &mut Frames, encoded: u64| {
+        frames.ask(|| {
+            ahead = ahead.clamp(encoded, encoded + SLOTS as u64 - 1);
+            let at = tick(ahead);
+            ahead += 1;
+            at
+        })
+    };
+    let mut presence = Presence::default();
+    let mut connected = true;
+    let lost = |presence: &mut Presence| {
+        if presence.lost(Instant::now()) {
+            log::info!("the Game window is gone: holding its last frame");
+            Report::Lost.send();
+        }
+    };
+    // what the messages just read say about the window
+    let heard = |frames: &mut Frames, presence: &mut Presence| match frames.there.take() {
+        Some(false) => lost(presence),
+        Some(true) if presence.found() => {
+            log::info!("the Game window is back");
+            Report::Found.send();
+        }
+        _ => {}
+    };
     let end = 'recording: loop {
+        let state = presence.at(Instant::now());
+        if state == Picture::Over {
+            log::info!("the Game window has been gone too long: the Recording ends");
+            break End::Gone;
+        }
         let due = (now_us() - start) as u64 * u64::from(FPS) / 1_000_000;
-        while encoded <= due {
+        while state != Picture::Settling && encoded <= due {
             // what arrived while the GPU kept us waiting goes into the video frames it was presented for
-            if resized.is_none() {
-                let Ok(read) = frames.read(image, 0) else { break 'recording End::Gone };
-                resized = read;
+            if connected && resized.is_none() {
+                match frames.read(image, 0) {
+                    Ok(read) => resized = read,
+                    Err(_) => {
+                        connected = false;
+                        lost(&mut presence);
+                    }
+                }
+                heard(frames, &mut presence);
             }
             frames.take(image, tick(encoded), &mut stats)?;
-            // ask ahead, a tick per free slot: the layer goes on copying while we wait for the GPU
-            let asked = frames.ask(|| {
-                ahead = ahead.clamp(encoded, encoded + SLOTS as u64 - 1);
-                let at = tick(ahead);
-                ahead += 1;
-                at
-            });
-            if asked.is_err() {
-                break 'recording End::Gone;
+            if connected && ask_ahead(frames, encoded).is_err() {
+                connected = false;
+                lost(&mut presence);
             }
             stats.encoding();
             let mut frame = image.frame()?;
@@ -253,12 +303,20 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
         if let Some(next) = resized.take() {
             break End::Resized(next);
         }
+        // while the window settles nothing is encoded, and a frame must still be asked for to see it return
+        if connected && ask_ahead(frames, encoded).is_err() {
+            connected = false;
+            lost(&mut presence);
+        }
         let video = encoded * u64::from(SAMPLE_RATE) / u64::from(FPS);
         if !write_tracks(&muxer, audio, &mut mixer, start, &mut written, video.saturating_sub(AUDIO_LAG)) {
             break End::Failed;
         }
 
-        let next = tick(encoded);
+        let mut next = tick(encoded);
+        if state == Picture::Settling {
+            next = now_us() + 1_000_000 / i64::from(FPS);
+        }
         loop {
             if stopping() {
                 break 'recording End::Stopped;
@@ -267,7 +325,16 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
             if wait <= 0 {
                 break;
             }
-            let Ok(read) = frames.read(image, wait) else { break 'recording End::Gone };
+            if !connected {
+                thread::sleep(Duration::from_micros(wait as u64));
+                continue;
+            }
+            let Ok(read) = frames.read(image, wait) else {
+                connected = false;
+                lost(&mut presence);
+                continue;
+            };
+            heard(frames, &mut presence);
             if read.is_some() {
                 resized = read;
                 break;
@@ -329,27 +396,32 @@ impl Stats {
 }
 
 /// Takes the Game's next frame, if it comes within a second (a paused or minimised Game may not present).
-/// An image of another size is returned, as by `Frames::read`.
-fn fresh_frame(frames: &mut Frames, image: &mut Image<'_>, stats: &mut Stats) -> Result<Option<Texture>> {
-    // what is queued is old
-    let resized = frames.read(image, 0)?;
-    frames.ring.discard_arrived();
+/// An image of another size is returned, as by `Frames::read`. A Game that is gone or an image that can't be
+/// read shows up in the Recording's own loop.
+fn fresh_frame(frames: &mut Frames, image: &mut Image<'_>, stats: &mut Stats) -> Option<Texture> {
+    let take = |frames: &mut Frames, image: &Image<'_>, stats: &mut Stats| {
+        frames.take(image, i64::MAX, stats).unwrap_or_else(|e| {
+            log::warn!("can't read the Game's frame: {e:#}");
+            false
+        })
+    };
+    let resized = frames.read(image, 0).ok()?;
     if resized.is_some() {
-        return Ok(resized);
+        return resized;
     }
+    // what is queued is old, but shows in case nothing newer comes
+    take(frames, image, stats);
     let began = now_us();
-    frames.ask_one(began)?;
+    frames.ask_one(began).ok()?;
     let deadline = began + 1_000_000;
     while now_us() < deadline && !stopping() {
-        if let Some(resized) = frames.read(image, deadline - now_us())? {
-            return Ok(Some(resized));
-        }
+        let resized = frames.read(image, deadline - now_us()).ok()?;
         // a request from before may be answered first
-        if frames.take(image, i64::MAX, stats)? {
-            break;
+        if resized.is_some() || take(frames, image, stats) {
+            return resized;
         }
     }
-    Ok(None)
+    None
 }
 
 /// Writes the Mix and the Tracks up to sample `until`; false once the writing failed.
