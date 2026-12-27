@@ -1,6 +1,6 @@
 # Nightcap's CI image: Rust (Linux + the x86_64-pc-windows-gnu cross target), mingw-w64,
 # the pinned FFmpeg build for both targets (ci/ffmpeg.pins), clang (bindgen) and the PipeWire
-# headers, libpulse, FFmpeg (libx264 + AAC, for the e2e offline tests) and uv. The Vulkan layer
+# headers, WebKitGTK (Tauri), Node + pnpm (the window's frontend, ui/), libpulse, FFmpeg (libx264 + AAC, for the e2e offline tests) and uv. The Vulkan layer
 # and the EGL/CUDA import need nothing more: the layer links only libc, the rest is loaded at runtime.
 # Arch Linux, so libraries match the dev machine (CachyOS).
 # Build and push by hand when it changes, then bump the tag in .woodpecker/ci.yaml:
@@ -8,8 +8,7 @@
 #     docker build -f ci/Dockerfile -t git.nicojeske.de/nicojeske/nightcap-ci:<yyyy.mm.dd> -
 #   docker push git.nicojeske.de/nicojeske/nightcap-ci:<yyyy.mm.dd>
 # and pin the pushed digest (`<tag>@sha256:...`) at the `&image` anchor.
-# Not here yet, added when the app needs them: WebKitGTK, Node + pnpm (Tauri),
-# the i686 target (32-bit Vulkan layer).
+# Not here yet, added when the app needs it: the i686 target (32-bit Vulkan layer).
 FROM archlinux:base-devel
 
 RUN pacman -Syu --noconfirm --needed \
@@ -21,9 +20,14 @@ RUN pacman -Syu --noconfirm --needed \
         clang \
         unzip \
         mingw-w64-gcc \
+        webkit2gtk-4.1 \
+        nodejs npm \
         ffmpeg \
         uv python \
     && pacman -Scc --noconfirm
+
+# The version ui/package.json names.
+RUN npm install -g pnpm@12.11.2
 
 # The toolchain lives in the image; pipelines point CARGO_HOME at the shared workspace
 # volume so the crate cache survives between steps.

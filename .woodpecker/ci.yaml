@@ -21,6 +21,20 @@ steps:
     commands:
       - cargo fetch --locked
 
+  # The window's frontend: checked and built. The app embeds ui/dist, so the cargo steps wait for it.
+  - name: ui
+    image: *image
+    depends_on: []
+    environment:
+      npm_config_store_dir: /woodpecker/pnpm-store
+    commands:
+      - cd ui
+      - pnpm install --frozen-lockfile
+      - pnpm lint
+      - pnpm typecheck
+      - pnpm test
+      - pnpm build
+
   - name: fmt
     image: *image
     depends_on: []
@@ -30,7 +44,7 @@ steps:
   # The Linux chain runs in sequence: its steps share target/.
   - name: clippy
     image: *image
-    depends_on: [fetch]
+    depends_on: [fetch, ui]
     environment: *cargo
     commands:
       - cargo clippy --workspace --all-targets --frozen -- -D warnings
@@ -62,7 +76,7 @@ steps:
   # clippy. Its own target dir, so it runs alongside the Linux chain.
   - name: windows
     image: *image
-    depends_on: [fetch]
+    depends_on: [fetch, ui]
     environment:
       CARGO_HOME: /woodpecker/cargo-home
       CARGO_TARGET_DIR: target/windows
