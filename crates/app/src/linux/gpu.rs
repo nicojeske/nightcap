@@ -19,6 +19,9 @@ const EGL_NONE: isize = 0x3038;
 const EGL_EXTENSIONS: i32 = 0x3055;
 const EGL_PLATFORM_DEVICE_EXT: u32 = 0x313F;
 const EGL_OPENGL_API: u32 = 0x30A2;
+const EGL_CONTEXT_PRIORITY_LEVEL_IMG: i32 = 0x3100;
+const EGL_CONTEXT_PRIORITY_HIGH_IMG: i32 = 0x3101;
+const EGL_CONTEXT_PRIORITY_REALTIME_NV: i32 = 0x3357;
 const EGL_WIDTH: isize = 0x3057;
 const EGL_HEIGHT: isize = 0x3056;
 const EGL_LINUX_DMA_BUF_EXT: u32 = 0x3270;
@@ -284,7 +287,7 @@ fn open_display(egl: &Egl, get: impl Fn(&CStr) -> *mut c_void, uuid: &[u8; 16]) 
                 continue;
             }
             (egl.bind_api)(EGL_OPENGL_API);
-            let context = (egl.create_context)(display, null(), null(), null());
+            let context = create_context(egl, display);
             if context.is_null() || (egl.make_current)(display, null(), null(), context) == 0 {
                 continue;
             }
@@ -298,6 +301,25 @@ fn open_display(egl: &Egl, get: impl Fn(&CStr) -> *mut c_void, uuid: &[u8; 16]) 
         }
     }
     bail!("the game doesn't render on an NVIDIA GPU that Nightcap can use");
+}
+
+/// A GL context that goes ahead of the game's work on the GPU, as far as the driver grants it: every frame
+/// waits for its blit, and a game that keeps the GPU busy otherwise holds that up for over 100 ms.
+///
+/// # Safety
+/// `display` is initialised, with the OpenGL API bound.
+unsafe fn create_context(egl: &Egl, display: EglDisplay) -> *mut c_void {
+    for level in [EGL_CONTEXT_PRIORITY_REALTIME_NV, EGL_CONTEXT_PRIORITY_HIGH_IMG] {
+        let attributes = [EGL_CONTEXT_PRIORITY_LEVEL_IMG, level, EGL_NONE as i32];
+        // SAFETY: an attribute list ending in EGL_NONE
+        let context = unsafe { (egl.create_context)(display, null(), null(), attributes.as_ptr()) };
+        if !context.is_null() {
+            log::info!("GPU priority {level:#x}");
+            return context;
+        }
+    }
+    // SAFETY: no attributes
+    unsafe { (egl.create_context)(display, null(), null(), null()) }
 }
 
 /// The game's shared image on the GPU, and the encoder frames of its size.
