@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, type BufferInfo, type Marker, type SectionId, type State } from "../api";
-import { encoder, keyLabel } from "../model";
+import { encoder, keyLabel, WARNING } from "../model";
 
 type Status = Pick<State["status"], "warnings" | "probe">;
 
@@ -67,7 +67,7 @@ export function ChecklistView({ status, buffer, marker, voice, onGo, onConfirm, 
       {label}
     </button>
   );
-  const steam = status.warnings.some((w) => w.id === "steam-recording");
+  const steam = status.warnings.some((w) => w.id === WARNING.steamRecording);
   return (
     <section className="checklist">
       <h3>Nightcap is recording. Check these once</h3>
@@ -128,7 +128,7 @@ function MarkerItem({ marker, choose, onConfirm }: { marker: Marker | null; choo
   }
   const { kind, active, hotkey, from_steam } = marker;
   // a portal's key is only a suggestion until the desktop has confirmed it; other desktops bind it themselves
-  const done = kind === "command" ? marker.last_command !== null : active !== null;
+  const done = kind === "command" ? marker.command_seen : active !== null;
   const key = active ?? (kind === "portal" ? hotkey : null);
   return (
     <Item name="Marker hotkey" done={done}>
@@ -148,7 +148,7 @@ function MarkerItem({ marker, choose, onConfirm }: { marker: Marker | null; choo
 function EncoderItem({ status }: { status: Status }) {
   const { probe, warnings } = status;
   const works = !!probe && (probe.hevc || probe.av1);
-  const reason = warnings.find((w) => w.id === "no-nvenc")?.body;
+  const reason = warnings.find((w) => w.id === WARNING.noNvenc)?.body;
   return (
     <Item name="Encoder" done={works}>
       {!probe || works ? encoder(probe) : (reason ?? "no NVENC: NVIDIA's video encoder didn't open.")}

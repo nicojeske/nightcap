@@ -321,7 +321,8 @@ impl Daemon<'_> {
             let why = if self.worker.is_some() { "its window shows nothing but black" } else { "it has no window" };
             let body =
                 format!("Nightcap can't see {game}'s picture: {why}. It starts recording by itself once it can.");
-            Warning::new(&cant_capture(appid), Section::Status, format!("Nightcap can't record {game}"), body)
+            let title = format!("Nightcap can't record {game}");
+            Warning::new(&cant_capture(appid), Section::Status, title, body).leads_to("Games", Section::Games)
         };
         self.hub.raise(warning);
     }

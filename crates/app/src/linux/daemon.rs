@@ -406,7 +406,8 @@ impl Daemon<'_> {
             )
         };
         let title = format!("Nightcap can't record {game}");
-        self.hub.raise(Warning::new(&cant_capture(launch.appid), Section::Status, title, body));
+        let warning = Warning::new(&cant_capture(launch.appid), Section::Status, title, body);
+        self.hub.raise(warning.leads_to("Games", Section::Games));
     }
 
     /// Takes new layer connections.

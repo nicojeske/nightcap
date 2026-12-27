@@ -14,6 +14,7 @@ const marker: Marker = {
   sound: true,
   command: "nightcap marker",
   last_command: null,
+  command_seen: false,
 };
 const buffer = { hours: 6, gb: 64, root: "/games/nightcap", missing: false } as BufferInfo;
 

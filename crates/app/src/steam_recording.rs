@@ -49,7 +49,8 @@ impl Monitor {
                         recording meanwhile, and never changes Steam's settings.";
             // only once: the hub tells the tray and the window of every raise
             if !hub.status().warnings.iter().any(|w| w.id == WARNING) {
-                hub.raise(Warning::new(WARNING, Section::Status, "Steam recording is still on", body));
+                let warning = Warning::new(WARNING, Section::Status, "Steam recording is still on", body);
+                hub.raise(warning.opens("Open Steam's settings", "steam://open/settings"));
             }
         } else {
             hub.clear(WARNING);
@@ -109,6 +110,8 @@ mod tests {
         account(dir.path(), 1, &mode("1", 0));
         monitor.look(dir.path(), &hub);
         assert!(warned(&hub));
+        let action = hub.status().warnings[0].action.clone().expect("a way to turn it off");
+        assert_eq!(action.url.as_deref(), Some("steam://open/settings"));
         account(dir.path(), 1, &mode("0", 1));
         monitor.look(dir.path(), &hub);
         assert!(!warned(&hub));

@@ -10,7 +10,7 @@ use crate::hotkey::Hotkey;
 use crate::hub::Hub;
 use crate::settings;
 use crate::steam::user;
-use crate::warnings::{Action, Section, Warning};
+use crate::warnings::{Section, Warning};
 
 /// The id of the "Marker hotkey not set" warning.
 pub const UNSET: &str = "marker-hotkey";
@@ -79,6 +79,8 @@ pub struct State {
     pub sound: bool,
     /// The command a desktop shortcut can run.
     pub command: String,
+    /// That command has come in (a desktop that binds it itself).
+    pub command_seen: bool,
 }
 
 pub struct Hotkeys {
@@ -211,6 +213,7 @@ impl Hotkeys {
             active,
             sound: saved.sound,
             command: self.command.clone(),
+            command_seen: saved.command_seen,
         }
     }
 
@@ -240,7 +243,7 @@ impl Hotkeys {
                 }
             };
             let mut warning = Warning::new(UNSET, Section::Marker, "Marker hotkey not set", body).quiet();
-            warning.action = Some(Action { label: "Marker hotkey".into(), section: Section::Marker });
+            warning = warning.leads_to("Marker hotkey", Section::Marker);
             self.hub.raise(warning);
         }
         self.hub.changed();

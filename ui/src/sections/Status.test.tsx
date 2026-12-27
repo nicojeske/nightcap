@@ -3,8 +3,20 @@ import { describe, expect, it } from "vitest";
 import { Status } from "./Status";
 
 type Shown = Parameters<typeof Status>[0]["status"];
-const render = (status: Omit<Shown, "probe"> & Partial<Pick<Shown, "probe">>) =>
-  renderToStaticMarkup(<Status status={{ probe: null, ...status }} highlight={null} onGo={() => {}} onOpenLog={() => {}} />);
+type Props = Parameters<typeof Status>[0];
+const render = (status: Omit<Shown, "probe"> & Partial<Pick<Shown, "probe">>, over: Partial<Props> = {}) =>
+  renderToStaticMarkup(
+    <Status
+      status={{ probe: null, ...status }}
+      video={{ codec: "hevc", quality: "standard" }}
+      marker={null}
+      highlight={null}
+      onGo={() => {}}
+      onFollow={() => {}}
+      onOpenLog={() => {}}
+      {...over}
+    />,
+  );
 
 describe("Status", () => {
   it("waits for a game", () => {
@@ -17,14 +29,22 @@ describe("Status", () => {
   it("says what the PC records with, once the probe has answered", () => {
     expect(render({ recording: null, warnings: [] })).toContain("Encoder: checking…");
     const probe = { gpu: "RTX 4080", hevc: true, av1: true };
-    expect(render({ recording: null, warnings: [], probe })).toContain("RTX 4080, HEVC and AV1");
+    expect(render({ recording: null, warnings: [], probe })).toContain("RTX 4080, HEVC, Standard quality");
+    const chosen = { video: { codec: "av1", quality: "high" } } as const;
+    expect(render({ recording: null, warnings: [], probe }, chosen)).toContain("RTX 4080, AV1, High quality");
     const none = { gpu: null, hevc: false, av1: false };
     expect(render({ recording: null, warnings: [], probe: none })).toContain("no NVENC");
+  });
+  it("shows the Marker hotkey", () => {
+    const marker = { kind: "windows", hotkey: "PAD_MINUS", active: "PAD_MINUS", from_steam: true, sound: true, command: "nightcap marker", command_seen: false } as const;
+    expect(render({ recording: null, warnings: [] }, { marker })).toContain("Marker hotkey: Num -");
+    const none = { ...marker, active: null };
+    expect(render({ recording: null, warnings: [] }, { marker: none })).toContain("Marker hotkey: not set");
   });
   it("has a card per warning with its reason, its action and the log", () => {
     const html = render({
       recording: null,
-      warnings: [{ id: "disk", section: "buffer", title: "Disk almost full", body: "Why.", action: { label: "Change limits", section: "buffer" } }],
+      warnings: [{ id: "disk", section: "buffer", title: "Disk almost full", body: "Why.", action: { label: "Change limits", section: "buffer", url: null } }],
     });
     for (const text of ["Disk almost full", "Why.", "Change limits", "Open log"]) expect(html).toContain(text);
   });

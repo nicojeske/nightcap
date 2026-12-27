@@ -21,7 +21,6 @@ use crate::config::{BufferPrefs, Paths};
 use crate::hub::{Hub, Section, Warning};
 use crate::recording::repair::repair_unfinished;
 use crate::settings;
-use crate::warnings::Action;
 
 /// What stays free on the root's disk.
 pub const FLOOR: u64 = 10_000_000_000;
@@ -121,7 +120,7 @@ fn present(root: &Path) -> bool {
 
 fn warning(id: &str, title: &str, body: String) -> Warning {
     let mut warning = Warning::new(id, Section::Buffer, title, body);
-    warning.action = Some(Action { label: "Buffer & storage".into(), section: Section::Buffer });
+    warning = warning.leads_to("Buffer & storage", Section::Buffer);
     warning
 }
 

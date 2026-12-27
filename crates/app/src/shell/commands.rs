@@ -39,6 +39,7 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + '
         set_skipped,
         open_log,
         open_root,
+        follow_warning,
         marker,
         set_marker_hotkey,
         confirm_marker_hotkey,
@@ -69,6 +70,10 @@ struct Window {
     version: &'static str,
     /// The first-run checklist isn't done with.
     checklist: bool,
+    /// The chosen codec and quality; None if the settings can't be read.
+    video: Option<VideoPrefs>,
+    /// None while Nightcap is still starting.
+    marker: Option<key::State>,
 }
 
 #[tauri::command]
@@ -77,7 +82,9 @@ fn state(shell: State<Shell>) -> Window {
         log::warn!("{e:#}");
         false
     });
-    Window { status: shell.hub.status(), version: env!("CARGO_PKG_VERSION"), checklist: !done }
+    let video = settings::load_video(&shell.files.settings).inspect_err(|e| log::warn!("{e:#}")).ok();
+    let marker = shell.hub.hotkeys().map(|h| h.state());
+    Window { status: shell.hub.status(), version: env!("CARGO_PKG_VERSION"), checklist: !done, video, marker }
 }
 
 /// Done: the checklist is never shown again.
@@ -300,6 +307,18 @@ async fn confirm_marker_hotkey(app: AppHandle) -> Result<(), String> {
 fn set_marker_sound(shell: State<Shell>, sound: bool) -> Result<(), String> {
     hotkeys(&shell)?.set_sound(sound);
     Ok(())
+}
+
+/// The link of the warning `id`'s button.
+#[tauri::command]
+fn follow_warning(app: AppHandle, shell: State<Shell>, id: String) {
+    let warnings = shell.hub.status().warnings;
+    let url = warnings.into_iter().find(|w| w.id == id).and_then(|w| w.action?.url);
+    if let Some(url) = url
+        && let Err(e) = app.opener().open_url(&url, None::<&str>)
+    {
+        log::warn!("can't open {url}: {e}");
+    }
 }
 
 #[tauri::command]
