@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .home import E2E_DIR
+from .session import GAME_START_S
 
 STANDIN_DIR = E2E_DIR / "standin"
 REPO = E2E_DIR.parent
@@ -212,7 +213,7 @@ class LinuxStandin:
     def wait_ready(self, timeout: float = 30) -> None:
         self.wait_state("idle", timeout)
 
-    def wait_recording(self, timeout: float = 30) -> None:
+    def wait_recording(self, timeout: float = GAME_START_S) -> None:
         self.wait_state("recording", timeout)
 
     def wait_finished(self, count: int, timeout: float = 120) -> None:

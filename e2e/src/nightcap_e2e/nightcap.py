@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .session import GAME_START_S
+
 REPO = Path(__file__).resolve().parents[3]
 INSTALL = ".local/opt/nightcap"
 # Where Nightcap installs its layer (the session sets no XDG_DATA_HOME)
@@ -102,7 +104,7 @@ class LinuxNightcap:
     def wait_ready(self, timeout: float = 30) -> None:
         self._wait("answer", lambda st: st["recording"] is None, timeout)
 
-    def wait_recording(self, timeout: float = 30) -> None:
+    def wait_recording(self, timeout: float = GAME_START_S) -> None:
         self._wait("start recording", lambda st: st["recording"] is not None, timeout)
 
     def wait_finished(self, count: int, timeout: float = 120) -> None:
