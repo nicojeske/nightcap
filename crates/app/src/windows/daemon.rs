@@ -250,7 +250,7 @@ impl Daemon<'_> {
     }
 
     fn name_of(&self, steam_root: &Path, appid: u32) -> String {
-        game_name(steam_root, appid).unwrap_or_else(|| format!("App {appid}"))
+        game_name(steam_root, appid).unwrap_or_else(|| format!("Game {appid}"))
     }
 
     fn hear_the_worker(&mut self) {

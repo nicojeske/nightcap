@@ -5,6 +5,7 @@
     "targets": ["nsis"],
     "resources": {
       "../../.ffmpeg/win64/bin/*.dll": "./",
+      "../../LICENSE": "licenses/LICENSE.txt",
       "../../.ffmpeg/win64/LICENSE.txt": "licenses/FFmpeg-LICENSE.txt"
     },
     "windows": {

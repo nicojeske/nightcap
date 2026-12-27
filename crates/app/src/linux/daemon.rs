@@ -208,7 +208,7 @@ impl Daemon<'_> {
 
     fn name_of(&self, appid: u32) -> String {
         let steam = self.paths.steam_root.as_deref();
-        steam.and_then(|steam| game_name(steam, appid)).unwrap_or_else(|| format!("App {appid}"))
+        steam.and_then(|steam| game_name(steam, appid)).unwrap_or_else(|| format!("Game {appid}"))
     }
 
     /// Tells the hub which Game runs, Skipped or not; its name is read once.

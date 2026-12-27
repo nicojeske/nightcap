@@ -89,7 +89,7 @@ pub fn read(root: &Path, name: &str) -> Option<Recording> {
     let (appid, start) = parse_name(name)?;
     let folder = root.join("video").join(name);
     let info: serde_json::Value = serde_json::from_slice(&fs::read(folder.join("nightcap.json")).ok()?).ok()?;
-    let game = info["game"].as_str().map_or_else(|| format!("App {appid}"), str::to_owned);
+    let game = info["game"].as_str().map_or_else(|| format!("Game {appid}"), str::to_owned);
     let mut chunks: BTreeMap<u32, (u8, u64)> = BTreeMap::new();
     for entry in fs::read_dir(&folder).ok()?.flatten() {
         if let Some((stream, number)) = entry.file_name().to_str().and_then(parse_chunk) {

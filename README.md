@@ -1,6 +1,6 @@
 # Nightcap
 
-Records your Steam games in the background and saves clips that are ready for our Fireshare library.
+Records your Steam games in the background, for our group: each Game run becomes a Recording with the game, your mic, voice chat and everything else on their own Tracks. You find the good Moments and cut clips in SteamReplay.
 
 Code and issues live at **<https://git.nicojeske.de/nicojeske/nightcap>**. The GitHub repository is a mirror that builds and hosts the releases.
 

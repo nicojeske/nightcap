@@ -66,6 +66,7 @@ enum Command {
     #[command(hide = true)]
     InstallUpdate,
     /// Never record the Game that is running (the tray's "Don't record <Game>")
+    #[command(hide = true)]
     Skip,
     /// Take Nightcap off this PC: autostart (and on Linux the Vulkan layer); footage and settings if asked
     Uninstall {

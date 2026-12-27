@@ -43,7 +43,7 @@ pub fn list(steam: Option<&Path>, skipped: &[u32], search: &str) -> Vec<Game> {
     // a Skipped game stays listed after it was uninstalled: the list is where it is unskipped
     for &appid in skipped {
         known.entry(appid).or_insert_with(|| Known {
-            name: format!("App {appid}"),
+            name: format!("Game {appid}"),
             shortcut: false,
             folder: None,
             last_played: 0,
