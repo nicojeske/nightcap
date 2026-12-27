@@ -79,6 +79,9 @@ enum Command {
 fn main() -> ExitCode {
     #[cfg(windows)]
     attach_to_the_terminal();
+    // windows' sizes and places in real pixels, whatever the screen's scale
+    #[cfg(windows)]
+    nightcap::windows::real_pixels();
     let cli = Cli::parse();
     let path = logfile::this_users();
     // only a starting main process moves the log: its workers and the commands append to it
