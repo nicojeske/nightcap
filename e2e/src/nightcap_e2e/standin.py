@@ -28,7 +28,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from .home import E2E_DIR
+from .home import E2E_DIR, cargo_target
 from .session import GAME_START_S
 
 STANDIN_DIR = E2E_DIR / "standin"
@@ -294,7 +294,7 @@ def windows_exe() -> Path:
         cwd=REPO,
         check=True,
     )
-    return REPO / "target" / WINDOWS_TARGET / "release" / "nightcap-standin.exe"
+    return cargo_target() / WINDOWS_TARGET / "release" / "nightcap-standin.exe"
 
 
 def windows_bundle(cache: Path) -> list[Path]:

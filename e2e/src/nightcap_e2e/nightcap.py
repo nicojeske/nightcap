@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .home import cargo_target
 from .session import GAME_START_S
 
 REPO = Path(__file__).resolve().parents[3]
@@ -47,9 +48,9 @@ class LinuxNightcap:
         build = ["cargo", "build", "-q", "--release", "-p"]
         subprocess.run([*build, "nightcap", "-p", "nightcap-layer"], cwd=REPO, check=True)
         subprocess.run([*build, "nightcap-layer", "--target", I686], cwd=REPO, check=True)
-        old = ["nightcap-layer", "--features", "test-old-protocol", "--target-dir", "target/test-old-layer"]
+        old = ["nightcap-layer", "--features", "test-old-protocol", "--target-dir", cargo_target() / "test-old-layer"]
         subprocess.run([*build, *old], cwd=REPO, check=True)
-        release = REPO / "target/release"
+        release = cargo_target() / "release"
         out = self.cache / "nightcap"
         shutil.rmtree(out, ignore_errors=True)
         self.bundle, self.old_layer = out / "app", out / "old-layer.so"
@@ -58,10 +59,10 @@ class LinuxNightcap:
         shutil.copy2(release / "nightcap", self.bundle / "nightcap")
         for so in sorted((REPO / ".ffmpeg/linux64/lib").glob("*.so*")):
             shutil.copy2(so, lib / so.name, follow_symlinks=False)
-        for bits, built in (("64", release), ("32", REPO / "target" / I686 / "release")):
+        for bits, built in (("64", release), ("32", cargo_target() / I686 / "release")):
             (self.bundle / "layer" / bits).mkdir(parents=True)
             shutil.copy2(built / LIBRARY, self.bundle / "layer" / bits / LIBRARY)
-        shutil.copy2(REPO / "target/test-old-layer/release" / LIBRARY, self.old_layer)
+        shutil.copy2(cargo_target() / "test-old-layer/release" / LIBRARY, self.old_layer)
 
     def layer(self) -> None:
         """None: Nightcap installs its own."""
@@ -173,7 +174,7 @@ class WindowsNightcap:
         out = self.cache / "nightcap-windows"
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir(parents=True)
-        release = REPO / "target" / WINDOWS_TARGET / "release"
+        release = cargo_target() / WINDOWS_TARGET / "release"
         self.files = [out / "nightcap.exe"]
         shutil.copy2(release / "nightcap.exe", self.files[0])
         # the window's loader, which a gnu build can't link in
