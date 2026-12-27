@@ -1,6 +1,7 @@
 //! The main process: finds the Games Steam runs, runs a worker per Game window and answers the command line.
 
 use std::collections::HashSet;
+use std::io::Write as _;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -34,6 +35,8 @@ struct Worker {
     run: u64,
     appid: u32,
     game: String,
+    /// The Game's processes, as last told.
+    pids: Vec<u32>,
     stopping: bool,
 }
 
@@ -142,10 +145,14 @@ impl Daemon {
         // only the newest running Game records
         let newest = runs.newest();
         if let Some(worker) = &mut self.worker {
-            if newest.is_none_or(|n| n.id != worker.run) && !worker.stopping {
-                log::info!("{} is no longer the Game to record", worker.game);
-                drop(worker.child.stdin.take());
-                worker.stopping = true;
+            match newest.filter(|n| n.id == worker.run) {
+                Some(run) if !worker.stopping => worker.tell(sorted(run.pids())),
+                None if !worker.stopping => {
+                    log::info!("{} is no longer the Game to record", worker.game);
+                    drop(worker.child.stdin.take());
+                    worker.stopping = true;
+                }
+                _ => {}
             }
             return;
         }
@@ -156,8 +163,9 @@ impl Daemon {
         let Some(hwnd) = window::game_window(&run.pids().collect()) else { return };
         let (id, appid) = (run.id, run.appid);
         let game = game_name(&steam_root, appid).unwrap_or_else(|| format!("App {appid}"));
-        match self.spawn(hwnd, appid, &game) {
-            Ok(child) => self.worker = Some(Worker { child, run: id, appid, game, stopping: false }),
+        let pids = sorted(run.pids());
+        match self.spawn(hwnd, appid, &game, &pids) {
+            Ok(child) => self.worker = Some(Worker { child, run: id, appid, game, pids, stopping: false }),
             Err(e) => {
                 log::error!("can't start a worker for {game}: {e:#}");
                 self.failed.insert(id);
@@ -165,11 +173,12 @@ impl Daemon {
         }
     }
 
-    fn spawn(&self, hwnd: isize, appid: u32, game: &str) -> Result<Child> {
+    fn spawn(&self, hwnd: isize, appid: u32, game: &str, pids: &[u32]) -> Result<Child> {
         let exe = std::env::current_exe().context("finding Nightcap's own binary")?;
         let mut command = Command::new(exe);
         command.arg("worker").arg("--root").arg(&self.paths.root);
         command.args(["--appid", &appid.to_string(), "--game", game, "--hwnd", &hwnd.to_string()]);
+        command.args(["--pids", &pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")]);
         command.stdin(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
         let mut child = command.spawn().context("starting the worker")?;
         // nothing records unsupervised
@@ -215,6 +224,28 @@ impl Daemon {
         let _ = worker.child.kill();
         let _ = worker.child.wait();
     }
+}
+
+impl Worker {
+    /// Tells the worker the Game's processes, if they changed.
+    fn tell(&mut self, pids: Vec<u32>) {
+        if pids == self.pids {
+            return;
+        }
+        let line = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+        // a worker that is gone is reaped at the next look
+        if let Some(stdin) = &mut self.child.stdin
+            && writeln!(stdin, "{line}").is_ok()
+        {
+            self.pids = pids;
+        }
+    }
+}
+
+fn sorted(pids: impl Iterator<Item = u32>) -> Vec<u32> {
+    let mut pids: Vec<u32> = pids.collect();
+    pids.sort_unstable();
+    pids
 }
 
 /// A job whose processes are killed when its last handle closes: this process's, at the latest.

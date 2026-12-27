@@ -15,8 +15,8 @@ const WAITING: usize = 1000;
 
 enum Piece {
     Video(ffmpeg::Packet),
-    /// The next samples of the Mix; the other Tracks are silent until they are captured.
-    Mix(Vec<f32>),
+    /// The next samples of the Mix and the Tracks.
+    Audio([Vec<f32>; TRACKS]),
 }
 
 pub struct Muxer {
@@ -33,12 +33,7 @@ impl Muxer {
                 for piece in waiting {
                     match piece {
                         Piece::Video(packet) => writer.write_video(packet)?,
-                        Piece::Mix(mix) => {
-                            let silence = vec![0.0; mix.len()];
-                            let mut tracks: [&[f32]; TRACKS] = [&silence; TRACKS];
-                            tracks[0] = &mix;
-                            writer.write_audio(tracks)?;
-                        }
+                        Piece::Audio(tracks) => writer.write_audio(std::array::from_fn(|k| tracks[k].as_slice()))?,
                     }
                 }
                 writer.finish()
@@ -52,8 +47,8 @@ impl Muxer {
         self.pieces.send(Piece::Video(packet)).is_ok()
     }
 
-    pub fn mix(&self, samples: Vec<f32>) -> bool {
-        self.pieces.send(Piece::Mix(samples)).is_ok()
+    pub fn audio(&self, tracks: [Vec<f32>; TRACKS]) -> bool {
+        self.pieces.send(Piece::Audio(tracks)).is_ok()
     }
 
     /// Writes what is waiting and ends the Recording.
