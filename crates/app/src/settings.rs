@@ -215,7 +215,10 @@ mod tests {
         save_marker_sound(&path, false).unwrap();
         save_marker_confirmed(&path, true).unwrap();
         let saved = load_marker(&path).unwrap();
-        assert_eq!(saved, MarkerSettings { hotkey: Some(Some("F9".into())), sound: false, confirmed: true, from_steam: true });
+        assert_eq!(
+            saved,
+            MarkerSettings { hotkey: Some(Some("F9".into())), sound: false, confirmed: true, from_steam: true }
+        );
         assert!(std::fs::read_to_string(&path).unwrap().contains("\"root\""));
     }
 
