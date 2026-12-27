@@ -43,6 +43,10 @@ The layout they hold a Recording to is the contract, `docs/format.md`. They judg
 | `audio.mix` | the Mix holds all four tones at their levels |
 | `audio.continuity` | every Track's pulses keep their period, and only the first and last are cut. In the VM, up to 2 glitches per Track only warn: a stalled host makes every playback stream in the VM underrun at once. On Linux, a Track whose fakeapp role logged underruns of its own only warns: the gap was in what it played |
 | `av.sync` | the picture and the Game track agree on the game's clock within 45 ms (Windows: 80 ms): what game time each frame shows, against where the Game track's pulses put the game's t = 0 |
+| `game32.recording.*`, `game32.video.*` | (Linux, Nightcap) a second, 32-bit Game (fakeapp built for i686, without sound) is recorded and passes each `recording.*` and `video.*` check |
+| `layer.installed` | (Linux, Nightcap) the Game was recorded, and the session delivers no layer: Nightcap installed it |
+| `layer.older_protocol` | (Linux, Nightcap) a Game that loads a layer of an older protocol gives the warning `restart <Game> to record it` and no Recording |
+| `layer.replaced_while_running` | (Linux, Nightcap) Nightcap restarting replaces that layer under the running Game, which runs on, exits normally and still warns |
 | `regression.overhead` | (Linux) the regression numbers are within 50 % of the baseline (20 % warns) |
 | `soak.memory` | (`--soak` only) the recorder's RSS grows less than 20 MB after its first 10 minutes |
 
@@ -59,7 +63,7 @@ Decided in "How much overhead may Nightcap add, and how is it measured?" (nicoje
 `run.py` drives a recorder through an adapter: `nightcap.LinuxNightcap`, `nightcap.WindowsNightcap`, `standin.LinuxStandin`, `standin.WindowsStandin`. A new one has the same methods, and declares in `tracks` which of the Mix and the four Tracks it writes: the checks for Tracks it doesn't write skip, and `audio.continuity` and `av.sync` are then judged on the Mix.
 
 - `provision()`: build it on the host (Windows: cross-build, plus the installer).
-- `deliver(...)`: Linux: put it into the session HOME (and its Vulkan layer through `Session(layer=...)`, as an installer would). Windows: run the silent installer, or with `--fast` copy the bare binary.
+- `deliver(...)`: Linux: put it into the session HOME, as an installer would. Nightcap installs its Vulkan layer itself; a recorder that doesn't (the stand-in) returns it from `layer()` for `Session(layer=...)`. Windows: run the silent installer, or with `--fast` copy the bare binary.
 - `start(...)`, `wait_ready()`, `wait_recording()`, `wait_finished(n)`, `stop()`: start it with test-sized settings (the Buffer path and limits from a setting or an env var, never test-only behaviour), and watch it through what a user could see: `nightcap status` instead of the stand-in's status file, `nightcap quit` instead of its stop signal.
 - `pointer()`, `root()` / `pull_root()`, `evidence()`: where the footage is, and the recorder's own logs.
 
@@ -84,7 +88,8 @@ def marker_lands(ev: Evidence):
 ```
 
 - `prepare(run)` runs before the recorder starts: lay out files a feature reads (the fake Steam's `localconfig.vdf`, `UserGameStats_*.bin`; for those, extend `home.py` or write into `run.session.home` / through `run.vm.ps`).
-- `during(run)` runs while the game runs and the recorder records; `after(run)` once that Recording is finished, the recorder still running. `run.session` / `run.vm` drive the platform, `run.app` is the fake game's path, `run.notes` carries what the judge needs.
+- `during(run)` runs while the game runs and the recorder records. `run.session` / `run.vm` drive the platform, `run.app` is the fake game's path, `run.notes` carries what the judge needs.
+- `after(run)` runs once that Recording is finished, with the recorder still up: for another Game launch (`features/layer.py`, `features/windows.py`). Hooks run only on the check's `platforms`, and one shared by several checks runs once.
 - The judge gets the `Evidence`: `ev.root`, `ev.recording` (`nightcap_e2e.recording.Recording`), `ev.video` (frame times and decoded frame codes), `ev.tones` (per stream), `ev.frames` (fakeapp's frame log), `ev.notes`, `ev.launched` / `ev.exited`.
 - `platforms=("linux",)` limits a check to one platform. A check that crashes counts as failed.
 - A feature that needs a different scenario (two games at once, an `Install=1` launch, attaching to a running game) adds its own step to `run_linux` / `run_windows`, behind a hook or a flag. Keep the default run one game.

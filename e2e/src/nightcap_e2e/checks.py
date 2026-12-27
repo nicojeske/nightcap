@@ -8,9 +8,10 @@ Result: `pass`, `fail` (the run fails), `warn` (reported, doesn't fail) or `skip
 returning a `Result`, register it with `@check("area.name")`, and if the feature needs something done during
 the run, give the check `prepare` (before the recorder starts: e.g. write files into the fake Steam),
 `during` (while the game runs and the recorder records: e.g. call `nightcap marker` at a known frame) and/or
-`after` (once that Recording is finished, the recorder still running: e.g. launch a second game) hooks.
-All get the live `Run` (see run.py) and may stash what they need on `run.notes`. Put feature checks in
-their own module under `nightcap_e2e/features/`; run.py imports every module there. See e2e/README.md.
+`after` (once that Recording is finished, the recorder still running: e.g. launch another Game) hooks.
+They only run on the check's platforms. All get the live `Run` (see run.py) and may stash what they need
+on `run.notes`. Put feature checks in their own module under `nightcap_e2e/features/`; run.py imports every
+module there. See e2e/README.md.
 """
 
 from __future__ import annotations
@@ -70,7 +71,7 @@ class Check:
     platforms: tuple[str, ...] = ("linux", "windows")
     # Optional hooks into the run, for feature checks: prepare(run) before the recorder starts,
     # during(run) while the game runs and is being recorded, after(run) once that Recording is finished
-    # (the recorder still runs: e.g. launch a second game)
+    # (the recorder still runs: e.g. launch another Game)
     prepare: Callable | None = None
     during: Callable | None = None
     after: Callable | None = None

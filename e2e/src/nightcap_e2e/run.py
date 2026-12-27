@@ -36,7 +36,7 @@ from pathlib import Path
 
 from . import checks, fakeapp, metrics, nightcap, standin
 from .checks import EXPECT, WINDOWS_STANDIN_EXPECT, Evidence, Result
-from .home import FAKE_GAME
+from .home import FAKE_GAME, FAKE_GAME32
 from .session import ROOT, Session
 
 RUNS = ROOT / "runs"
@@ -133,7 +133,11 @@ def run_linux(r: Run) -> Evidence:
     rec.provision()
     logs = r.dir / "logs"
     logs.mkdir(parents=True)
-    with contextlib.ExitStack() as files, Session("e2erun", layer=rec.layer(), width=2560, height=1440) as s:
+    games = [FAKE_GAME, FAKE_GAME32]
+    with (
+        contextlib.ExitStack() as files,
+        Session("e2erun", layer=rec.layer(), games=games, width=2560, height=1440) as s,
+    ):
 
         def logfile(name: str):
             return files.enter_context(open(logs / name, "w"))
@@ -147,8 +151,8 @@ def run_linux(r: Run) -> Evidence:
         ev_dir.mkdir()
         ev_in = f"{s.inside_home}/e2e"
         rec.deliver(s)
-        for c in hooks("prepare", "linux"):
-            c.prepare(r)
+        for prepare in hooks("prepare", "linux"):
+            prepare(r)
 
         rec.start(s, logs / "recorder.log")
         sampler = metrics.Sampler(rec.unit).start()
@@ -183,20 +187,21 @@ def run_linux(r: Run) -> Evidence:
         with _salvage(rec, logs / "recorder"):
             rec.wait_recording(30)
             sampler.mark("game_start")
-            for c in hooks("during", "linux"):
-                c.during(r)
+            for during in hooks("during", "linux"):
+                during(r)
             rc = game.wait(a.duration + 120)
             exited = datetime.now(UTC)
             sampler.mark("game_end")
             log(f"linux: game exited ({rc}); waiting for the Recording")
             rec.wait_finished(1, timeout=180)
-            sampler.mark("finished")
-            for c in hooks("after", "linux"):
-                c.after(r)
+        sampler.mark("finished")
         for p in bg:
             p.terminate()
-        rec.stop()
         sampler.stop()
+        with _salvage(rec, logs / "recorder"):
+            for after in hooks("after", "linux"):
+                after(r)
+        rec.stop()
 
         rec.evidence(logs / "recorder")
         shutil.copytree(s.log, logs / "session", dirs_exist_ok=True)
@@ -283,8 +288,8 @@ def run_windows(r: Run) -> Evidence:
         r.app = app = f"{game_dir}\\fakeapp.exe"
         other = f"{apps}\\fakeapp.exe"
         rec.deliver(vm, fast=a.fast)
-        for c in hooks("prepare", "windows"):
-            c.prepare(r)
+        for prepare in hooks("prepare", "windows"):
+            prepare(r)
 
         rec.start(vm)
         rec.wait_ready()
@@ -302,14 +307,14 @@ def run_windows(r: Run) -> Evidence:
         )
         with _salvage(rec, logs / "recorder"):
             rec.wait_recording(60)
-            for c in hooks("during", "windows"):
-                c.during(r)
+            for during in hooks("during", "windows"):
+                during(r)
             res = task.wait(a.duration + 300)
             exited = datetime.now(UTC)
             log(f"windows: game exited ({res.rc}); waiting for the Recording")
             rec.wait_finished(1, timeout=300)
-            for c in hooks("after", "windows"):
-                c.after(r)
+            for after in hooks("after", "windows"):
+                after(r)
             rec.stop()
         del bg  # they end with the VM
 
@@ -338,8 +343,9 @@ def load_features() -> None:
         importlib.import_module(f"{features.__name__}.{m.name}")
 
 
-def hooks(kind: str, platform: str) -> list[checks.Check]:
-    return [c for c in checks.CHECKS if getattr(c, kind) and platform in c.platforms]
+def hooks(kind: str, platform: str) -> list:
+    """The `kind` hooks of the platform's checks; one that several checks share appears once."""
+    return list(dict.fromkeys(h for c in checks.CHECKS if platform in c.platforms and (h := getattr(c, kind))))
 
 
 PLATFORMS = {"linux": run_linux, "windows": run_windows}

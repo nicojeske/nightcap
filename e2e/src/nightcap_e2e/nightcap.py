@@ -14,6 +14,13 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 INSTALL = ".local/opt/nightcap"
+# Where Nightcap installs its layer (the session sets no XDG_DATA_HOME)
+LAYER = ".local/share/nightcap/layer"
+MANIFESTS = ".local/share/vulkan/implicit_layer.d"
+# The layer that says it speaks an older protocol, next to Nightcap for the scenario that installs it
+OLD_LAYER = ".local/opt/nightcap-old-layer.so"
+LIBRARY = "libnightcap_layer.so"
+I686 = "i686-unknown-linux-gnu"
 
 
 @dataclass
@@ -25,28 +32,34 @@ class LinuxNightcap:
 
     def provision(self) -> None:
         """A release build, bundled the way it is installed: the binary with FFmpeg's libraries in lib/
-        next to it (its rpath), and the layer's manifest beside its library."""
+        next to it (its rpath), and both layers in layer/64 and layer/32, which it installs itself.
+        Also a test build of the 64-bit layer that speaks an older protocol."""
         subprocess.run([REPO / "scripts/fetch-ffmpeg"], check=True)
-        build = ["cargo", "build", "-q", "--release", "-p", "nightcap", "-p", "nightcap-layer"]
-        subprocess.run(build, cwd=REPO, check=True)
+        build = ["cargo", "build", "-q", "--release", "-p"]
+        subprocess.run([*build, "nightcap", "-p", "nightcap-layer"], cwd=REPO, check=True)
+        subprocess.run([*build, "nightcap-layer", "--target", I686], cwd=REPO, check=True)
+        old = ["nightcap-layer", "--features", "test-old-protocol", "--target-dir", "target/test-old-layer"]
+        subprocess.run([*build, *old], cwd=REPO, check=True)
         release = REPO / "target/release"
         out = self.cache / "nightcap"
         shutil.rmtree(out, ignore_errors=True)
-        self.bundle, self.layer_dir = out / "app", out / "layer"
+        self.bundle, self.old_layer = out / "app", out / "old-layer.so"
         lib = self.bundle / "lib"
         lib.mkdir(parents=True)
         shutil.copy2(release / "nightcap", self.bundle / "nightcap")
         for so in sorted((REPO / ".ffmpeg/linux64/lib").glob("*.so*")):
             shutil.copy2(so, lib / so.name, follow_symlinks=False)
-        (self.layer_dir / "64").mkdir(parents=True)
-        shutil.copy2(REPO / "crates/layer/manifest.json", self.layer_dir / "nightcap_64.json")
-        shutil.copy2(release / "libnightcap_layer.so", self.layer_dir / "64/libnightcap_layer.so")
+        for bits, built in (("64", release), ("32", REPO / "target" / I686 / "release")):
+            (self.bundle / "layer" / bits).mkdir(parents=True)
+            shutil.copy2(built / LIBRARY, self.bundle / "layer" / bits / LIBRARY)
+        shutil.copy2(REPO / "target/test-old-layer/release" / LIBRARY, self.old_layer)
 
-    def layer(self) -> Path:
-        return self.layer_dir
+    def layer(self) -> None:
+        """None: Nightcap installs its own."""
 
     def deliver(self, s) -> None:
         shutil.copytree(self.bundle, s.home / INSTALL, symlinks=True)
+        shutil.copy2(self.old_layer, s.home / OLD_LAYER)
         self.exe = f"{s.inside_home}/{INSTALL}/nightcap"
 
     def start(self, s, log: Path) -> None:
