@@ -10,6 +10,8 @@ export interface Warning {
   title: string;
   body: string;
   action: { label: string; section: SectionId } | null;
+  /** Something left to do: a dot on its section only. */
+  quiet?: boolean;
 }
 
 export interface State {
@@ -36,7 +38,29 @@ export interface Devices {
   apps: string[];
 }
 
+export interface Marker {
+  kind: "windows" | "portal" | "command";
+  hotkey: string | null;
+  active: string | null;
+  sound: boolean;
+  command: string;
+  /** When `nightcap marker` last came in, Unix milliseconds. */
+  last_command: number | null;
+}
+
+export interface Combination {
+  code: string | null;
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+  meta: boolean;
+}
+
 export const api = {
+  marker: () => invoke<Marker>("marker"),
+  setMarkerHotkey: (combination: Combination) => invoke<void>("set_marker_hotkey", { ...combination }),
+  confirmMarkerHotkey: () => invoke<void>("confirm_marker_hotkey"),
+  setMarkerSound: (sound: boolean) => invoke<void>("set_marker_sound", { sound }),
   state: () => invoke<State>("state"),
   takeView: () => invoke<View | null>("take_view"),
   audio: () => invoke<Audio>("audio"),
