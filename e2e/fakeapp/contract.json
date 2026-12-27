@@ -37,6 +37,23 @@
       ]
     },
     "flash": { "cells": [0, 4, 4, 8], "about": "cols [0,4) x rows [4,8): white while the game role's tone is on at the frame's render time (ramps ignored), else black. For A/V sync." },
+    "noise": { "cells": [0, 3, 32, 4], "about": "Only with --noise: random grey in every pixel, anew each frame, so that an encoder has more to say than its bit rate lets it." },
+    "patches": {
+      "paper_white_nits": 203,
+      "rows": [13, 16],
+      "width": 3,
+      "about": "Only with --patches (and --hdr, which implies it): flat colour fields, `width` cells wide from column `col`. `linear` is linear BT.709 light relative to SDR white. In SDR they are sRGB-encoded; in HDR (--hdr: HDR10, BT.2020 PQ) SDR white is at paper_white_nits. `srgb` is what SDR footage of a patch no brighter than SDR white should hold, by the sRGB transfer function; highlights have none.",
+      "items": [
+        { "name": "red", "col": 1, "linear": [0.5, 0.0, 0.0], "srgb": [188, 0, 0] },
+        { "name": "green", "col": 5, "linear": [0.0, 0.5, 0.0], "srgb": [0, 188, 0] },
+        { "name": "blue", "col": 9, "linear": [0.0, 0.0, 0.5], "srgb": [0, 0, 188] },
+        { "name": "grey", "col": 13, "linear": [0.25, 0.25, 0.25], "srgb": [137, 137, 137] },
+        { "name": "white", "col": 17, "linear": [1.0, 1.0, 1.0] },
+        { "name": "bright", "col": 21, "linear": [2.0, 2.0, 2.0] },
+        { "name": "peak", "col": 25, "linear": [4.926, 4.926, 4.926] },
+        { "name": "peak_red", "col": 29, "linear": [4.926, 0.0, 0.0] }
+      ]
+    },
     "sweep": { "row": 17, "about": "One white cell at column frame mod cols, else black: motion for human eyes." },
     "labels": { "about": "From column 5, rows 4.5-7.5: the render time as HH:MM:SS.mmm; rows 9.5-12.5: the frame number. Seven-segment digits in the text grey, for humans only." }
   }

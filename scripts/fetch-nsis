@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# makensis for building the Windows installer on Linux: prints a folder with a `makensis` to set as NSIS_PATH.
+# Uses the one on PATH if there is one (Debian: apt install nsis; Arch: AUR), else unpacks Debian's into
+# the cache, through Docker so that apt checks its signatures.
+set -euo pipefail
+if command -v makensis >/dev/null; then dirname "$(command -v makensis)"; exit; fi
+dir=${NC_NSIS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/nightcap/nsis}
+if [ ! -x "$dir/bin/makensis" ]; then
+  echo "unpacking Debian's NSIS into $dir" >&2
+  mkdir -p "$dir/bin"
+  docker run --rm debian:trixie-slim sh -c '
+    apt-get update -qq >&2 && apt-get install -qq -y --no-install-recommends nsis >&2 &&
+    tar -C / -c usr/bin/makensis usr/share/nsis' | tar -C "$dir" -x
+  cat >"$dir/bin/makensis" <<'WRAPPER'
+#!/bin/sh
+dir=$(dirname "$(dirname "$(readlink -f "$0")")")
+NSISDIR="$dir/usr/share/nsis" NSISCONFDIR="$dir/usr/share/nsis" exec "$dir/usr/bin/makensis" "$@"
+WRAPPER
+  chmod +x "$dir/bin/makensis"
+fi
+echo "$dir/bin"

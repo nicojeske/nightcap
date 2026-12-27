@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -31,6 +32,26 @@ class FakeGame:
 
 
 FAKE_GAME = FakeGame(4000001, "Nightcap Fake Game", "NightcapFakeGame")
+FAKE_GAME32 = FakeGame(4000002, "Nightcap Fake Game 32", "NightcapFakeGame32")
+# The Games of the checks that run their own after the run's Recording (features/game_window.py)
+SCENARIO_GAME = FakeGame(4000003, "Nightcap Window Game", "NightcapWindowGame")
+SECOND_GAME = FakeGame(4000004, "Nightcap Second Game", "NightcapSecondGame")
+# The Game the supervision checks break Nightcap under, so their Recordings are apart from the others'
+CRASH_GAME = FakeGame(4000005, "Nightcap Crash Game", "NightcapCrashGame")
+SKIPPED_GAME = FakeGame(4000031, "Nightcap Skipped Game", "NightcapSkippedGame")
+SKIPPABLE_GAME = FakeGame(4000032, "Nightcap Skippable Game", "NightcapSkippableGame")
+FAKE_GAMES = [FAKE_GAME, FAKE_GAME32, SCENARIO_GAME, SECOND_GAME, CRASH_GAME]
+
+
+# A disk of its own that is nearly full: just over Nightcap's floor of 10 GB free (features/buffer.py).
+# Only what is written to it takes memory.
+SMALL_DISK = ("smalldisk", 10_000_000_000 + 30_000_000)
+
+
+def cargo_target() -> Path:
+    """Where this checkout's cargo builds write: CARGO_TARGET_DIR if set (relative to the repo, where the
+    builds run), else <repo>/target."""
+    return E2E_DIR.parent / (os.environ.get("CARGO_TARGET_DIR") or "target")
 
 
 def reaper(cache: Path) -> Path:
@@ -83,6 +104,24 @@ def acf(game: FakeGame) -> str:
         '\t"StateFlags"\t\t"4"\n'
         f'\t"installdir"\t\t"{game.installdir}"\n'
         "}\n"
+    )
+
+
+# The one account of the fake Steam. Every check that writes its localconfig.vdf goes through `localconfig`,
+# so one's write keeps what another needs: Nightcap reads the newest.
+ACCOUNT = "1000"
+MARKER_KEY = "KEY_PAD_MINUS"
+
+
+def localconfig(record_mode: str) -> str:
+    """The account's localconfig.vdf, as far as Nightcap reads it. `record_mode` is Steam's
+    BackgroundRecordMode: "0" off, "1" record in the background, "2" record manually."""
+    return (
+        '"UserLocalConfigStore"\n{\n'
+        '\t"GameRecording"\n\t{\n'
+        f'\t\t"BackgroundRecordMode"\t\t"{record_mode}"\n'
+        f'\t\t"MarkerKey"\t\t"{MARKER_KEY}"\n'
+        "\t}\n}\n"
     )
 
 

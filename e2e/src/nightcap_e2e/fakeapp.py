@@ -15,9 +15,12 @@ from pathlib import Path
 
 import numpy as np
 
+from .home import cargo_target
+
 CRATE = Path(__file__).resolve().parents[2] / "fakeapp"
 REPO = CRATE.parents[1]
 WINDOWS = "x86_64-pc-windows-gnu"
+LINUX32 = "i686-unknown-linux-gnu"
 
 
 @cache
@@ -25,13 +28,16 @@ def contract() -> dict:
     return json.loads((CRATE / "contract.json").read_text())
 
 
-def build(target: str | None = None, profile: str = "release") -> Path:
-    """Build fakeapp (for this host, or e.g. WINDOWS) and return the binary."""
+def build(target: str | None = None, profile: str = "release", audio: bool = True) -> Path:
+    """Build fakeapp (for this host, or e.g. WINDOWS or LINUX32) and return the binary. Without `audio`
+    it needs no PulseAudio library and only runs with `--no-audio`."""
     cmd = ["cargo", "build", "-q", "-p", "fakeapp", "--profile", profile]
+    if not audio:
+        cmd += ["--no-default-features"]
     if target:
         cmd += ["--target", target]
     subprocess.run(cmd, cwd=REPO, check=True)
-    out = REPO / "target" / (target or "") / ("debug" if profile == "dev" else profile)
+    out = cargo_target() / (target or "") / ("debug" if profile == "dev" else profile)
     return out / ("fakeapp.exe" if target == WINDOWS else "fakeapp")
 
 

@@ -28,7 +28,8 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from .home import E2E_DIR
+from .home import E2E_DIR, cargo_target
+from .session import GAME_START_S
 
 STANDIN_DIR = E2E_DIR / "standin"
 REPO = E2E_DIR.parent
@@ -85,6 +86,10 @@ def _tag(*paths: Path, extra: str = "") -> str:
 
 
 # --- Linux ------------------------------------------------------------------------------------
+
+
+# What a recorder adapter's `tracks` can name; the checks for a Track a recorder doesn't write skip
+ALL_TRACKS = frozenset({"mix", "game", "mic", "voice", "other"})
 
 
 def linux_layer(cache: Path) -> Path:
@@ -162,6 +167,7 @@ class LinuxStandin:
     expect_seconds: float = 60
     name: str = "standin"
     unit: str = ""
+    tracks: frozenset[str] = ALL_TRACKS
 
     def provision(self) -> None:
         self.bundle = linux_bundle(self.cache)
@@ -207,7 +213,7 @@ class LinuxStandin:
     def wait_ready(self, timeout: float = 30) -> None:
         self.wait_state("idle", timeout)
 
-    def wait_recording(self, timeout: float = 30) -> None:
+    def wait_recording(self, timeout: float = GAME_START_S) -> None:
         self.wait_state("recording", timeout)
 
     def wait_finished(self, count: int, timeout: float = 120) -> None:
@@ -288,7 +294,7 @@ def windows_exe() -> Path:
         cwd=REPO,
         check=True,
     )
-    return REPO / "target" / WINDOWS_TARGET / "release" / "nightcap-standin.exe"
+    return cargo_target() / WINDOWS_TARGET / "release" / "nightcap-standin.exe"
 
 
 def windows_bundle(cache: Path) -> list[Path]:
@@ -308,11 +314,12 @@ class WindowsStandin:
     breaks: str = ""
     expect_seconds: float = 60
     name: str = "standin"
+    tracks: frozenset[str] = ALL_TRACKS
 
     def provision(self) -> None:
         self.files = windows_bundle(self.cache)
 
-    def deliver(self, vm, fast: bool = False) -> None:
+    def deliver(self, vm) -> None:
         """The stand-in has no installer, so both ways copy the bare binary (Nightcap's adapter installs
         silently unless `fast`)."""
         from .vm import GUEST_DIR

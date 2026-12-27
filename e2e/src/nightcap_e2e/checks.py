@@ -6,17 +6,19 @@ Result: `pass`, `fail` (the run fails), `warn` (reported, doesn't fail) or `skip
 
 **Adding a feature check** (a PRD build issue does this): write a function taking the run's `Evidence` and
 returning a `Result`, register it with `@check("area.name")`, and if the feature needs something done during
-the run, give the check `prepare` (before the recorder starts: e.g. write files into the fake Steam) and/or
-`during` (while the game runs and the recorder records: e.g. call `nightcap marker` at a known frame) hooks.
-Both get the live `Run` (see run.py) and may stash what they need on `run.notes`. Put feature checks in
-their own module under `nightcap_e2e/features/`; run.py imports every module there. See e2e/README.md.
+the run, give the check `prepare` (before the recorder starts: e.g. write files into the fake Steam),
+`during` (while the game runs and the recorder records: e.g. call `nightcap marker` at a known frame) and/or
+`after` (once that Recording is finished, the recorder still running: e.g. launch another Game) hooks.
+They only run on the check's platforms. All get the live `Run` (see run.py) and may stash what they need
+on `run.notes`. Put feature checks in their own module under `nightcap_e2e/features/`; run.py imports every
+module there. See e2e/README.md.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import cached_property
 from pathlib import Path
@@ -24,7 +26,18 @@ from pathlib import Path
 import numpy as np
 
 from . import fakeapp
-from .recording import STREAMS, TRACK_ROLES, Recording, packet_times, probe, recordings
+from .recording import (
+    FORMAT_VERSION,
+    INIT_NAME,
+    MEDIA_NAME,
+    STREAMS,
+    TRACK_ROLES,
+    Recording,
+    bitstream_colours,
+    packet_times,
+    probe,
+    recordings,
+)
 
 # --- results and the registry -------------------------------------------------------------------
 
@@ -58,19 +71,21 @@ class Check:
     judge: Callable[[Evidence], Result]
     platforms: tuple[str, ...] = ("linux", "windows")
     # Optional hooks into the run, for feature checks: prepare(run) before the recorder starts,
-    # during(run) while the game runs and is being recorded
+    # during(run) while the game runs and is being recorded, after(run) once that Recording is finished
+    # (the recorder still runs: e.g. launch another Game)
     prepare: Callable | None = None
     during: Callable | None = None
+    after: Callable | None = None
 
 
 CHECKS: list[Check] = []
 
 
-def check(name: str, platforms: tuple[str, ...] = ("linux", "windows"), prepare=None, during=None):
+def check(name: str, platforms: tuple[str, ...] = ("linux", "windows"), prepare=None, during=None, after=None):
     def register(fn: Callable[[Evidence], Result]) -> Callable[[Evidence], Result]:
         if any(c.name == name for c in CHECKS):
             raise ValueError(f"check {name!r} registered twice")
-        CHECKS.append(Check(name, fn, platforms, prepare, during))
+        CHECKS.append(Check(name, fn, platforms, prepare, during, after))
         return fn
 
     return register
@@ -91,16 +106,20 @@ class Expect:
     decode_size: tuple[int, int] = (640, 360)
 
 
+# Nightcap writes 60 fps on both (docs/format.md).
 # Linux: fakeapp at 240 fps captured at 60: every footage frame is a new game frame, 16.7 ms apart. The
 # session runs at idle priority on a shared desktop, so a hitch of a few frames happens; a gap is longer.
 # Windows VM: fakeapp at 30 fps, WGC on a GPU-less VM jitters (the spike: max interval ~78 ms, ~9 % repeats).
+# Nightcap's 60 fps footage of it shows each game frame twice, so at most half its frames are new ones; the
+# stand-in records at 30.
 # The VM runs at idle priority, so a busy host stalls it now and then: every playback stream in it underruns
 # at once (fakeapp's sound shifts, 100-250 ms) and the game stops drawing for a while. A stall in the game's
 # drawing isn't a gap (video.gaps reads the frame log); a stall or two in its sound only warns.
 EXPECT = {
     "linux": Expect(fps=60, startup_s=5, max_gap_ms=100, min_new=0.97, sync_ms=45),
-    "windows": Expect(fps=30, startup_s=15, max_gap_ms=200, min_new=0.7, sync_ms=80, audio_glitches=2),
+    "windows": Expect(fps=60, startup_s=15, max_gap_ms=200, min_new=0.35, sync_ms=80, audio_glitches=2),
 }
+WINDOWS_STANDIN_EXPECT = replace(EXPECT["windows"], fps=30, min_new=0.7)
 
 
 # --- the evidence a run hands the checks ------------------------------------------------------------
@@ -232,7 +251,8 @@ def layout(ev: Evidence) -> Result:
             problems.append(f"stream {k}: chunk numbers not contiguous")
     if len(set(counts.values())) > 1 or not counts.get(0):
         problems.append(f"chunks per stream differ or are missing: {counts}")
-    extra = [f.name for f in r.path.iterdir() if f.name.endswith(".tmp")]
+    # a finished Recording has none (docs/format.md); the muxer's own manifest starts with a "."
+    extra = [f.name for f in r.path.iterdir() if f.name.endswith(".tmp") or f.name.startswith(".")]
     if extra:
         problems.append(f"leftover temp files: {extra}")
     try:
@@ -242,13 +262,16 @@ def layout(ev: Evidence) -> Result:
         for x in reps:
             if x.timescale and abs(x.duration / x.timescale - 3) > 0.01:
                 problems.append(f"representation {x.id}: segments of {x.duration / x.timescale} s, want 3")
-            if x.init != "init-stream$RepresentationID$.m4s" or not x.media.startswith("chunk-stream$Representation"):
+            if x.init != INIT_NAME or x.media != MEDIA_NAME:
                 problems.append(f"representation {x.id}: Steam's segment names expected, got {x.init} / {x.media}")
         if r.mpd.get("type") != "static":
             problems.append(f"session.mpd type={r.mpd.get('type')}, want static for a finished Recording")
         first = min((n for n, _ in r.chunks(0)), default=1)
-        if reps and reps[0].start_number != first:
-            problems.append(f"startNumber {reps[0].start_number}, but the first chunk on disk is {first}")
+        for x in reps:
+            if x.start_number != first:
+                problems.append(f"representation {x.id}: startNumber {x.start_number}, but the first chunk is {first}")
+        if abs(r.period_start - (first - 1) * 3) > 0.001:
+            problems.append(f"Period start {r.period_start} s, want {(first - 1) * 3} s for first chunk {first}")
     except (OSError, ValueError) as e:  # ET.ParseError is a ValueError
         problems.append(f"session.mpd: {e}")
     info = r.info
@@ -258,6 +281,11 @@ def layout(ev: Evidence) -> Result:
         for key in ("format", "nightcap", "appid", "game", "start", "streams"):
             if key not in info:
                 problems.append(f"nightcap.json lacks {key!r}")
+        if info.get("format") != FORMAT_VERSION:
+            problems.append(f"nightcap.json format {info.get('format')}, want {FORMAT_VERSION}")
+        # to the second, `start` is the folder name's time
+        if r.start and not str(info.get("start")).startswith(f"{r.start:%Y-%m-%dT%H:%M:%S}."):
+            problems.append(f"nightcap.json start {info.get('start')} isn't the folder's {r.start:%H:%M:%S} UTC")
         if info.get("appid") != ev.appid:
             problems.append(f"nightcap.json appid {info.get('appid')}, want {ev.appid}")
         if {str(k): v for k, v in STREAMS.items()} != info.get("streams"):
@@ -267,16 +295,26 @@ def layout(ev: Evidence) -> Result:
     return ok(f"6 streams x {counts[0]} chunks of 3 s, session.mpd and nightcap.json in order", chunks=counts)
 
 
+# The video codecs docs/format.md allows (H.264 from e2e builds only), with their sample entry
+VIDEO_CODECS = {"hevc": "hev1", "av1": "av01", "h264": "avc1"}
+
+
 @check("recording.codecs")
 @needs_recording
 def codecs(ev: Evidence) -> Result:
     problems, seen = [], {}
+    declared = {x.id: x.codecs for x in ev.recording.representations}
     for k in range(6):
         p = probe(ev.stream(k))
         seen[STREAMS[k]] = {x: p.get(x) for x in ("codec_name", "profile", "sample_rate", "channels", "r_frame_rate")}
         if k == 0:
-            if p.get("codec_name") not in ("h264", "hevc"):
+            prefix = VIDEO_CODECS.get(p.get("codec_name"))
+            if prefix is None:
                 problems.append(f"video is {p.get('codec_name')}")
+            elif p.get("codec_tag_string") != prefix:
+                problems.append(f"video is tagged {p.get('codec_tag_string')}, want {prefix}")
+            elif not declared.get(0, "").startswith(f"{prefix}."):
+                problems.append(f"session.mpd says video codecs={declared.get(0)!r}, want {prefix}.…")
             num, _, den = (p.get("r_frame_rate") or "0/1").partition("/")
             if abs(int(num) / int(den or 1) - ev.expect.fps) > 0.5:
                 problems.append(f"video at {p.get('r_frame_rate')} fps, want {ev.expect.fps}")
@@ -288,6 +326,8 @@ def codecs(ev: Evidence) -> Result:
         ):
             problems.append(f"{STREAMS[k]}: {p.get('codec_name')} {p.get('profile')} {p.get('sample_rate')} Hz "
                             f"{p.get('channels')} ch, want AAC LC 48000 Hz stereo")  # fmt: skip
+        if k and declared.get(k) != "mp4a.40.2":
+            problems.append(f"session.mpd says {STREAMS[k]} codecs={declared.get(k)!r}, want mp4a.40.2")
     return fail("; ".join(problems), streams=seen) if problems else ok("video + 5 x AAC-LC 48 kHz stereo", streams=seen)
 
 
@@ -296,7 +336,9 @@ def codecs(ev: Evidence) -> Result:
 def duration(ev: Evidence) -> Result:
     """The footage covers the game from shortly after its first frame to its last, and every stream is as
     long as the video."""
-    durs = {STREAMS[k]: probe(ev.stream(k))["format_duration"] for k in range(6)}
+    # of a trimmed Recording (--soak) the streams' timestamps start where the footage does
+    trimmed = ev.recording.period_start
+    durs = {STREAMS[k]: probe(ev.stream(k))["format_duration"] - trimmed for k in range(6)}
     v = durs["video"]
     problems = [f"{n} is {d:.2f} s, the video {v:.2f} s" for n, d in durs.items() if abs(d - v) > 0.15]
     if abs(ev.recording.mpd_duration - v) > 0.5:
@@ -308,7 +350,7 @@ def duration(ev: Evidence) -> Result:
         first_game, last_game = ev.frames[0, 1] / 1000, ev.frames[-1, 1] / 1000
         late, early = shown[0] - first_game, last_game - shown[-1]
         details |= {"first_frame_late_ms": late, "stopped_early_ms": early}
-        if late > ev.expect.startup_s * 1000:
+        if late > ev.expect.startup_s * 1000 and not trimmed:
             problems.append(f"the footage starts {late / 1000:.1f} s after the game's first frame")
         if early > 1000:
             problems.append(f"the footage ends {early / 1000:.1f} s before the game's last frame")
@@ -417,6 +459,22 @@ def gaps(ev: Evidence) -> Result:
     return ok(f"no gaps: at most {worst:.0f} ms of game time unshown between frames", **d)
 
 
+BT709 = {"color_range": "tv", "color_space": "bt709", "color_transfer": "bt709", "color_primaries": "bt709"}
+
+
+@check("video.colour_tags")
+@needs_recording
+def colour_tags(ev: Evidence) -> Result:
+    """The bitstream says what the container says: BT.709, limited range."""
+    if ev.notes.get("recorder") != "nightcap":
+        return skip("the stand-in encodes RGB, which NVENC turns into BT.601")
+    tags = bitstream_colours(ev.stream(0))
+    wrong = {k: tags.get(k) for k, v in BT709.items() if tags.get(k) != v}
+    if wrong:
+        return fail(f"the bitstream says {wrong}, want BT.709 in the limited range", tags=tags)
+    return ok("the bitstream says BT.709, limited range", tags=tags)
+
+
 # --- audio -------------------------------------------------------------------------------------------
 
 
@@ -425,8 +483,24 @@ def _level_ok(ev: Evidence, level: float) -> bool:
     return abs(level - amp) <= ev.expect.level_tol * amp
 
 
+def _unwritten(ev: Evidence) -> list[str]:
+    """The four Tracks the recorder under test doesn't write (its adapter declares what it writes)."""
+    written = ev.notes.get("tracks")
+    return [] if written is None else [STREAMS[k] for k, role in TRACK_ROLES.items() if role not in written]
+
+
+def _needs_tracks(fn: Callable[[Evidence], Result]) -> Callable[[Evidence], Result]:
+    def wrapped(ev: Evidence) -> Result:
+        missing = _unwritten(ev)
+        return skip(f"the recorder writes no {', '.join(missing)} Track") if missing else fn(ev)
+
+    wrapped.__name__ = fn.__name__
+    return wrapped
+
+
 @check("audio.tracks")
 @needs_recording
+@_needs_tracks
 def tracks(ev: Evidence) -> Result:
     """Each Track holds its own source's tone, at the level it was played, and nothing else."""
     problems, d = [], {}
@@ -445,6 +519,7 @@ def tracks(ev: Evidence) -> Result:
 
 @check("audio.mix")
 @needs_recording
+@_needs_tracks
 def mix(ev: Evidence) -> Result:
     found = ev.tones[1]
     want = set(TRACK_ROLES.values())
@@ -461,19 +536,32 @@ def mix(ev: Evidence) -> Result:
 def continuity(ev: Evidence) -> Result:
     """No dropouts: every Track's pulses keep their period, and only the first and last can be cut. In the
     VM a host stall makes every playback stream underrun at once; up to `audio_glitches` per Track warn.
-    A Track whose source (fakeapp) reported underruns of its own only warns: the gap was in what it played."""
+    A Track whose source (fakeapp) reported underruns of its own only warns: the gap was in what it played.
+
+    For a recorder without the four Tracks, the Mix is judged instead: the pulses of everything that plays on
+    the default output (the mic doesn't)."""
     worst, d = 0, {}
     excused = {r: n for r, n in ev.notes.get("fixture_underruns", {}).items() if n}
-    for k, role in TRACK_ROLES.items():
+    if _unwritten(ev):
+        sources = {role: (1, role) for role in TRACK_ROLES.values() if role != "mic"}
+    else:
+        sources = {STREAMS[k]: (k, role) for k, role in TRACK_ROLES.items()}
+    roles, absent = {}, []
+    for name, (k, role) in sources.items():
         t = ev.tones[k].get(role)
         if t is None:
+            if k == 1:
+                absent.append(role)
             continue  # audio.tracks reports it
         glitches = t.bad_intervals + max(t.partial - 2, 0)
         if role not in excused:
             worst = max(worst, glitches)
-        d[STREAMS[k]] = {"pulses": len(t.onsets_ms), "bad_intervals": t.bad_intervals, "partial": t.partial,
-                         "at_s": [round(float(t.onsets_ms[i]) / 1000, 2) for i in
-                                  np.flatnonzero(np.abs(np.diff(t.onsets_ms) - 1000) > 2)][:10]}  # fmt: skip
+        roles[name] = role
+        d[name] = {"pulses": len(t.onsets_ms), "bad_intervals": t.bad_intervals, "partial": t.partial,
+                   "at_s": [round(float(t.onsets_ms[i]) / 1000, 2) for i in
+                            np.flatnonzero(np.abs(np.diff(t.onsets_ms) - 1000) > 2)][:10]}  # fmt: skip
+    if absent:
+        return fail(f"the Mix lacks the {', '.join(absent)} tone", **d)
     glitchy = {n: x for n, x in d.items() if x["bad_intervals"] or x["partial"] > 2}
     lines = [f"{n}: {x['bad_intervals']} irregular intervals, {x['partial']} cut pulses" for n, x in glitchy.items()]
     load = ev.notes.get("host_load")
@@ -485,24 +573,25 @@ def continuity(ev: Evidence) -> Result:
         why = []
         if worst:
             why.append(f"within {ev.expect.audio_glitches} per Track")
-        if excused.keys() & {TRACK_ROLES[k] for k, n in STREAMS.items() if n in glitchy}:
+        if excused.keys() & {roles[n] for n in glitchy}:
             why.append(f"fakeapp itself underran: {excused}")
         return warn("; ".join(lines) + f" ({'; '.join(why)}; host load {load})", **d)
-    return ok("no dropouts in any Track", **d)
+    return ok(f"no dropouts in {'the Mix' if _unwritten(ev) else 'any Track'}", **d)
 
 
 @check("av.sync")
 @needs_recording
 def sync(ev: Evidence) -> Result:
-    """Picture and Game track agree on the game's clock.
+    """Picture and Game track agree on the game's clock (the Mix, for a recorder without the Tracks).
 
     Each footage frame shows the game time it was rendered at, so the video says which game time plays at
     footage time t (median over frames). The Game track's pulses say the same for the sound (where the game's
     t = 0 falls, mod the pulse period). The difference is the A/V offset: positive means the sound lags."""
     s = _steps(ev)
-    game = ev.tones[2].get("game")
+    k = 1 if _unwritten(ev) else 2
+    game = ev.tones[k].get("game")
     if s is None or game is None or game.phase_ms is None:
-        return skip("needs decodable video and the game tone in the Game track")
+        return skip(f"needs decodable video and the game tone in the {STREAMS[k]} track")
     t, game_ms, frame = s
     first = np.concatenate([[True], np.diff(frame) > 0])  # the first footage frame showing each game frame
     video_offset = float(np.median(game_ms[first] - t[first] * 1000))  # game time - footage time

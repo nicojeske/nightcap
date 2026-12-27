@@ -21,7 +21,7 @@ def evidence(tmp_path: Path, root: Path | None, launched: datetime, platform: st
                     None, EXPECT[platform], notes)  # fmt: skip
 
 
-def dash_recording(root: Path, name: str, seconds: int = 7) -> Path:
+def dash_recording(root: Path, name: str, seconds: int = 7, video: tuple[str, ...] = ("libx264",)) -> Path:
     """A small Recording in the decided layout, from ffmpeg's test sources (not fakeapp's content)."""
     folder = root / "video" / name
     folder.mkdir(parents=True)
@@ -30,7 +30,7 @@ def dash_recording(root: Path, name: str, seconds: int = 7) -> Path:
         inputs += ["-f", "lavfi", "-i", f"sine=frequency={hz}:sample_rate=48000:duration={seconds}"]
     subprocess.run(
         ["ffmpeg", "-v", "error", *inputs, *[a for k in range(6) for a in ("-map", str(k))],
-         "-c:v", "libx264", "-g", "180", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", "-ar", "48000",
+         "-c:v", *video, "-g", "180", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", "-ar", "48000",
          "-f", "dash", "-seg_duration", "3", "-use_template", "1", "-use_timeline", "0",
          "-init_seg_name", "init-stream$RepresentationID$.m4s",
          "-media_seg_name", "chunk-stream$RepresentationID$-$Number%05d$.m4s",
@@ -112,6 +112,64 @@ def test_checks_without_a_recording_skip(tmp_path):
     assert results["video.gaps"].status == "skip" and results["av.sync"].status == "skip"
 
 
+def judged(tmp_path, root, check):
+    return check(evidence(tmp_path, root, datetime(2026, 12, 20, 16, 59, 59, tzinfo=UTC)))
+
+
+def edit(path: Path, old: str, new: str, count: int = -1) -> None:
+    text = path.read_text()
+    assert old in text
+    path.write_text(text.replace(old, new, count))
+
+
+def test_layout_holds_a_trimmed_recording_to_its_first_chunk(tmp_path):
+    root = tmp_path / "root"
+    folder = dash_recording(root, f"bg_{APPID}_20261220_170000")
+    for f in folder.glob("chunk-stream*-00001.m4s"):
+        f.unlink()
+    mpd = folder / "session.mpd"
+    edit(mpd, 'startNumber="1"', 'startNumber="2"')
+    res = judged(tmp_path, root, checks.layout)
+    assert res.status == "fail" and "Period start" in res.summary
+    edit(mpd, 'start="PT0.0S"', 'start="PT3.0S"')
+    res = judged(tmp_path, root, checks.layout)
+    assert res.status == "pass", res.summary
+    head, _, tail = mpd.read_text().rpartition('startNumber="2"')  # only the last representation
+    mpd.write_text(f'{head}startNumber="1"{tail}')
+    res = judged(tmp_path, root, checks.layout)
+    assert res.status == "fail" and "representation 5: startNumber 1" in res.summary
+
+
+@pytest.mark.parametrize(
+    ("change", "complaint"),
+    [({"format": 2}, "format 2"), ({"start": "2026-12-20T17:00:09.000Z"}, "start")],
+)
+def test_layout_fails_on_nightcap_json_against_the_contract(tmp_path, change, complaint):
+    root = tmp_path / "root"
+    f = dash_recording(root, f"bg_{APPID}_20261220_170000") / "nightcap.json"
+    f.write_text(json.dumps(json.loads(f.read_text()) | change))
+    res = judged(tmp_path, root, checks.layout)
+    assert res.status == "fail" and complaint in res.summary
+
+
+@pytest.mark.parametrize(
+    ("video", "codecs_attr", "status"),
+    [
+        (("libsvtav1", "-preset", "12"), None, "pass"),
+        (("libx265", "-tag:v", "hvc1"), None, "fail"),  # the contract wants hev1
+        (("libx265", "-tag:v", "hev1"), "hev1.1.6.L60.90", "pass"),
+        (("libx265", "-tag:v", "hev1"), "", "fail"),  # ffmpeg's own manifest leaves it empty
+    ],
+)
+def test_codecs_wants_hevc_as_hev1_or_av1_with_a_codecs_string(tmp_path, video, codecs_attr, status):
+    root = tmp_path / "root"
+    folder = dash_recording(root, f"bg_{APPID}_20261220_170000", video=video)
+    if codecs_attr:
+        edit(folder / "session.mpd", 'mimeType="video/mp4" codecs=""', f'mimeType="video/mp4" codecs="{codecs_attr}"')
+    res = judged(tmp_path, root, checks.codecs)
+    assert res.status == status, res.summary
+
+
 # --- the checks on footage, with the decoding stubbed -----------------------------------------
 
 
@@ -188,6 +246,57 @@ def test_continuity_only_warns_when_fakeapp_itself_underran(tmp_path):
     assert checks.continuity(ev).status == "fail"
 
 
+# --- a recorder that writes only the Mix -------------------------------------------------------
+
+
+def mix_only(tmp_path, tones, **kw):
+    ev = stubbed(tmp_path, frames=kw.pop("frames", [0]), game_ms=kw.pop("game_ms", [0]), tones=tones)
+    ev.notes["tracks"] = ["mix"]
+    return ev
+
+
+def test_checks_for_tracks_the_recorder_doesnt_write_skip(tmp_path):
+    ev = mix_only(tmp_path, {1: {"game": tone("game")}, 2: {}, 3: {}, 4: {}, 5: {}})
+    assert checks.tracks(ev).status == "skip" and checks.mix(ev).status == "skip"
+
+
+def test_continuity_is_judged_on_the_mix_without_tracks(tmp_path):
+    # what plays on the default output is in its monitor; the mic isn't
+    heard = {r: tone(r) for r in ("game", "voice", "other")}
+    assert checks.continuity(mix_only(tmp_path, {1: heard})).status == "pass"
+    assert checks.continuity(mix_only(tmp_path, {1: heard | {"voice": tone("voice", bad=1)}})).status == "fail"
+    missing = checks.continuity(mix_only(tmp_path, {1: {"game": tone("game"), "other": tone("other")}}))
+    assert missing.status == "fail" and "voice" in missing.summary
+
+
+def test_av_sync_is_judged_against_the_mix_without_tracks(tmp_path):
+    n = 600
+    t_ms = np.arange(n) * 1000 / 60
+    ev = mix_only(tmp_path, {1: {"game": tone("game", 20.0)}}, frames=np.arange(n), game_ms=1000 + t_ms)
+    res = checks.sync(ev)
+    assert res.status == "pass" and res.details["audio_lag_ms"] == pytest.approx(20, abs=1)
+
+
+@pytest.mark.parametrize(
+    ("platform", "asked", "breaks", "want"),
+    [
+        ("linux", None, None, "nightcap"),
+        ("linux", "standin", None, "standin"),
+        ("linux", None, "drop-frames", "standin"),  # only the stand-in can be broken on purpose
+        ("windows", None, None, "nightcap"),
+        ("windows", None, "drop-frames", "standin"),
+    ],
+)
+def test_recorder_choice(platform, asked, breaks, want):
+    assert R.recorder_name(platform, asked, breaks) == want
+
+
+@pytest.mark.parametrize(("platform", "breaks"), [("linux", "drop-frames"), ("windows", "drop-frames")])
+def test_recorder_choice_refuses_what_cant_be(platform, breaks):
+    with pytest.raises(ValueError):
+        R.recorder_name(platform, "nightcap", breaks)
+
+
 def test_decodes_allows_a_short_blank_lead_in(tmp_path):
     ev = stubbed(tmp_path, frames=np.arange(100), game_ms=np.arange(100) * 16)
     codes = ev.video[1]
@@ -239,3 +348,14 @@ def test_one_run_at_a_time(tmp_path):
         R.Lock(tmp_path / "run.lock", wait=False).__enter__()
     with R.Lock(tmp_path / "run.lock", wait=False):
         pass
+
+
+# --- feature hooks ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("platform", ["linux", "windows"])
+def test_hooks_of_a_check_run_only_on_its_platforms(platform):
+    R.load_features()
+    for kind in ("prepare", "during", "after"):
+        others = {getattr(c, kind) for c in checks.CHECKS if platform not in c.platforms}
+        assert not set(R.hooks(kind, platform)) & (others - {None})

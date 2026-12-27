@@ -666,8 +666,18 @@ impl Status {
     fn set(&mut self, f: impl FnOnce(&mut Value)) {
         f(&mut self.data);
         let tmp = self.path.with_extension("tmp");
-        let _ = std::fs::write(&tmp, serde_json::to_string_pretty(&self.data).unwrap());
-        let _ = std::fs::rename(&tmp, &self.path);
+        // The harness reads the file while we write, and Windows refuses to replace an open file. A
+        // state is only written when it changes, so a dropped one would be lost for good: try again.
+        let t = Instant::now();
+        loop {
+            let r = std::fs::write(&tmp, serde_json::to_string_pretty(&self.data).unwrap())
+                .and_then(|()| std::fs::rename(&tmp, &self.path));
+            match r {
+                Ok(()) => return,
+                Err(_) if t.elapsed() < Duration::from_secs(30) => std::thread::sleep(Duration::from_millis(20)),
+                Err(e) => return log(&format!("can't write {}: {e}", self.path.display())),
+            }
+        }
     }
 }
 
@@ -760,4 +770,31 @@ pub fn main() -> i32 {
     status.set(|d| d["state"] = json!("stopped"));
     log("stopped");
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// The harness reads status.json with `Get-Content`, which shares it for reading and writing but
+    /// not for deleting, so it can't be replaced while the read lasts. The state must still arrive:
+    /// nothing writes it again.
+    #[test]
+    fn status_survives_a_reader_holding_the_file() {
+        let dir = std::env::temp_dir().join(format!("nc-standin-status-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut status = Status { path: dir.join("status.json"), data: json!({"state": "finishing"}) };
+        status.set(|_| {});
+        let reader = std::fs::OpenOptions::new().read(true).share_mode(3).open(&status.path).unwrap();
+        let read = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(reader);
+        });
+        status.set(|d| d["state"] = json!("idle"));
+        read.join().unwrap();
+        let written: Value = serde_json::from_str(&std::fs::read_to_string(&status.path).unwrap()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(written["state"], "idle");
+    }
 }

@@ -1,6 +1,7 @@
 """The VM runner's pure parts, without a VM."""
 
 import base64
+import io
 import re
 import shutil
 
@@ -27,6 +28,82 @@ def test_harness_hash_follows_the_device_set(monkeypatch):
     real = V.machine_args
     monkeypatch.setattr(V, "machine_args", lambda d, v: [*real(d, v), "-device", "x"])
     assert V.harness_hash() != before
+
+
+def qemu_command(monkeypatch, vm):
+    """The command line `vm.start()` runs, with systemd and QEMU left out."""
+    ran = []
+    monkeypatch.setattr(V.VM, "running", lambda self: False)
+    monkeypatch.setattr(
+        V.subprocess, "run", lambda cmd, **kw: ran.append(cmd) or V.subprocess.CompletedProcess(cmd, 0, "", "")
+    )
+    vm.start(loadvm="golden")
+    return ran[0]
+
+
+def machine_of(cmd):
+    return cmd[cmd.index("-machine") + 1]
+
+
+def test_start_uses_the_machine_type_golden_json_records(monkeypatch, tmp_path):
+    (tmp_path / "golden.json").write_text('{"machine": "pc-q35-10.2"}')
+    assert machine_of(qemu_command(monkeypatch, V.VM(tmp_path))) == "pc-q35-10.2,accel=kvm"
+
+
+@pytest.mark.parametrize("golden_json", ['{"harness": "0c966028c79d75ed"}', None])
+def test_start_gives_an_image_without_a_recorded_machine_type_the_one_it_was_built_with(
+    monkeypatch, tmp_path, golden_json
+):
+    if golden_json:
+        (tmp_path / "golden.json").write_text(golden_json)
+    assert machine_of(qemu_command(monkeypatch, V.VM(tmp_path))) == "pc-q35-11.1,accel=kvm"
+
+
+class FakeGuest:
+    """The ssh process of `sync_clock`: it asks for the time and takes it."""
+
+    def __init__(self, cmd, **kw):
+        FakeGuest.script = base64.b64decode(re.search(r"FromBase64String\('([^']+)'\)", cmd[-1])[1]).decode()
+        self.stdout = io.StringIO("NC_READY\n")
+        self.stdin, self.stderr = io.StringIO(), io.StringIO()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def wait(self, timeout):
+        return 0
+
+    def kill(self):
+        pass
+
+
+def test_nothing_in_the_guest_may_set_the_clock_back_to_snapshot_time(monkeypatch, tmp_path):
+    monkeypatch.setattr(V.subprocess, "Popen", FakeGuest)
+    V.VM(tmp_path).sync_clock()
+    script = FakeGuest.script
+    # Windows Time is stopped at snapshot time, but a trigger starts it minutes after the resume: only a
+    # disabled service stays off. Before the host sends its time, which the call must not delay.
+    disable = script.index("Set-Service w32time -StartupType Disabled")
+    stop = script.index("Stop-Service w32time -Force")
+    assert disable < stop < script.index("NC_READY") < script.index("Set-Date")
+
+
+# `qemu-system-x86_64 -machine help` of QEMU 11.2, shortened
+MACHINE_HELP = """\
+Supported machines are:
+pc                   Standard PC (i440FX + PIIX, 1996) (alias of pc-i440fx-11.2)
+pc-i440fx-11.2       Standard PC (i440FX + PIIX, 1996) (default)
+q35                  Standard PC (Q35 + ICH9, 2009) (alias of pc-q35-11.2)
+pc-q35-11.2          Standard PC (Q35 + ICH9, 2009) (secure)
+pc-q35-11.1          Standard PC (Q35 + ICH9, 2009) (secure)
+"""
+
+
+def test_a_new_image_gets_the_versioned_type_q35_stands_for():
+    assert V.versioned_machine(MACHINE_HELP) == "pc-q35-11.2"
 
 
 def test_ps_command_carries_the_script_unquoted():

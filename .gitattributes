@@ -1,0 +1,3 @@
+# The GitHub Windows runner checks out with CRLF, which bash and fetch-ffmpeg's pins can't read.
+/scripts/* text eol=lf
+/ci/ffmpeg.pins text eol=lf

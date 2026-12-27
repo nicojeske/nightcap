@@ -14,12 +14,26 @@ steps:
   # Downloads every crate once, for both targets; the cargo steps after it run --frozen,
   # so parallel steps never write the shared CARGO_HOME at the same time.
   - name: fetch
-    image: &image git.nicojeske.de/nicojeske/nightcap-ci:2026.12.20@sha256:4cfc8f7b0b731d4e4d68960d4447d41d2d7872d3a44f605bedb6ad62c64b1996
+    image: &image git.nicojeske.de/nicojeske/nightcap-ci:2026.12.27-t47@sha256:7a28fca1cd72021203c28f29c6996af1abf38e96faafaaa5d4e5eb07811db2c2
     environment: &cargo
       # On the shared workspace volume, so the crate cache survives between steps.
       CARGO_HOME: /woodpecker/cargo-home
     commands:
       - cargo fetch --locked
+
+  # The window's frontend: checked and built. The app embeds ui/dist, so the cargo steps wait for it.
+  - name: ui
+    image: *image
+    depends_on: []
+    environment:
+      npm_config_store_dir: /woodpecker/pnpm-store
+    commands:
+      - cd ui
+      - pnpm install --frozen-lockfile
+      - pnpm lint
+      - pnpm typecheck
+      - pnpm test
+      - pnpm build
 
   - name: fmt
     image: *image
@@ -30,7 +44,7 @@ steps:
   # The Linux chain runs in sequence: its steps share target/.
   - name: clippy
     image: *image
-    depends_on: [fetch]
+    depends_on: [fetch, ui]
     environment: *cargo
     commands:
       - cargo clippy --workspace --all-targets --frozen -- -D warnings
@@ -56,18 +70,25 @@ steps:
     environment: *cargo
     commands:
       - cargo build --workspace --frozen
+      # the layer for 32-bit Games
+      - cargo clippy -p nightcap-layer --target i686-unknown-linux-gnu --frozen -- -D warnings
+      - cargo build -p nightcap-layer --target i686-unknown-linux-gnu --frozen
     backend_options: *big
 
   # Compile-only: Windows-only code (the windows crate, WGC, WASAPI) must build and pass
   # clippy. Its own target dir, so it runs alongside the Linux chain.
   - name: windows
     image: *image
-    depends_on: [fetch]
+    depends_on: [fetch, ui]
     environment:
       CARGO_HOME: /woodpecker/cargo-home
       CARGO_TARGET_DIR: target/windows
+      FFMPEG_DIR: /opt/ffmpeg/win64
     commands:
       - cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu --frozen -- -D warnings
+      # the e2e build's libx264 path (the VM has no GPU), which the default build leaves out
+      - cargo clippy -p nightcap --all-targets --target x86_64-pc-windows-gnu --features nightcap/e2e-cpu-encoder
+        --frozen -- -D warnings
       - cargo build --workspace --target x86_64-pc-windows-gnu --frozen
     backend_options: *big
 
@@ -79,9 +100,9 @@ steps:
     commands:
       - cd e2e
       - uv sync --locked
-      # nightcap-standin has no .py extension, so ruff only covers it when named.
-      - uv run --locked ruff check . standin/linux/nightcap-standin
-      - uv run --locked ruff format --check . standin/linux/nightcap-standin
+      # Scripts without a .py extension are only covered by ruff when named.
+      - uv run --locked ruff check . standin/linux/nightcap-standin ../scripts/release-tool
+      - uv run --locked ruff format --check . standin/linux/nightcap-standin ../scripts/release-tool
 
   # The offline tests only: `session` and `vm` need the owner's GPU, a session or the VM.
   # test_fakeapp.py builds fakeapp itself, so this waits for the Linux build.

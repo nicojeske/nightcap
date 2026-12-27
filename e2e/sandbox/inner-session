@@ -28,12 +28,22 @@ pipewire-pulse >"$log/pipewire-pulse.log" 2>&1 &
 mark t_pipewire
 
 # KWin, headless, compositing on the passed-through NVIDIA GPU
-kwin_wayland --virtual --socket "$WAYLAND_DISPLAY" \
+# XWayland puts its socket in here, and needs it to be there
+mkdir -m 1777 /tmp/.X11-unix
+KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 kwin_wayland --virtual --socket "$WAYLAND_DISPLAY" \
   --width "${NC_WIDTH:-1920}" --height "${NC_HEIGHT:-1080}" \
-  --no-lockscreen --no-global-shortcuts \
+  --no-lockscreen --no-global-shortcuts --xwayland \
   >"$log/kwin.log" 2>&1 &
 wait_for 200 test -S "$rt/$WAYLAND_DISPLAY" || { echo "kwin did not start" >&2; exit 1; }
 mark t_kwin
+# XWayland: Steam's Games mostly run on X11. The socket in the private /tmp is this session's only one; KWin
+# writes its cookie into the runtime folder
+if wait_for 100 sh -c 'ls /tmp/.X11-unix/X* >/dev/null 2>&1'; then
+  x=$(ls /tmp/.X11-unix/ | head -1)
+  export DISPLAY=":${x#X}"
+  auth=$(ls "$rt"/xauth_* 2>/dev/null | head -1)
+  [ -n "$auth" ] && export XAUTHORITY=$auth
+fi
 # KWin's D-Bus name means it is ready for the portal
 wait_for 200 busctl --user status org.kde.KWin >/dev/null 2>&1
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE \

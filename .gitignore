@@ -1,2 +1,5 @@
 .claude/worktrees/
 /target/
+/.ffmpeg/
+/crates/app/gen/
+__pycache__/

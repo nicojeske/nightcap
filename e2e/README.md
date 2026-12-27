@@ -1,49 +1,67 @@
 # e2e: Nightcap's validation harness
 
-Runs on the Linux host only (Python via `uv`). It checks Nightcap end to end without disturbing the owner's desktop. The design is in "How is the validation environment set up?" (nicojeske/nightcap#9). The entry point is **`e2e/run`**; below it sit **the isolated Linux session**, **the Windows VM**, **fakeapp** (the synthetic game) and, until Nightcap exists, **the stand-in recorder** (`standin/`, see its README).
+Runs on the Linux host only (Python via `uv`). It checks Nightcap end to end without disturbing the owner's desktop. The design is in "How is the validation environment set up?" (nicojeske/nightcap#9). The entry point is **`e2e/run`**; below it sit **the isolated Linux session**, **the Windows VM**, **fakeapp** (the synthetic game) and **the stand-in recorder** (`standin/`, see its README), a crude second recorder that proved the checks and can be broken on purpose.
 
 Apart from them, **`e2e/overhead`** is the one script that does disturb the desktop: the real-desktop overhead run, on the owner's own Steam and games, only after asking.
 
 ## e2e/run
 
 ```
-e2e/run linux|windows|all [--duration S] [--fast] [--break B] [--soak] [--update-baseline] [--keep N] [--wait]
+e2e/run linux|windows|all [--duration S] [--fast] [--installer SETUP] [--appimage APPIMAGE] [--recorder R] [--break B] [--soak] [--update-baseline] [--keep N] [--wait]
 ```
 
 Linux takes about 2 minutes, Windows about 4 (most of it resuming the VM). The agent may run it at any time without asking: everything runs at idle priority, and a lock (`$NC_E2E_ROOT/run.lock`) allows one run at a time (`--wait` waits for it instead of giving up).
 
 **A run, per platform:**
 
-1. Build fakeapp and the recorder for the platform (the stand-in's pieces are fetched and built into the cache).
+1. Build fakeapp and the recorder for the platform (Nightcap is a release build of this repo, with the pinned FFmpeg of `scripts/fetch-ffmpeg`; on Windows it is cross-built with the `e2e-cpu-encoder` feature, which records with libx264 because the VM has no GPU. The stand-in's pieces are fetched and built into the cache). The recorder is Nightcap; `--recorder standin` picks the stand-in, and so does `--break`.
 2. Start the isolated session (2560×1440 output) or resume the VM, and put fakeapp under the fake Steam library.
-3. Deliver the recorder. On Windows Nightcap installs silently, and `--fast` copies the bare binary instead. The stand-in has no installer, so it is always copied.
+3. Deliver the recorder. On Windows Nightcap is installed by its NSIS installer's silent mode (`scripts/bundle windows` with the e2e encoder; needs `makensis` or Docker) and uninstalled after the run (installed again for the uninstall that takes the footage too), which `install.uninstall` judges. `--fast` copies the bare binary with FFmpeg's DLLs instead. `--installer SETUP` installs another build's `setup.exe` (a release draft's) and then copies the e2e binary over its `nightcap.exe`. On Linux the binaries are copied as the AppImage lays them out; `--appimage FILE` unpacks and runs that AppImage instead.
 4. Start it and wait until it's idle. On Linux it then idles 10 s (its idle numbers), and fakeapp runs 12 s with `NIGHTCAP_DISABLE=1` (frame times without the layer).
 5. Start the world around the game: the voice-chat app (`Discord`) and the music player (`fakemusic`) already playing, and someone at the mic (Linux: a `fakeapp tone` WAV linked into `nc-mic`; Windows: `--role mic` into VB-CABLE).
-6. Fake a Steam launch of fakeapp's game for `--duration` seconds (default 60). Linux: through pressure-vessel, 2560×1440 at 240 fps. Windows: 1280×720 at 30 fps, because the VM's compositor tops out at about 43.
-7. Wait until the recorder records, run the feature checks' `during` hooks, wait for the game to exit and for the Recording to be finished, then stop the recorder.
+6. Fake a Steam launch of fakeapp's game for `--duration` seconds (default 60). Linux: through pressure-vessel, 2560×1440 at 240 fps. Windows: 1280×720 at 30 fps, because the VM's compositor tops out at about 43. There the game and Nightcap run as the desktop user, not elevated, and the other apps run from a folder outside the Steam library.
+7. Wait until the recorder records, run the feature checks' `during` hooks, wait for the game to exit and for the Recording to be finished, run their `after` hooks (on Windows, a second launch: a non-Steam shortcut), then stop the recorder.
 8. Pull Nightcap's root back (found through the pointer file), with the logs and fakeapp's frame log, and judge it.
 
 **The run's folder:** `$NC_E2E_ROOT/runs/<UTC timestamp>/` (default `/mnt/ssd2tb/nightcap-e2e/runs/`) holds `checks.txt` (one `PASS`/`FAIL`/`WARN`/`SKIP` line per check), `report.json` (every check's details, the regression numbers, the host's load) and per platform `root/` (the footage as the recorder left it), `logs/` (recorder, fakeapp roles, session), `frames.csv`, `analysis/` (each stream as one MP4, decoded frames and tones) and `metrics.json`. Only the newest 20 runs are kept (`--keep`). Everything runs at idle priority, so on a saturated host (the owner building, swapping) the session and the VM starve: fakeapp's sound underruns, frames come late, and the timing checks (`video.gaps`, `video.frame_rate`, `audio.continuity`, `av.sync`) can fail for that alone. `checks.txt` ends each platform with the host's load average and says when it was saturated; rerun then. The exit code is 0 if nothing failed (warnings don't fail a run), 1 if a check failed (or the run broke down: then `error.txt` holds the traceback and the check `run.completes` fails), and 2 if it couldn't start.
 
 ### The checks
 
-They judge only what a user could observe: the files under Nightcap's root and what fakeapp drew and played (`nightcap_e2e/checks.py`; thresholds per platform in `EXPECT`).
+The layout they hold a Recording to is the contract, `docs/format.md`. They judge only what a user could observe: the files under Nightcap's root and what fakeapp drew and played (`nightcap_e2e/checks.py`; thresholds per platform in `EXPECT`).
 
 | Check | Passes when |
 |---|---|
 | `recording.pointer` | the pointer file names a root with a `video/` folder |
 | `recording.found` | exactly one Recording for the appid, named `bg_<appid>_<YYYYMMDD_HHMMSS>` (no suffix), its UTC time just after the launch |
-| `recording.layout` | `init-stream0..5.m4s`, contiguous `chunk-streamK-NNNNN.m4s` and as many per stream, no `.tmp` left, a static `session.mpd` with representations 0..5, 3 s segments, Steam's names and `startNumber` = the first chunk, and `nightcap.json` with format, version, appid, game, start and the stream-to-Track map |
-| `recording.codecs` | the video is H.264 or HEVC at the platform's rate (60 / 30 fps), every Track AAC-LC 48 kHz stereo |
+| `recording.layout` | `init-stream0..5.m4s`, contiguous `chunk-streamK-NNNNN.m4s` and as many per stream, no `.tmp` left, a static `session.mpd` with representations 0..5, 3 s segments, Steam's names and `startNumber` = the first chunk, `Period start` to match, and `nightcap.json` with format 1, version, appid, game, start (the folder's time) and the stream-to-Track map |
+| `recording.codecs` | the video is HEVC (`hev1`), AV1 or H.264 at the platform's rate (60 / 30 fps), every Track AAC-LC 48 kHz stereo, and `session.mpd` names each codec |
 | `recording.duration` | every stream is as long as the video and as the manifest says, and the footage starts within 5 s (Windows: 15 s) of the game's first frame and ends within 1 s of its last |
 | `video.decodes` | every frame shows a whole game frame (fakeapp's frame code, CRC-checked), in order, after at most 2 s of blank lead-in (a window captured before its first present) |
-| `video.frame_rate` | the footage runs at the platform's rate, and at least 97 % (Windows: 70 %) of its frames show a new game frame |
+| `video.frame_rate` | the footage runs at the platform's rate, and at least 97 % (Windows: 35 %, a 30 fps game at 60; the stand-in's 30 fps footage 70 %) of its frames show a new game frame |
 | `video.gaps` | the game frames the footage didn't show never cover more than 100 ms (Windows: 200 ms) of game time in a row. Judged by the frame code and fakeapp's frame log, so a stall of the game itself isn't a gap |
+| `video.colour_tags` | (Nightcap) the video bitstream's colour tags say BT.709 in the limited range, as the container does |
 | `audio.tracks` | Game, Mic, Voice and Other each hold their own source's tone, at the level it was played (±25 %), and no other |
 | `audio.mix` | the Mix holds all four tones at their levels |
 | `audio.continuity` | every Track's pulses keep their period, and only the first and last are cut. In the VM, up to 2 glitches per Track only warn: a stalled host makes every playback stream in the VM underrun at once. On Linux, a Track whose fakeapp role logged underruns of its own only warns: the gap was in what it played |
 | `av.sync` | the picture and the Game track agree on the game's clock within 45 ms (Windows: 80 ms): what game time each frame shows, against where the Game track's pulses put the game's t = 0 |
+| `game32.recording.*`, `game32.video.*` | (Linux, Nightcap) a second, 32-bit Game (fakeapp built for i686, without sound) is recorded and passes each `recording.*` and `video.*` check |
+| `video.hdr_colours`, `video.sdr_colours` | (Linux, Nightcap) fakeapp's colour patches keep their colours; in HDR footage, SDR white and the highlights stay below the clip and apart, and a bright red stays red |
+| `video.quality` | (Linux, Nightcap) footage of noise at Low and High has 0.5x and 1.5x Standard's bit rate (±20 %), and a change during a Recording leaves it as it was |
+| `video.av1_codecs`, `av1.recording.*`, `av1.video.*`, `hdr.recording.*`, `hdr.video.*` | (Linux, Nightcap) with AV1 chosen, and of an HDR Game, a Recording passes each `recording.*` and `video.*` check; AV1 has an `av01` codecs string (needs an RTX 40 or newer) |
+| `video.no_nvenc` | (Linux, Nightcap) with an NVENC library that can't be loaded, no Recording and one warning; the next Game start tries again, and records once the library loads |
+| `layer.installed` | (Linux, Nightcap) the Game was recorded, and the session delivers no layer: Nightcap installed it |
+| `layer.older_protocol` | (Linux, Nightcap) a Game that loads a layer of an older protocol gives the warning `restart <Game> to record it`, not the can't-capture one, and no Recording |
+| `layer.no_frames_warned` | (Linux, Nightcap) a layer that says it shows a window and hands no frame over gives the can't-capture warning, though workers come and go |
+| `layer.replaced_while_running` | (Linux, Nightcap) Nightcap restarting replaces that layer under the running Game, which runs on, exits normally and still warns |
 | `regression.overhead` | (Linux) the regression numbers are within 50 % of the baseline (20 % warns) |
+| `buffer.length`, `buffer.size` | (Nightcap) with tiny limits (env vars), footage goes from the oldest end across Games, a Recording's folder and timeline go with its last segment, Markers go with their footage, a lowered limit applies at once, and every Recording left passes the `recording.layout` and `.codecs` checks |
+| `buffer.floor` | (Linux, Nightcap) with the root on a small file system just above the 10 GB floor, the oldest footage goes and the status warns; with the disk full there is no Recording, until there is room |
+| `buffer.root_missing` | (Nightcap) with the root renamed away, a Game isn't recorded, the status says so and no footage lands elsewhere; renamed back, the next Game records |
+| `install.uninstall` | (Windows) the `Run` entry pointed at the installed binary; the silent uninstall removes it, the program and the entry and keeps the footage and pointer file; with `/DELETEAPPDATA` footage, pointer file and settings go too |
+| `autostart.entry`, `removal.uninstall` | (Linux, Nightcap) at start the XDG autostart entry names the installed program; `nightcap uninstall` removes it, the layer and its manifests, keeps footage and pointer file, and a Game launched afterwards loads no layer |
+| `probe.status` | (Nightcap) `nightcap status` reports the probe's result: a GPU and HEVC |
+| `first_run.checklist` | (Nightcap) nobody pressed Done, so the checklist is still to do; it is screenshot into the run's `screenshots/` with its items fine and left to do (Steam recording on, no Marker hotkey, no voice app, on Linux no NVENC) |
+| `first_run.no_dialog` | (Linux, Nightcap) Nightcap asks the portal for no shortcut session or dialog by itself |
 | `soak.memory` | (`--soak` only) the recorder's RSS grows less than 20 MB after its first 10 minutes |
 
 **SteamReplay compatibility isn't checked** (decided in "How is the validation environment set up?"): no `steamreplay-cli` step. Only the folder-name rule SteamReplay depends on is checked, by `recording.found`.
@@ -52,18 +70,18 @@ They judge only what a user could observe: the files under Nightcap's root and w
 
 Decided in "How much overhead may Nightcap add, and how is it measured?" (nicojeske/nightcap#13). Every Linux run samples the recorder's scope (the cgroup holds all its processes) once a second: CPU seconds per minute while it records (leaving out the first 10 s, its start-up, which would weigh more in a short run), peak RSS, idle CPU and RSS before the game, its VRAM and the NVENC load (nvidia-smi). From fakeapp's frame logs it takes the frame times with the layer on (recording) and off (the 12 s `NIGHTCAP_DISABLE=1` run), dropping each log's first 2 s. `regression.overhead` compares the judged numbers (`metrics.METRICS`) with `baseline/linux-<recorder>.json`, committed and updated only on purpose (`e2e/run linux --update-baseline`). A number has to be worse than the baseline by more than its noise floor, and then by 20 % to warn or 50 % to fail. The numbers come from a session at idle priority on a shared desktop: they catch regressions, they aren't figures to quote. The real-desktop overhead run is separate.
 
-`--soak` runs the game for 2 hours (unless `--duration` says otherwise) and adds `soak.memory`. The stand-in has no Buffer, so with it a soak keeps all the footage. Nightcap's soak will use tiny Buffer limits.
+`--soak` runs the game for 2 hours (unless `--duration` says otherwise) and adds `soak.memory`. The stand-in has no Buffer, so with it a soak keeps all the footage. Nightcap's soak keeps 2 minutes (`NIGHTCAP_BUFFER_HOURS`), so trimming runs all the time; the checks that need the trimmed-off start of the footage skip.
 
 ### Adding a recorder
 
-The stand-in's adapters (`standin.LinuxStandin`, `standin.WindowsStandin`) are what `run.py` drives. Nightcap gets adapters with the same methods:
+`run.py` drives a recorder through an adapter: `nightcap.LinuxNightcap`, `nightcap.WindowsNightcap`, `standin.LinuxStandin`, `standin.WindowsStandin`. A new one has the same methods, and declares in `tracks` which of the Mix and the four Tracks it writes: the checks for Tracks it doesn't write skip, and `audio.continuity` and `av.sync` are then judged on the Mix.
 
 - `provision()`: build it on the host (Windows: cross-build, plus the installer).
-- `deliver(...)`: Linux: put it into the session HOME (and its Vulkan layer through `Session(layer=...)`, as an installer would). Windows: run the silent installer, or with `--fast` copy the bare binary.
+- `deliver(...)`: Linux: put it into the session HOME, as an installer would. Nightcap installs its Vulkan layer itself; a recorder that doesn't (the stand-in) returns it from `layer()` for `Session(layer=...)`. Windows: run the silent installer, or with `--fast` copy the bare binary.
 - `start(...)`, `wait_ready()`, `wait_recording()`, `wait_finished(n)`, `stop()`: start it with test-sized settings (the Buffer path and limits from a setting or an env var, never test-only behaviour), and watch it through what a user could see: `nightcap status` instead of the stand-in's status file, `nightcap quit` instead of its stop signal.
 - `pointer()`, `root()` / `pull_root()`, `evidence()`: where the footage is, and the recorder's own logs.
 
-Then pick the recorder in `run.py` (today it always uses the stand-in), give it a baseline, and recalibrate `EXPECT` only if Nightcap's own design calls for it (60 fps on Linux, say).
+Then pick the recorder in `run.py` (`recorder_name`), give it a baseline, and recalibrate `EXPECT` only if Nightcap's own design calls for it (60 fps on Linux, say).
 
 ### Adding a feature check
 
@@ -85,9 +103,13 @@ def marker_lands(ev: Evidence):
 
 - `prepare(run)` runs before the recorder starts: lay out files a feature reads (the fake Steam's `localconfig.vdf`, `UserGameStats_*.bin`; for those, extend `home.py` or write into `run.session.home` / through `run.vm.ps`).
 - `during(run)` runs while the game runs and the recorder records. `run.session` / `run.vm` drive the platform, `run.app` is the fake game's path, `run.notes` carries what the judge needs.
+- `after(run)` runs once that Recording is finished, with the recorder still up: for another Game launch (`features/layer.py`, `features/windows.py`). Hooks run only on the check's `platforms`, and one shared by several checks runs once.
 - The judge gets the `Evidence`: `ev.root`, `ev.recording` (`nightcap_e2e.recording.Recording`), `ev.video` (frame times and decoded frame codes), `ev.tones` (per stream), `ev.frames` (fakeapp's frame log), `ev.notes`, `ev.launched` / `ev.exited`.
-- `platforms=("linux",)` limits a check to one platform. A check that crashes counts as failed.
+- `platforms=("linux",)` limits a check, its hooks included, to one platform. A check that crashes counts as failed.
 - A feature that needs a different scenario (two games at once, an `Install=1` launch, attaching to a running game) adds its own step to `run_linux` / `run_windows`, behind a hook or a flag. Keep the default run one game.
+- A background app that a `during` hook starts itself (a late voice app) is named in `prepare` as `run.notes["late_roles"] = ["voice"]`, so the run doesn't start it up front.
+
+**Supervision** (`features/supervision.py`) breaks Nightcap under a Game of its own (appid 4000003): a worker killed or stopped, the main process killed four times, sleep, logout and shutdown. The session has no logind and no notification server, so `sandbox/fake-desktop` plays both on the session's bus; Nightcap finds it through `DBUS_SYSTEM_BUS_ADDRESS`. In the VM, sleep and shutdown are the window messages Windows sends (`WM_POWERBROADCAST`, `WM_QUERYENDSESSION`, `WM_ENDSESSION`), posted to Nightcap's hidden window. It adds a few minutes to each platform's run.
 
 ## e2e/overhead: the real-desktop overhead run
 
@@ -141,7 +163,7 @@ e2e/session status
 
 From Python: `with Session("x", layer=...) as s: s.run(...)` / `s.popen(...)` / `s.steam_launch(appid, ...)` (`nightcap_e2e.session`). Names are `[a-z0-9]`, because a `-` in a systemd slice name means nesting.
 
-**What a session is.** A `bwrap` sandbox with its own pid, net, IPC and UTS namespaces, a private HOME and a private `/run/user/$UID`. Inside run a private D-Bus, a headless `kwin_wayland --virtual` (compositing on the NVIDIA GPU), `xdg-desktop-portal-kde`, and a private PipeWire + WirePlumber + pipewire-pulse. Only the NVIDIA device nodes are passed in (`/dev/nvidia*`, plus the vendor `0x10de` render node and its card). The owner's D-Bus, Wayland, PipeWire, X11 and portal sockets don't exist inside. The session's processes and its abstract sockets aren't visible outside. It is up in about 0.6–0.8 s.
+**What a session is.** A `bwrap` sandbox with its own pid, net, IPC and UTS namespaces, a private HOME and a private `/run/user/$UID`. Inside run a private D-Bus, a headless `kwin_wayland --virtual --xwayland` (compositing on the NVIDIA GPU; its XWayland is the session's own `$DISPLAY`), `xdg-desktop-portal-kde`, and a private PipeWire + WirePlumber + pipewire-pulse. Only the NVIDIA device nodes are passed in (`/dev/nvidia*`, plus the vendor `0x10de` render node and its card). The owner's D-Bus, Wayland, PipeWire, X11 and portal sockets don't exist inside. The session's processes and its abstract sockets aren't visible outside. It is up in about 0.6–0.8 s.
 
 **Audio.** `nc-speakers` is the default sink, a null sink; capture its monitor for the Mix. `nc-mic` is the default source, a virtual source. Policy never links a playback stream into a source, so feed `nc-mic` yourself: play with `node.autoconnect=false`, then `pw-link <feeder>:output_MONO nc-mic:input_MONO`. To capture one app, link its stream node into a capture node of your own (`node.autoconnect=false`). Find the stream by joining node → client: `application.process.binary` sits on the client.
 
@@ -179,9 +201,9 @@ From Python: `with VM() as vm: vm.put(...)`, `vm.console(line)` / `vm.console(li
 
 **What the VM is.** Plain `qemu-system-x86_64` with KVM, no libvirt, no TPM, no GPU: 8 threads, 8 GB, emulated SATA and an e1000e (inbox drivers, no virtio-win), a basic display at 1920×1080, `-audiodev none` with an output-only HDA codec. Windows 11 Pro from the retail ISO, unactivated, local admin `tester` (throwaway password `nightcap`) logged on automatically. Everything lives in `$NC_VM` (default `/mnt/ssd2tb/nightcap-vm`): the ISO, `disk.qcow2`, `vars.qcow2` (OVMF vars, which also hold the RAM snapshot), `golden.json`, downloads, the SSH key, the helpers' build cache.
 
-**Building** (`e2e/vm build`, `golden.py`) needs `$NC_VM/Win11.iso`, which the owner downloads once (x64, English, multi-edition). The rest is fetched and checked by hash: the Win32-OpenSSH MSI and VB-CABLE. It installs Windows from the ISO plus a config ISO (`windows/Autounattend.xml`: LabConfig bypass, Pro generic key, autologon; `windows/firstlogon.ps1`: OpenSSH with the host's key and `PerSourcePenalties no`, Windows Update, search indexing, sleep, lock screen and UAC prompts off, a Defender exclusion for `C:\nightcap`), installs VB-CABLE silently (the virtual mic: "CABLE Output" is the only and so the default recording device), cold-boots with the final device set, idles a minute and saves the live snapshot `golden`. It builds in `$NC_VM/build/` and replaces the image only after checking that the new one resumes and runs a program on the desktop. `golden.json` records the Windows build, timings, the audio endpoints and a hash of what the image was built from; `up` warns when the harness has changed since. Rebuild when it warns, never on a timer.
+**Building** (`e2e/vm build`, `golden.py`) needs `$NC_VM/Win11.iso`, which the owner downloads once (x64, English, multi-edition). The rest is fetched and checked by hash: the Win32-OpenSSH MSI and VB-CABLE. It installs Windows from the ISO plus a config ISO (`windows/Autounattend.xml`: LabConfig bypass, Pro generic key, autologon; `windows/firstlogon.ps1`: OpenSSH with the host's key and `PerSourcePenalties no`, Windows Update, search indexing, sleep, lock screen and UAC prompts off, a Defender exclusion for `C:\nightcap`), installs VB-CABLE silently (the virtual mic: "CABLE Output" is the only and so the default recording device), cold-boots with the final device set, idles a minute and saves the live snapshot `golden`. It builds in `$NC_VM/build/` and replaces the image only after checking that the new one resumes and runs a program on the desktop. `golden.json` records the Windows build, the versioned QEMU machine type, timings, the audio endpoints and a hash of what the image was built from; `up` warns when the harness has changed since. Rebuild when it warns, never on a timer.
 
-**A run.** `up` resumes `golden` with plain `-loadvm` (not `-snapshot`, whose overlays hide the internal snapshot), which reverts disk, vars and RAM: nothing of a run survives the next `up`, a crashed run included. It then sets the guest clock (it resumes at snapshot time; Recordings are named by UTC time), copies the helpers to `C:\nightcap\bin`, and lays out the fake Steam. On a quiet host about 5–8 s to SSH (the spike); with the host swapping, 13–19 s to SSH and up to ~80 s until ready, because QEMU loads the 8 GB RAM snapshot and the VM runs at idle priority. A run has no network beyond the SSH forward (`restrict=on`). `up` stops a VM left running, but refuses while a build runs. The machine's device set must not change without a rebuild: `-loadvm` needs the same one.
+**A run.** `up` resumes `golden` with plain `-loadvm` (not `-snapshot`, whose overlays hide the internal snapshot), which reverts disk, vars and RAM: nothing of a run survives the next `up`, a crashed run included. It then disables Windows Time and sets the guest clock (it resumes at snapshot time; Recordings are named by UTC time; Windows Time would otherwise be trigger-started about 3 minutes later and set the clock back to the snapshot time), copies the helpers to `C:\nightcap\bin`, and lays out the fake Steam. On a quiet host about 5–8 s to SSH (the spike); with the host swapping, 13–19 s to SSH and up to ~80 s until ready, because QEMU loads the 8 GB RAM snapshot and the VM runs at idle priority. A run has no network beyond the SSH forward (`restrict=on`). `up` stops a VM left running, but refuses while a build runs. The machine's device set must not change without a rebuild: `-loadvm` needs the same one. The same goes for the machine type: `q35` is an alias that moves with QEMU upgrades, so `up` starts the versioned type in `golden.json` (`pc-q35-11.1` if it records none), and an upgraded QEMU still resumes the image for as long as it offers that type.
 
 **The desktop.** SSH lands in session 0, where nothing can open a window. `console()` / `e2e/vm run` registers a scheduled task (PowerShell's ScheduledTasks cmdlets: `schtasks /tr` quoting doesn't survive Windows PowerShell 5.1) with an interactive logon for `tester` (like `schtasks /it`), elevated unless `--limited`, which lands in session 1, the console. The task runs `ncrun.exe` (`windows/ncrun.c`), which runs the command line from a `.cmd` file without a console window, so nothing covers the game window, and writes its output and exit code back. Windows started this way are visible but not in the foreground: Windows won't hand a task focus. A call takes 2–3 s on a quiet host. On a busy host it takes up to ~15 s, because the VM runs at idle CPU priority.
 
@@ -203,7 +225,9 @@ uv run pytest -m 'not session and not vm'   # neither
 uv run ruff check . && uv run ruff format --check .
 ```
 
-`test_run_unit.py` covers e2e/run's pure parts: reading a Recording, the checks on a small Recording made by ffmpeg and on stubbed footage (A/V sign, gaps against game stalls, the Tracks, VM glitches, the lead-in), the baseline comparison, pruning and the lock. `test_run_live.py` (marker `session`) runs `e2e/run linux` three times: the stand-in passes, and a stand-in with the Voice track dropped, or with frames dropped, fails exactly the checks that should catch it. On Windows, run `e2e/run windows [--break ...]` by hand.
+`test_run_unit.py` covers e2e/run's pure parts: reading a Recording, the checks on a small Recording made by ffmpeg and on stubbed footage (A/V sign, gaps against game stalls, the Tracks, VM glitches, the lead-in), the baseline comparison, pruning and the lock. `test_run_live.py` (marker `session`) runs `e2e/run linux` four times: Nightcap and the stand-in pass, and a stand-in with the Voice track dropped, or with frames dropped, fails exactly the checks that should catch it. `test_nightcap_live.py` (marker `session`) kills Nightcap's main process mid-Recording and finds no worker left. On Windows, run `e2e/run windows [--break ...]` by hand.
+
+Feature checks in `features/windows.py`: `detection.games` (a store game and a non-Steam shortcut, two fake launches, each recorded under its name) and `recording.default_root`.
 
 `test_overhead_unit.py` covers the overhead run's pure parts: switching the recording setting in `localconfig.vdf`, the restore journal, the pass order, MangoHud's log, the budget, the condition checks and the virtual mouse's mapping. The run itself has no automated test: it needs the owner's desktop.
 

@@ -2,8 +2,8 @@
 
 A Recording is a folder `<root>/video/bg_<appid>_<YYYYMMDD_HHMMSS>/` in Steam's DASH layout:
 `init-streamK.m4s` + `chunk-streamK-NNNNN.m4s` (3 s) per stream, `session.mpd`, and Nightcap's
-`nightcap.json`. Stream 0 is video, 1 the Mix, 2 Game, 3 Mic, 4 Voice, 5 Other. Decided in "What format and
-folder layout does Nightcap write?" (nicojeske/nightcap#11).
+`nightcap.json`. Stream 0 is video, 1 the Mix, 2 Game, 3 Mic, 4 Voice, 5 Other. The contract is
+`docs/format.md`.
 """
 
 from __future__ import annotations
@@ -19,6 +19,9 @@ from pathlib import Path
 
 NAME = re.compile(r"bg_(\d+)_(\d{8}_\d{6})")
 CHUNK = re.compile(r"chunk-stream(\d+)-(\d{5})\.m4s")
+FORMAT_VERSION = 1  # docs/format.md
+INIT_NAME = "init-stream$RepresentationID$.m4s"
+MEDIA_NAME = "chunk-stream$RepresentationID$-$Number%05d$.m4s"
 STREAMS = {0: "video", 1: "Mix", 2: "Game", 3: "Mic", 4: "Voice", 5: "Other"}
 TRACK_ROLES = {2: "game", 3: "mic", 4: "voice", 5: "other"}  # fakeapp's role on each Track
 MPD_NS = {"d": "urn:mpeg:dash:schema:mpd:2011"}
@@ -97,6 +100,11 @@ class Recording:
     def mpd_duration(self) -> float:
         return iso_duration(self.mpd.get("mediaPresentationDuration", "PT0S"))
 
+    @property
+    def period_start(self) -> float:
+        period = self.mpd.find("d:Period", MPD_NS)
+        return iso_duration(period.get("start", "PT0S")) if period is not None else 0.0
+
     @cached_property
     def representations(self) -> list[Representation]:
         out = []
@@ -140,7 +148,7 @@ def probe(path: Path) -> dict:
     """ffprobe's view of the first stream: codec, profile, rate, channels, start and duration."""
     r = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries",
-         "stream=codec_name,profile,sample_rate,channels,width,height,r_frame_rate,start_time,duration:format=duration",
+         "stream=codec_name,codec_tag_string,profile,sample_rate,channels,width,height,r_frame_rate,start_time,duration:format=duration",
          "-of", "json", str(path)],
         capture_output=True, text=True, check=True,
     )  # fmt: skip
@@ -148,6 +156,25 @@ def probe(path: Path) -> dict:
     s = j["streams"][0] if j.get("streams") else {}
     s["format_duration"] = float(j.get("format", {}).get("duration", "nan"))
     return s
+
+
+def bitstream_colours(video: Path) -> dict:
+    """The colour tags the video's bitstream itself carries (ffprobe reads the container's before them)."""
+    codec = probe(video)["codec_name"]
+    bsf, fmt = {"hevc": ("hevc_mp4toannexb", "hevc"), "h264": ("h264_mp4toannexb", "h264"), "av1": ("null", "obu")}[
+        codec
+    ]
+    raw = video.with_suffix(f".{fmt}")
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-i", video, "-c", "copy", "-bsf:v", bsf, "-frames:v", "5", "-f", fmt, raw],
+        check=True,
+    )  # fmt: skip
+    r = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=color_range,color_space,color_transfer,color_primaries",
+         "-of", "json", str(raw)],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    return json.loads(r.stdout)["streams"][0]
 
 
 def packet_times(path: Path) -> list[float]:

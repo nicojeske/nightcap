@@ -7,6 +7,11 @@ license.workspace = true
 authors.workspace = true
 publish = false
 
+[features]
+default = ["audio"]
+# Playing the role's tone. Off: the game only draws, and needs no PulseAudio library (the 32-bit build)
+audio = ["dep:libpulse-binding", "dep:libpulse-simple-binding"]
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
@@ -19,8 +24,8 @@ pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libpulse-binding = "2"
-libpulse-simple-binding = "2"
+libpulse-binding = { version = "2", optional = true }
+libpulse-simple-binding = { version = "2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

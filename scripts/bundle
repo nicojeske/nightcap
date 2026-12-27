@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Build the installer (Windows, cross-built with mingw-w64) or the AppImage as a release does, unsigned.
+#   scripts/bundle linux|windows [tauri build argument...]
+# The result is in target/[x86_64-pc-windows-gnu/]release/bundle/{appimage,nsis}/.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo"
+platform=${1:-}
+scripts/prepare-bundle "$platform"
+shift
+tauri=(node ui/node_modules/@tauri-apps/cli/tauri.js build --config "crates/app/bundle.$platform.conf.json")
+if [ "$platform" = linux ]; then
+  # linuxdeploy copies what the binary loads into the AppImage: LD_LIBRARY_PATH makes that the pinned FFmpeg.
+  # Its own strip can't read what a current toolchain links (.relr.dyn).
+  NO_STRIP=true FFMPEG_DIR="$repo/.ffmpeg/linux64" LD_LIBRARY_PATH="$repo/.ffmpeg/linux64/lib" "${tauri[@]}" "$@"
+else
+  NSIS_PATH=$(scripts/fetch-nsis) FFMPEG_DIR="$repo/.ffmpeg/win64" \
+    "${tauri[@]}" --target x86_64-pc-windows-gnu "$@"
+fi

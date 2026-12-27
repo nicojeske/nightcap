@@ -1,0 +1,7 @@
+# The FFmpeg Nightcap links and ships: BtbN's shared GPL build of n8.1. Not n7.1: BtbN builds that against
+# the NVENC SDK 11.1 headers, which have no av1_nvenc. 8.1 uses SDK 13.0, so NVENC needs driver 570 or newer.
+# One pin for CI (ci/Dockerfile), local builds and e2e (scripts/fetch-ffmpeg). Hashes are copied from the
+# release's checksums.sha256. Lines: <platform> <sha256> <file>.
+base https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10
+linux64 d64874877e1098bc489ea1bc5b3e34a6aad6d01aaddb62c13bfcec3514d1a258 ffmpeg-n8.1.2-34-g9b6c8969e0-linux64-gpl-shared-8.1.tar.xz
+win64 16a289099a2c0ae4862b4f42e101c058e2227ee5f2e2afb1660b560bb229b477 ffmpeg-n8.1.2-34-g9b6c8969e0-win64-gpl-shared-8.1.zip

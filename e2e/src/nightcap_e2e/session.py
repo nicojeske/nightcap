@@ -36,6 +36,10 @@ ROOT = Path(os.environ.get("NC_E2E_ROOT", "/mnt/ssd2tb/nightcap-e2e"))
 SLR_SOURCE = Path(os.environ.get("NC_SLR_SOURCE", Path.home() / ".local/share/Steam/steamapps/common" / SLR_NAME))
 SANDBOX_DIR = home_mod.E2E_DIR / "sandbox"
 ALL_SLICE = "nc-e2e.slice"
+# How long a launched Game may take until Nightcap records it. Quiet, it takes a few seconds; with the host
+# busy building, pressure-vessel at idle priority alone takes more than 30 s. Only a guard against a hang:
+# how soon the Recording starts is recording.duration's to judge, in the Game's own time.
+GAME_START_S = 120
 # A '-' in a slice name means nesting, so names are kept to [a-z0-9]
 NAME = re.compile(r"[a-z0-9]{1,32}")
 # The host environment that is let into the sandbox; everything else is cleared
@@ -76,6 +80,8 @@ class Session:
     games: list[FakeGame] = field(default_factory=lambda: [FAKE_GAME])
     # Extra binds into the sandbox: (host path, path inside)
     binds: list[tuple[str, str]] = field(default_factory=list)
+    # Small file systems of their own: (path under HOME, size in bytes), for a disk that fills up
+    tmpfs: list[tuple[str, int]] = field(default_factory=list)
     ro_binds: list[tuple[str, str]] = field(default_factory=list)
     slr_source: Path = SLR_SOURCE
     max_runtime: str = "2h"
@@ -208,6 +214,10 @@ class Session:
         argv, steam_env = self.steam_launch_command(appid, *cmd, install=install, runtime=runtime)
         return self.popen(*argv, env={**steam_env, **(env or {})}, **kw)
 
+    def stop_exec(self, unit: str) -> None:
+        """Kill what was started as `unit`, with everything it started; nothing to do if it has ended."""
+        _systemctl("stop", unit)
+
     # --- internals -------------------------------------------------------
 
     def _bwrap_args(self, runtime_binds: list[tuple[str, str]]) -> list[str]:
@@ -245,6 +255,8 @@ class Session:
             args += ["--bind", host, inside]
         for host, inside in self.ro_binds:
             args += ["--ro-bind", host, inside]
+        for path, size in self.tmpfs:
+            args += ["--size", str(size), "--tmpfs", f"{home}/{path}"]
         return args
 
     def _init_pid(self) -> int:

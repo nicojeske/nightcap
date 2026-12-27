@@ -1,6 +1,6 @@
 """`e2e/run`: Nightcap's end-to-end run, on Linux (the isolated session) and Windows (the VM).
 
-    e2e/run linux|windows|all [--duration S] [--fast] [--break B] [--soak] [--update-baseline] [--keep N]
+    e2e/run linux|windows|all [--duration S] [--fast] [--installer SETUP] [--appimage APPIMAGE] [--break B] [--soak] [--update-baseline] [--keep N]
 
 Per platform: start the session or the VM, deliver the recorder, start it, run the voice-chat and music
 fake apps and the mic, fake a Steam launch of fakeapp's game, let it run, wait for the recorder to finish
@@ -9,9 +9,9 @@ the Recording, pull Nightcap's root back and judge it (`checks.py`). Each run wr
 footage (`root/`), the logs and the analysis. Only the newest runs are kept (20 by default). Exits 1 if any
 check fails, 2 if the run couldn't start (another run holds the lock, bad arguments).
 
-Today the recorder is the stand-in (`nightcap-standin`); Nightcap replaces it once it exists (see
-e2e/README.md, "Adding a recorder"). `--break drop-track:voice` or `--break drop-frames` breaks the stand-in on
-purpose, to see the checks catch it.
+The recorder is Nightcap; `--recorder standin` picks the stand-in (`nightcap-standin`) instead
+(e2e/README.md, "Adding a recorder").
+`--break drop-track:voice` or `--break drop-frames` breaks the stand-in on purpose, to see the checks catch it.
 """
 
 from __future__ import annotations
@@ -34,9 +34,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import checks, fakeapp, metrics, standin
-from .checks import EXPECT, Evidence, Result
-from .home import FAKE_GAME
+from . import checks, fakeapp, metrics, nightcap, standin
+from .checks import EXPECT, WINDOWS_STANDIN_EXPECT, Evidence, Result
+from .home import FAKE_GAME, FAKE_GAMES, SMALL_DISK
 from .session import ROOT, Session
 
 RUNS = ROOT / "runs"
@@ -49,6 +49,8 @@ LINUX_GAME = ("--size", "2560x1440", "--fps", "240")
 # The VM's compositor tops out at about 43 fps, and WGC there jitters: 720p at 30 fps
 WINDOWS_GAME = ("--size", "1280x720", "--fps", "30")
 IDLE_S = 10  # the recorder idling with no game, for its idle numbers
+# A soak runs with tiny Buffer limits, so that trimming runs all the time
+SOAK_ENV = {"NIGHTCAP_BUFFER_HOURS": str(2 / 60), "NIGHTCAP_BUFFER_GB": "64"}
 LAYER_OFF_S = 12  # fakeapp alone with NIGHTCAP_DISABLE=1, for frame times without the layer
 
 
@@ -67,6 +69,7 @@ class Run:
     session: Session | None = None
     vm: object = None
     app: str = ""  # the fake game's path, as the platform sees it
+    companion: str = ""  # the fake app the other apps run from (not the game's copy, where it matters)
     notes: dict = field(default_factory=dict)
 
 
@@ -109,19 +112,35 @@ def prune(keep: int) -> None:
         shutil.rmtree(d, ignore_errors=True)
 
 
+def recorder_name(platform: str, asked: str | None, breaks: str | None) -> str:
+    """Which recorder a platform's run tests."""
+    name = asked or ("standin" if breaks else "nightcap")
+    if name == "nightcap" and breaks:
+        raise ValueError("--break breaks the stand-in, not Nightcap")
+    return name
+
+
 # --- Linux ------------------------------------------------------------------------------------------
 
 
 def run_linux(r: Run) -> Evidence:
     a = r.args
-    rec = standin.LinuxStandin(CACHE, fps=EXPECT["linux"].fps, breaks=a.breaks or "", expect_seconds=a.duration)
+    if recorder_name("linux", a.recorder, a.breaks) == "nightcap":
+        rec = nightcap.LinuxNightcap(CACHE, appimage=a.appimage)
+    else:
+        rec = standin.LinuxStandin(CACHE, fps=EXPECT["linux"].fps, breaks=a.breaks or "", expect_seconds=a.duration)
     r.recorder = rec
+    r.notes["soak"] = a.soak
+    r.notes["tracks"], r.notes["recorder"] = sorted(rec.tracks), rec.name
     log("linux: building fakeapp and the recorder")
     exe = fakeapp.build()
     rec.provision()
     logs = r.dir / "logs"
     logs.mkdir(parents=True)
-    with contextlib.ExitStack() as files, Session("e2erun", layer=rec.layer(), width=2560, height=1440) as s:
+    with (
+        contextlib.ExitStack() as files,
+        Session("e2erun", layer=rec.layer(), games=FAKE_GAMES, width=2560, height=1440, tmpfs=[SMALL_DISK]) as s,
+    ):
 
         def logfile(name: str):
             return files.enter_context(open(logs / name, "w"))
@@ -130,15 +149,15 @@ def run_linux(r: Run) -> Evidence:
         game_dir = s.home / LINUX_GAME_DIR
         game_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(exe, game_dir / "fakeapp")  # under the Steam library, so pressure-vessel sees it
-        r.app = app = f"{s.inside_home}/{LINUX_GAME_DIR}/fakeapp"
+        r.app = r.companion = app = f"{s.inside_home}/{LINUX_GAME_DIR}/fakeapp"
         ev_dir = s.home / "e2e"
         ev_dir.mkdir()
         ev_in = f"{s.inside_home}/e2e"
         rec.deliver(s)
-        for c in hooks("prepare"):
-            c.prepare(r)
+        for prepare in hooks("prepare", "linux"):
+            prepare(r)
 
-        rec.start(s, logs / "recorder.log")
+        rec.start(s, logs / "recorder.log", **({"env": SOAK_ENV} if a.soak and rec.name == "nightcap" else {}))
         sampler = metrics.Sampler(rec.unit).start()
         rec.wait_ready()
         log(f"linux: recorder up; {IDLE_S} s idle, then {LAYER_OFF_S} s of fakeapp without the layer")
@@ -154,6 +173,7 @@ def run_linux(r: Run) -> Evidence:
         bg = [
             s.popen(app, "--role", role, "--duration", str(extra), stderr=logfile(f"{role}.log"))
             for role in ("voice", "other")
+            if role not in r.notes.get("late_roles", [])  # a feature check starts it during the run
         ]
         subprocess.run([exe, "tone", "--role", "mic", "--seconds", str(extra), "--out", ev_dir / "mic.wav"], check=True)
         bg.append(s.popen("pw-play", "-P", "{ node.name=nc-e2e-mic node.autoconnect=false }", f"{ev_in}/mic.wav",
@@ -168,20 +188,26 @@ def run_linux(r: Run) -> Evidence:
             runtime=True, stderr=logfile("game.log"),
         )  # fmt: skip
         with _salvage(rec, logs / "recorder"):
-            rec.wait_recording(30)
+            rec.wait_recording()
             sampler.mark("game_start")
-            for c in hooks("during"):
-                c.during(r)
+            for during in hooks("during", "linux"):
+                during(r)
             rc = game.wait(a.duration + 120)
             exited = datetime.now(UTC)
             sampler.mark("game_end")
+            # a feature check may end the measured stretch early (it does something that isn't recording's cost)
+            if "measure_until" in r.notes:
+                sampler.marks["game_end"] = r.notes["measure_until"]
             log(f"linux: game exited ({rc}); waiting for the Recording")
             rec.wait_finished(1, timeout=180)
         sampler.mark("finished")
         for p in bg:
             p.terminate()
-        rec.stop()
         sampler.stop()
+        with _salvage(rec, logs / "recorder"):
+            for after in hooks("after", "linux"):
+                after(r)
+        rec.stop()
 
         rec.evidence(logs / "recorder")
         shutil.copytree(s.log, logs / "session", dirs_exist_ok=True)
@@ -197,13 +223,15 @@ def run_linux(r: Run) -> Evidence:
         if root and root.exists():
             shutil.copytree(root, r.dir / "root")
         pointer = rec.pointer()
+        if rec.name == "nightcap":
+            log("linux: uninstalling")
+            r.notes["uninstall"] = rec.uninstall(s, logs / "recorder-uninstall.log", lambda: _loader_log(s, app))
         if rc != 0:
             r.notes["game_rc"] = rc
 
     m = metrics.collect(sampler, r.dir / "frames.csv", r.dir / "frames-off.csv")
     r.notes["metrics"] = m
     r.notes["rss_series"] = sampler.rss_series("game_start", "game_end")
-    r.notes["soak"] = a.soak
     (r.dir / "metrics.json").write_text(json.dumps({"metrics": m, "marks": sampler.marks,
                                                      "samples": [s.__dict__ for s in sampler.samples]}, indent=1))  # fmt: skip
     base = metrics.baseline_path("linux", rec.name)
@@ -213,6 +241,16 @@ def run_linux(r: Run) -> Evidence:
     r.notes["baseline"] = json.loads(base.read_text())["metrics"] if base.exists() else None
     return Evidence("linux", r.dir, r.dir / "root" if pointer else None, pointer, APPID, launched, exited,
                     r.dir / "frames.csv", EXPECT["linux"], r.notes)  # fmt: skip
+
+
+def _loader_log(s: Session, app: str) -> str:
+    """A short Game started by the fake Steam, and what the Vulkan loader says about the layers it loads."""
+    game = s.run(
+        app, *LINUX_GAME, "--duration", "2", "--no-audio",
+        env={"SteamAppId": str(APPID), "VK_LOADER_DEBUG": "layer"},
+        check=False, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    return game.stderr
 
 
 @contextlib.contextmanager
@@ -243,45 +281,59 @@ def run_windows(r: Run) -> Evidence:
     from .vm import GUEST_DIR, STEAM_DIR, VM
 
     a = r.args
-    rec = standin.WindowsStandin(CACHE, fps=EXPECT["windows"].fps, breaks=a.breaks or "", expect_seconds=a.duration)
+    if recorder_name("windows", a.recorder, a.breaks) == "nightcap":
+        rec, expect = nightcap.WindowsNightcap(CACHE, fast=a.fast, installer=a.installer), EXPECT["windows"]
+    else:
+        expect = WINDOWS_STANDIN_EXPECT
+        rec = standin.WindowsStandin(CACHE, fps=expect.fps, breaks=a.breaks or "", expect_seconds=a.duration)
     r.recorder = rec
+    r.notes["tracks"], r.notes["recorder"] = sorted(rec.tracks), rec.name
     log("windows: cross-building fakeapp and the recorder")
     exe = fakeapp.build(fakeapp.WINDOWS)
     rec.provision()
     logs = r.dir / "logs"
     logs.mkdir(parents=True)
-    with VM() as vm:
+    with VM(games=FAKE_GAMES) as vm:
         r.vm = vm
         game_dir = f"{STEAM_DIR}\\steamapps\\common\\{FAKE_GAME.installdir}"
         inbox = f"{GUEST_DIR}\\in"
-        vm.ps(f"New-Item -ItemType Directory -Force '{inbox}', '{game_dir}' | Out-Null")
+        # The other apps run from outside the Steam library: they are not the game's
+        apps = f"{GUEST_DIR}\\apps"
+        vm.ps(f"New-Item -ItemType Directory -Force '{inbox}', '{game_dir}', '{apps}' | Out-Null")
         vm.put(exe, inbox)
-        vm.ps(f"Copy-Item '{inbox}\\fakeapp.exe' '{game_dir}\\fakeapp.exe'")
+        vm.ps(f"Copy-Item '{inbox}\\fakeapp.exe' '{game_dir}\\fakeapp.exe'\n"
+              f"Copy-Item '{inbox}\\fakeapp.exe' '{apps}\\fakeapp.exe'")  # fmt: skip
         r.app = app = f"{game_dir}\\fakeapp.exe"
-        rec.deliver(vm, fast=a.fast)
-        for c in hooks("prepare"):
-            c.prepare(r)
+        r.companion = other = f"{apps}\\fakeapp.exe"
+        rec.deliver(vm)
+        for prepare in hooks("prepare", "windows"):
+            prepare(r)
 
         rec.start(vm)
         rec.wait_ready()
         extra = a.duration + 120
-        bg = [vm.console(f'"{app}" --role voice --duration {extra}', wait=False),
-              vm.console(f'"{app}" --role other --duration {extra}', wait=False),
-              vm.console(f'"{app}" --role mic --device "CABLE Input" --duration {extra}', wait=False)]  # fmt: skip
+        bg = [
+            vm.console(f'"{other}" --role {role}{opts} --duration {extra}', wait=False, elevated=False)
+            for role, opts in (("voice", ""), ("other", ""), ("mic", ' --device "CABLE Input"'))
+            if role not in r.notes.get("late_roles", [])  # a feature check starts it during the run
+        ]
         frames = f"{GUEST_DIR}\\run\\frames.csv"
         log(f"windows: fake Steam launch of fakeapp for {a.duration} s")
         launched = datetime.now(UTC)
+        # as the desktop user, like a game Steam starts (and like Nightcap)
         task = vm.steam_launch(
-            APPID, f'"{app}" {" ".join(WINDOWS_GAME)} --duration {a.duration} --frame-log "{frames}"'
+            APPID, f'"{app}" {" ".join(WINDOWS_GAME)} --duration {a.duration} --frame-log "{frames}"', elevated=False
         )
         with _salvage(rec, logs / "recorder"):
             rec.wait_recording(60)
-            for c in hooks("during"):
-                c.during(r)
+            for during in hooks("during", "windows"):
+                during(r)
             res = task.wait(a.duration + 300)
             exited = datetime.now(UTC)
             log(f"windows: game exited ({res.rc}); waiting for the Recording")
             rec.wait_finished(1, timeout=300)
+            for after in hooks("after", "windows"):
+                after(r)
             rec.stop()
         del bg  # they end with the VM
 
@@ -293,10 +345,13 @@ def run_windows(r: Run) -> Evidence:
         pointer = rec.pointer()
         if pointer:
             rec.pull_root(r.dir / "root")
+        if getattr(rec, "installer", None):
+            log("windows: uninstalling")
+            r.notes["uninstall"] = rec.uninstall()
         if res.rc != 0:
             r.notes["game_rc"] = res.rc
     return Evidence("windows", r.dir, r.dir / "root" if pointer else None, pointer, APPID, launched, exited,
-                    r.dir / "frames.csv", EXPECT["windows"], r.notes)  # fmt: skip
+                    r.dir / "frames.csv", expect, r.notes)  # fmt: skip
 
 
 # --- checks, hooks, the report ------------------------------------------------------------------------
@@ -310,8 +365,9 @@ def load_features() -> None:
         importlib.import_module(f"{features.__name__}.{m.name}")
 
 
-def hooks(kind: str) -> list[checks.Check]:
-    return [c for c in checks.CHECKS if getattr(c, kind)]
+def hooks(kind: str, platform: str) -> list:
+    """The `kind` hooks of the platform's checks; one that several checks share appears once."""
+    return list(dict.fromkeys(h for c in checks.CHECKS if platform in c.platforms and (h := getattr(c, kind))))
 
 
 PLATFORMS = {"linux": run_linux, "windows": run_windows}
@@ -367,6 +423,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("platform", choices=["linux", "windows", "all"])
     p.add_argument("--duration", type=int, default=60, help="seconds the fake game runs (default 60)")
     p.add_argument("--fast", action="store_true", help="Windows: copy the bare binary instead of installing")
+    p.add_argument("--installer", type=Path, metavar="SETUP",
+                   help="Windows: install this setup.exe, then put the VM's libx264 binary over its own")  # fmt: skip
+    p.add_argument("--appimage", type=Path, help="Linux: test this AppImage instead of the loose binaries")
+    p.add_argument("--recorder", choices=["nightcap", "standin"], help="default: nightcap on Linux")
     p.add_argument("--break", dest="breaks", metavar="B",
                    help="break the stand-in on purpose: drop-track:<game|mic|voice|other> and/or drop-frames")  # fmt: skip
     p.add_argument("--soak", action="store_true", help="Linux: a 2 h run (unless --duration) checking RSS growth")
@@ -374,11 +434,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--keep", type=int, default=20, help="runs to keep (default 20)")
     p.add_argument("--wait", action="store_true", help="wait for another run instead of giving up")
     args = p.parse_args(argv)
+    if args.installer and args.fast:
+        p.error("--installer installs: it can't be --fast")
     if args.soak and "--duration" not in " ".join(argv if argv is not None else sys.argv):
         args.duration = 2 * 3600
     if args.duration < 15:
         p.error("--duration: at least 15 s")
     platforms = ["linux", "windows"] if args.platform == "all" else [args.platform]
+    try:
+        recorders = {plat: recorder_name(plat, args.recorder, args.breaks) for plat in platforms}
+    except ValueError as e:
+        p.error(str(e))
     load_features()
 
     try:
@@ -396,7 +462,7 @@ def main(argv: list[str] | None = None) -> int:
         dir.mkdir(parents=True)
         log(f"run {dir}")
         report = {"started": started.isoformat(timespec="seconds"), "argv": sys.argv[1:] if argv is None else argv,
-                  "recorder": "standin", "platforms": {}}  # fmt: skip
+                  "recorders": recorders, "platforms": {}}  # fmt: skip
         for plat in platforms:
             report["platforms"][plat] = run_platform(plat, dir / plat, args)
         report["finished"] = datetime.now(UTC).isoformat(timespec="seconds")

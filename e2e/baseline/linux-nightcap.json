@@ -1,0 +1,18 @@
+{
+  "about": "Regression baseline for e2e/run (see e2e/src/nightcap_e2e/metrics.py). idle_rss_mb is from run 20261227T070748Z: the supervisor (#45), a second process of the same binary, adds 54 MB of RSS (29 MB PSS, 16 MB private). recorder_peak_rss_mb is from run 20261227T134121Z, flat over the recording; it grew from 427 MB with the window and tray in the main process and the Track capture (528 MB on e58b9d7), video quality with FFmpeg 8.1 and the GPU pass (+35 MB, 95230ab) and the supervisor (+54 MB). Update only on purpose: e2e/run linux --update-baseline.",
+  "updated": "2026-12-27T01:29:58+00:00",
+  "run": "20261227T012814Z",
+  "metrics": {
+    "recorder_cpu_s_per_min": 2.894,
+    "recorder_peak_rss_mb": 618.2,
+    "recorder_peak_vram_mb": 368.0,
+    "idle_cpu_s_per_min": 0.011,
+    "idle_rss_mb": 131.3,
+    "layer_cost_us_p50": 15.0,
+    "nvenc_util_pct": 11.5,
+    "layer_cost_us_p99": 31.2,
+    "game_frame_ms_p50": 4.167,
+    "game_frame_ms_p99": 4.184,
+    "game_off_frame_ms_p99": 4.212
+  }
+}
