@@ -14,7 +14,7 @@ steps:
   # Downloads every crate once, for both targets; the cargo steps after it run --frozen,
   # so parallel steps never write the shared CARGO_HOME at the same time.
   - name: fetch
-    image: &image git.nicojeske.de/nicojeske/nightcap-ci:2026.12.27@sha256:cea36c8babd9bcf851c83d1ca1712ec4f304eb6b9d0f49bb34ce18a51907b64f
+    image: &image git.nicojeske.de/nicojeske/nightcap-ci:2026.12.27-t48@sha256:ff7613cd118aa3ca24ba426b2fedcb6c0a2b31186ecdd8eade3db19254275520
     environment: &cargo
       # On the shared workspace volume, so the crate cache survives between steps.
       CARGO_HOME: /woodpecker/cargo-home
