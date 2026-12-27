@@ -4,7 +4,7 @@ use std::sync::{Mutex, PoisonError};
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager as _, Wry};
 
 use super::{Shell, View, open_window};
@@ -52,7 +52,8 @@ pub(super) fn create(app: &AppHandle, hub: &Hub) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| clicked(app, event.id().as_ref()))
         .on_tray_icon_event(|icon, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, .. } = event {
+            // Windows reports the press too
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
                 open_window(icon.app_handle(), None);
             }
         })
