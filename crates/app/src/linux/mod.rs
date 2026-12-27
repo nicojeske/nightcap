@@ -5,6 +5,7 @@ pub mod audio_capture;
 pub mod daemon;
 mod gpu;
 pub mod procs;
+mod routing;
 pub mod worker;
 
 #[path = "../../../layer/src/protocol.rs"]
