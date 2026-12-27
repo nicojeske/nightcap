@@ -15,6 +15,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::core::{PCSTR, s};
 
+#[cfg(test)]
+use crate::colour::PAPER_WHITE_NITS;
 use crate::colour::{self, Source};
 
 const HEAD: &str = "
@@ -182,4 +184,84 @@ fn compile(code: &str, entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
 fn bytes(blob: &ID3DBlob) -> &[u8] {
     // SAFETY: the blob's own buffer and size, borrowed with it
     unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+        D3D11_USAGE_STAGING,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT};
+
+    use super::super::capture::d3d_device;
+    use super::*;
+
+    /// The luma and the chroma pair of a picture of one colour, `pixel`, after conversion.
+    fn converted(format: DXGI_FORMAT, pixel: &[u8], source: Source, paper_white: f32) -> [u8; 3] {
+        let (device, context) = d3d_device().unwrap();
+        let data: Vec<u8> = pixel.repeat(8 * 8);
+        let description = D3D11_TEXTURE2D_DESC {
+            Width: 8,
+            Height: 8,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            ..Default::default()
+        };
+        let initial = D3D11_SUBRESOURCE_DATA {
+            pSysMem: data.as_ptr().cast(),
+            SysMemPitch: (8 * pixel.len()) as u32,
+            ..Default::default()
+        };
+        let converter = Converter::new(&device, &context, (8, 8), source, paper_white).unwrap();
+        // SAFETY: valid descriptions, data of the texture's size; the mapped rows are read within the sizes
+        unsafe {
+            let mut picture = None;
+            device.CreateTexture2D(&description, Some(&initial), Some(&mut picture)).unwrap();
+            let out = converter.convert(&device, &picture.unwrap()).unwrap();
+            let mut staging_description = D3D11_TEXTURE2D_DESC::default();
+            out.GetDesc(&mut staging_description);
+            staging_description.Usage = D3D11_USAGE_STAGING;
+            staging_description.BindFlags = 0;
+            staging_description.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let mut staging = None;
+            device.CreateTexture2D(&staging_description, None, Some(&mut staging)).unwrap();
+            let staging = staging.unwrap();
+            context.CopyResource(&staging, out);
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
+            let base = map.pData.cast::<u8>();
+            let chroma = base.add(8 * map.RowPitch as usize);
+            let value = [*base, *chroma, *chroma.add(1)];
+            context.Unmap(&staging, 0);
+            value
+        }
+    }
+
+    fn near(got: [u8; 3], want: [u8; 3]) {
+        assert!(got.iter().zip(want).all(|(&g, w)| g.abs_diff(w) <= 1), "{got:?}, want {want:?}");
+    }
+
+    #[test]
+    fn sdr_red_becomes_bt709_red() {
+        let got = converted(DXGI_FORMAT_B8G8R8A8_UNORM, &[0, 0, 255, 255], Source::Sdr, PAPER_WHITE_NITS);
+        near(got, [63, 102, 240]);
+    }
+
+    #[test]
+    fn scrgb_half_red_is_srgb_encoded_and_not_tone_mapped() {
+        // half of SDR white, as linear FP16: sRGB 0.735
+        let half = |v: f32| match v {
+            0.5 => 0x3800u16,
+            1.0 => 0x3C00,
+            _ => 0,
+        };
+        let pixel: Vec<u8> = [0.5, 0.0, 0.0, 1.0].into_iter().flat_map(|v| half(v).to_le_bytes()).collect();
+        let got = converted(DXGI_FORMAT_R16G16B16A16_FLOAT, &pixel, Source::Scrgb, 80.0);
+        near(got, [50, 109, 210]);
+    }
 }
