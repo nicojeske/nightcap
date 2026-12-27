@@ -1,6 +1,7 @@
 //! One WASAPI capture on its own thread, of a process tree (process loopback) or of a capture device (the
 //! mic), as 48 kHz stereo floats with the time each piece was played.
 
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -129,9 +130,10 @@ fn process_loopback(pid: u32) -> Result<IAudioClient> {
             },
         },
     };
-    let mut property = PROPVARIANT::default();
+    // dropping it would clear it, which frees a blob the system allocated; this one is ours
+    let mut property = ManuallyDrop::new(PROPVARIANT::default());
     // SAFETY: the variant is a blob that points at `params`, which outlives the activation; it is never cleared,
-    // so nothing frees the blob. The handler and the results are COM objects of this thread.
+    // so nothing frees the blob (`ManuallyDrop`). The handler and the results are COM objects of this thread.
     unsafe {
         let inner = &mut *property.Anonymous.Anonymous;
         inner.vt = VT_BLOB;
@@ -141,7 +143,7 @@ fn process_loopback(pid: u32) -> Result<IAudioClient> {
         let operation = ActivateAudioInterfaceAsync(
             VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
             &IAudioClient::IID,
-            Some(&property),
+            Some(&*property),
             &handler,
         )?;
         waiting.recv_timeout(Duration::from_secs(5)).context("the loopback was never activated")?;
