@@ -1,11 +1,13 @@
-//! Whether a Game has a window, from XWayland: its windows name their process (`_NET_WM_PID`). Native Wayland
-//! windows aren't seen (KWin's plasma window management, which would list them, is only for Plasma's own
-//! programs).
+//! Whether a Game has a window, from XWayland. The process of a window is asked of the server (X-Resource),
+//! which has it from the kernel: a window's `_NET_WM_PID` is the pid inside the Game's container, which is
+//! another. Native Wayland windows aren't seen (KWin's plasma window management, which would list them, is
+//! only for Plasma's own programs).
 
 use std::collections::HashSet;
 
 use x11rb::connection::Connection as _;
-use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, MapState, Window};
+use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
+use x11rb::protocol::xproto::{ConnectionExt as _, MapState, Window};
 use x11rb::rust_connection::RustConnection;
 
 use crate::game_window::qualifies;
@@ -17,15 +19,14 @@ pub struct X11(Option<Server>);
 struct Server {
     connection: RustConnection,
     root: Window,
-    pid_atom: u32,
 }
 
 impl Server {
     fn connect() -> Option<Server> {
         let (connection, screen) = RustConnection::connect(None).ok()?;
         let root = connection.setup().roots.get(screen)?.root;
-        let pid_atom = connection.intern_atom(false, b"_NET_WM_PID").ok()?.reply().ok()?.atom;
-        Some(Server { connection, root, pid_atom })
+        connection.res_query_version(1, 2).ok()?.reply().ok()?;
+        Some(Server { connection, root })
     }
 
     /// Whether a window of one of `pids`, large enough to be a Game window, is mapped under `window`.
@@ -44,8 +45,9 @@ impl Server {
     }
 
     fn is_the_games(&self, window: Window, pids: &HashSet<u32>) -> Option<bool> {
-        let pid = self.connection.get_property(false, window, self.pid_atom, AtomEnum::CARDINAL, 0, 1);
-        let pid = pid.ok()?.reply().ok()?.value32()?.next()?;
+        let owner = ClientIdSpec { client: window, mask: ClientIdMask::LOCAL_CLIENT_PID };
+        let ids = self.connection.res_query_client_ids(&[owner]).ok()?.reply().ok()?.ids;
+        let pid = *ids.first()?.value.first()?;
         if !pids.contains(&pid) {
             return Some(false);
         }

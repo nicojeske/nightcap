@@ -35,7 +35,7 @@ time = { version = "0.3", features = ["formatting", "macros"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 pipewire = "0.10"
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["res"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
