@@ -4,18 +4,22 @@
 use std::collections::HashSet;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
 use super::layer;
-use super::procs::{Launch, Scanner, game_of};
+use super::procs::{self, Launch, Scanner, game_of};
 use super::protocol::{self, Msg, Received};
 use super::worker::{stop_on_signals, stopping};
+use super::x11::X11;
 use crate::config::Paths;
+use crate::game_window::{Current, Watch, area, cant_capture, qualifies, switch_to};
 use crate::hub::{Hub, Section, Warning};
+use crate::report::{self, Report};
 use crate::steam::names::game_name;
 
 /// The fd the worker finds the layer's connection at.
@@ -33,6 +37,8 @@ struct Client {
     gpu: [u8; 16],
     /// It speaks this Nightcap's protocol. One that doesn't is kept, but never recorded.
     current: bool,
+    /// The size of the window it presents to, once said.
+    shown: Option<(u32, u32)>,
 }
 
 struct Worker {
@@ -40,7 +46,13 @@ struct Worker {
     launch: Launch,
     game: String,
     stopping: bool,
-    since: Instant,
+    reports: mpsc::Receiver<Report>,
+    /// Of the window it records.
+    area: u64,
+    /// The window is gone.
+    lost: bool,
+    /// When its Recording started.
+    since: Option<Instant>,
 }
 
 struct Daemon<'a> {
@@ -56,6 +68,18 @@ struct Daemon<'a> {
     failed: HashSet<(u32, u64)>,
     /// The appids warned about for their old layer.
     outdated: HashSet<u32>,
+    /// Launches that have been recorded: they can be captured.
+    captured: HashSet<(u32, u64)>,
+    /// The newest launch, while it isn't recorded.
+    watched: Option<Watched>,
+    x11: X11,
+}
+
+/// A launch Nightcap has no picture of yet.
+struct Watched {
+    launch: Launch,
+    watch: Watch,
+    warned: bool,
 }
 
 /// The id of the warning about `appid`'s old layer.
@@ -95,6 +119,9 @@ impl Recorder {
             worker: None,
             failed: HashSet::new(),
             outdated: HashSet::new(),
+            captured: HashSet::new(),
+            watched: None,
+            x11: X11::default(),
         };
         while !stopping() && !hub.quitting() {
             thread::sleep(Duration::from_millis(200));
@@ -138,21 +165,34 @@ impl Daemon<'_> {
 
     fn tick(&mut self) {
         let arrived = self.accept();
-        if arrived || self.scanned.elapsed() >= Duration::from_millis(500) {
+        let looked = arrived || self.scanned.elapsed() >= Duration::from_millis(500);
+        if looked {
             self.launches = self.scanner.scan();
             self.scanned = Instant::now();
         }
-        self.clients.retain(|c| !gone(c.socket.as_raw_fd()));
+        self.clients.retain_mut(heard);
         self.reap();
         self.warn_of_old_layers();
+        self.hear_the_worker();
         // only the newest running Game records
         let newest = self.launches.iter().max_by_key(|l| (l.started, l.pid)).copied();
-        if let Some(worker) = &mut self.worker {
-            if worker.since.elapsed() >= WORKING_AFTER {
-                self.hub.clear(WORKER_FAILED);
+        if looked {
+            self.watch(newest);
+        }
+        if let Some(worker) = &self.worker {
+            if worker.stopping {
+                return;
             }
-            if newest.is_none_or(|n| n.pid != worker.launch.pid) && !worker.stopping {
-                log::info!("{} is no longer the Game to record", worker.game);
+            let current = Current { area: worker.area, there: !worker.lost };
+            let why = if newest.is_none_or(|n| n.pid != worker.launch.pid) {
+                "is no longer the Game to record"
+            } else if switch_to(Some(current), self.windows_of(worker.launch)).is_some() {
+                "has another window now"
+            } else {
+                return;
+            };
+            log::info!("{} {why}", worker.game);
+            if let Some(worker) = &mut self.worker {
                 terminate(&worker.child);
                 worker.stopping = true;
             }
@@ -162,20 +202,78 @@ impl Daemon<'_> {
         if self.failed.contains(&(launch.pid, launch.started)) {
             return;
         }
-        let presenting = |c: &Client| c.current && game_of(c.pid, &self.launches).is_some_and(|l| l.pid == launch.pid);
-        let Some(at) = self.clients.iter().position(presenting) else { return };
+        let Some(at) = switch_to(None, self.windows_of(launch)) else { return };
         let client = self.clients.swap_remove(at);
         let game = self.name_of(launch.appid);
         match self.spawn(&client, launch, &game) {
-            Ok(child) => {
-                self.hub.recording_started(launch.appid, &game);
-                self.worker = Some(Worker { child, launch, game, stopping: false, since: Instant::now() });
-            }
+            Ok(worker) => self.worker = Some(worker),
             Err(e) => {
                 log::error!("can't start a worker for {game}: {e:#}");
                 self.give_up(launch, &game);
             }
         }
+    }
+
+    /// The windows of `launch` that can be recorded: the client's index and the window's area.
+    fn windows_of(&self, launch: Launch) -> Vec<(usize, u64)> {
+        let of_launch = |c: &Client| game_of(c.pid, &self.launches).is_some_and(|l| l.pid == launch.pid);
+        self.clients
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.current && of_launch(c))
+            .filter_map(|(i, c)| c.shown.map(|(width, height)| (i, area(width, height))))
+            .collect()
+    }
+
+    fn hear_the_worker(&mut self) {
+        let Some(worker) = &mut self.worker else { return };
+        while let Ok(report) = worker.reports.try_recv() {
+            match report {
+                Report::Recording(width, height) => {
+                    worker.area = area(width, height);
+                    worker.lost = false;
+                    worker.since = Some(Instant::now());
+                    self.captured.insert((worker.launch.pid, worker.launch.started));
+                    self.hub.recording_started(worker.launch.appid, &worker.game);
+                }
+                Report::Lost => worker.lost = true,
+                Report::Found => worker.lost = false,
+                Report::Black => {}
+            }
+        }
+        if worker.since.is_some_and(|since| since.elapsed() >= WORKING_AFTER) {
+            self.hub.clear(WORKER_FAILED);
+        }
+    }
+
+    /// Says so when the newest Game has run for a while without a picture Nightcap can record.
+    fn watch(&mut self, newest: Option<Launch>) {
+        let waiting = newest.filter(|l| !self.captured.contains(&(l.pid, l.started)) && self.worker.is_none());
+        if let Some(old) = self.watched.take_if(|w| waiting != Some(w.launch)) {
+            self.hub.clear(&cant_capture(old.launch.appid));
+        }
+        let Some(launch) = waiting else { return };
+        let watched =
+            self.watched.get_or_insert_with(|| Watched { launch, watch: Watch::new(Instant::now()), warned: false });
+        if watched.warned {
+            return;
+        }
+        let pids: HashSet<u32> = procs::tree(launch.pid).into_keys().collect();
+        if !watched.watch.due(Instant::now(), self.x11.has_window(&pids)) {
+            return;
+        }
+        watched.warned = true;
+        // the Game was told to keep Nightcap out: nothing is wrong
+        if pids.iter().any(|&pid| procs::opted_out(pid)) {
+            return;
+        }
+        let game = self.name_of(launch.appid);
+        let body = format!(
+            "{game} doesn't render through Vulkan, so Nightcap can't see its picture. Recording starts by itself \
+             should it switch to Vulkan; a setting of the game or another compatibility tool may do that."
+        );
+        let title = format!("Nightcap can't record {game}");
+        self.hub.raise(Warning::new(&cant_capture(launch.appid), Section::Status, title, body));
     }
 
     /// Takes new layer connections.
@@ -206,7 +304,7 @@ impl Daemon<'_> {
         }
     }
 
-    fn spawn(&self, client: &Client, launch: Launch, game: &str) -> Result<Child> {
+    fn spawn(&self, client: &Client, launch: Launch, game: &str) -> Result<Worker> {
         let exe = std::env::current_exe().context("finding Nightcap's own binary")?;
         let gpu: String = client.gpu.iter().map(|b| format!("{b:02x}")).collect();
         let mut command = Command::new(exe);
@@ -230,7 +328,19 @@ impl Daemon<'_> {
                 if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
             });
         }
-        command.spawn().context("starting the worker")
+        command.stdout(Stdio::piped());
+        let mut child = command.spawn().context("starting the worker")?;
+        let reports = child.stdout.take().context("the worker's reports")?;
+        Ok(Worker {
+            reports: report::listen(reports).context("reading the worker's reports")?,
+            child,
+            launch,
+            game: game.into(),
+            stopping: false,
+            area: client.shown.map_or(0, |(width, height)| area(width, height)),
+            lost: false,
+            since: None,
+        })
     }
 
     fn reap(&mut self) {
@@ -351,15 +461,26 @@ fn hello(socket: &OwnedFd) -> Result<Client> {
         bail!("it belongs to another user");
     }
     // the pid as the kernel sees it: inside a container the layer's own may differ
-    Ok(Client { socket: socket.try_clone()?, pid: peer.pid as u32, gpu: msg.device_uuid, current })
+    Ok(Client { socket: socket.try_clone()?, pid: peer.pid as u32, gpu: msg.device_uuid, current, shown: None })
 }
 
-/// The other end has closed.
-fn gone(socket: RawFd) -> bool {
-    let mut poll = libc::pollfd { fd: socket, events: libc::POLLIN, revents: 0 };
-    // SAFETY: one pollfd
-    let ready = unsafe { libc::poll(&mut poll, 1, 0) };
-    ready > 0 && matches!(protocol::recv(socket, libc::MSG_DONTWAIT), Received::Closed)
+/// Takes in what a layer that isn't recorded says; false once it is gone.
+fn heard(client: &mut Client) -> bool {
+    loop {
+        match protocol::recv(client.socket.as_raw_fd(), libc::MSG_DONTWAIT) {
+            Received::Nothing => return true,
+            Received::Closed => return false,
+            Received::Message(msg, fd) => {
+                if let Some(fd) = fd {
+                    // SAFETY: a fd that just arrived, so ours
+                    drop(unsafe { OwnedFd::from_raw_fd(fd) });
+                }
+                if msg.kind == protocol::SHOWING {
+                    client.shown = Some((msg.width, msg.height)).filter(|&(w, h)| qualifies(w, h));
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -406,5 +527,25 @@ mod tests {
         let sent = unsafe { libc::send(layer.as_raw_fd(), header.as_ptr().cast(), size_of_val(&header), 0) };
         assert_eq!(sent, 16);
         assert!(!hello(&nightcap).unwrap().current);
+    }
+
+    #[test]
+    fn a_layer_says_what_window_it_shows_until_it_goes() {
+        let (nightcap, layer) = connection();
+        let mut client = Client { socket: nightcap, pid: 1, gpu: [0; 16], current: true, shown: None };
+        let show = |width, height| {
+            let mut msg = Msg::new(protocol::SHOWING);
+            (msg.width, msg.height) = (width, height);
+            assert!(protocol::send(layer.as_raw_fd(), &msg, None));
+        };
+        show(1920, 1080);
+        assert!(heard(&mut client));
+        assert_eq!(client.shown, Some((1920, 1080)));
+        // its window is destroyed
+        show(0, 0);
+        assert!(heard(&mut client));
+        assert_eq!(client.shown, None);
+        drop(layer);
+        assert!(!heard(&mut client));
     }
 }

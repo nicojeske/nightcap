@@ -5,6 +5,7 @@ pub mod audio;
 pub mod config;
 pub mod devices;
 pub mod encode;
+pub mod game_window;
 pub mod hub;
 pub mod ipc;
 #[cfg(target_os = "linux")]
@@ -12,6 +13,7 @@ pub mod linux;
 pub mod logfile;
 pub mod process_tracks;
 pub mod recording;
+pub mod report;
 pub mod settings;
 pub mod shell;
 pub mod steam;

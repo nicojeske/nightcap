@@ -9,6 +9,7 @@ pub mod layer;
 pub mod procs;
 mod routing;
 pub mod worker;
+mod x11;
 
 #[path = "../../../layer/src/protocol.rs"]
 pub mod protocol;
