@@ -118,15 +118,12 @@ fn record_game(job: &Job) -> Result<()> {
 
 /// One Recording, from the frame `image` holds.
 fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shape: &Msg) -> Result<End> {
-    let start = now_us();
-    let started = OffsetDateTime::now_utc();
     let settings = VideoSettings { width: image.width, height: image.height, fps: FPS };
     // SAFETY: the image's frames context is initialised and outlives the encoder
     let mut encoder = unsafe {
         VideoEncoder::open_nvenc(settings, ffmpeg_next::format::Pixel::CUDA, image.frames_context())
             .context("opening NVENC")?
     };
-    let mut first = Some(started);
     let new = NewRecording {
         version: env!("CARGO_PKG_VERSION"),
         appid: job.appid,
@@ -135,10 +132,13 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
         video: encoder.parameters(),
         bitrate: encoder.bitrate,
     };
-    // the first frame's time, unless another Recording has that second
-    let mut writer = Writer::create(&job.root, new, || first.take().unwrap_or_else(OffsetDateTime::now_utc))?;
+    let mut writer = Writer::create(&job.root, new, OffsetDateTime::now_utc)?;
     log::info!("recording {} at {}x{} into {}", job.game, image.width, image.height, writer.folder().display());
 
+    // Opening the encoder took a while: the Recording starts with what the Game shows now, not with a frame
+    // that would have to stand still until the first tick catches up
+    fresh_frame(socket, image)?;
+    let start = now_us();
     let mut mix = Timeline::new();
     let mut frames: u64 = 0;
     let mut mixed: u64 = 0;
@@ -204,6 +204,26 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
     let folder = writer.finish()?;
     log::info!("finished {} ({:.1} s)", folder.display(), frames as f64 / f64::from(FPS));
     Ok(end)
+}
+
+/// Takes the Game's next frame, if it comes within a second (a paused or minimised Game may not present).
+fn fresh_frame(socket: RawFd, image: &mut Image<'_>) -> Result<()> {
+    request(socket)?;
+    let deadline = now_us() + 1_000_000;
+    while now_us() < deadline && !stopping() {
+        match receive(socket, deadline - now_us())? {
+            Some((msg, sync)) if msg.kind == protocol::FRAME => {
+                wait_for(sync)?;
+                image.take();
+                break;
+            }
+            Some((msg, fd)) if msg.kind == protocol::TEXTURE => {
+                image.replace(&msg, fd.context("an image without its dmabuf")?.as_raw_fd())?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Writes the Tracks up to sample `until`: the Mix as captured, the others silent until they are captured.
