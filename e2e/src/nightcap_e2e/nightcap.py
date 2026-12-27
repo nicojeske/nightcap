@@ -19,8 +19,7 @@ class LinuxNightcap:
     cache: Path
     name: str = "nightcap"
     unit: str = ""
-    # For now it writes only the Mix (the default output's monitor); the four Tracks are silence
-    tracks: frozenset[str] = frozenset({"mix"})
+    tracks: frozenset[str] = frozenset({"mix", "game", "mic", "voice", "other"})
 
     def provision(self) -> None:
         """A release build, bundled the way it is installed: the binary with FFmpeg's libraries in lib/
