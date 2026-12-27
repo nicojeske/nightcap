@@ -2,10 +2,15 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::thread;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use nightcap::ipc::{self, Endpoint, Reply, Request};
+use nightcap::config::Paths;
+use nightcap::hub::Hub;
+use nightcap::ipc::{self, Endpoint, Reply, Request, Server};
+use nightcap::{logfile, shell};
 
 /// Records your Steam games in the background.
 #[derive(Parser)]
@@ -40,34 +45,24 @@ enum Command {
     },
 }
 
-/// Everything goes to stderr, with the time since start.
-struct Log(std::time::Instant);
-
-impl log::Log for Log {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Info
-    }
-
-    fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            let pid = std::process::id();
-            eprintln!("[nightcap {pid} {:8.3}] {} {}", self.0.elapsed().as_secs_f64(), record.level(), record.args());
-        }
-    }
-
-    fn flush(&self) {}
-}
-
 fn main() -> ExitCode {
-    if log::set_logger(Box::leak(Box::new(Log(std::time::Instant::now())))).is_ok() {
+    let cli = Cli::parse();
+    let path = logfile::this_users();
+    // only a starting main process moves the log: its workers and the commands append to it
+    if cli.command.is_none()
+        && let Ok(path) = &path
+    {
+        logfile::rotate(path);
+    }
+    if log::set_logger(Box::leak(Box::new(logfile::Logger::open(path)))).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
     // FFmpeg's own chatter (every segment it opens) has no place in Nightcap's log
     ffmpeg_next::log::set_level(ffmpeg_next::log::Level::Warning);
-    match run(Cli::parse()) {
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("nightcap: {e:#}");
+            log::error!("{e:#}");
             ExitCode::FAILURE
         }
     }
@@ -88,7 +83,7 @@ fn run(cli: Cli) -> Result<()> {
                     None => println!("Waiting for a game"),
                 }
                 for warning in &status.warnings {
-                    println!("Warning: {warning}");
+                    println!("Warning: {}. {}", warning.title, warning.body);
                 }
             }
             Ok(())
@@ -101,9 +96,35 @@ fn run(cli: Cli) -> Result<()> {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn main_process() -> Result<()> {
-    nightcap::linux::daemon::run(nightcap::config::Paths::load()?)
+    let endpoint = Endpoint::of_this_user()?;
+    // a second launch shows the window of the Nightcap that runs
+    if ipc::send(&endpoint, Request::Open).is_ok() {
+        return Ok(());
+    }
+    let server = Server::bind(&endpoint)?;
+    let paths = Paths::load()?;
+    let files =
+        shell::Files { settings: paths.settings.clone(), root: paths.root.clone(), log: logfile::this_users()? };
+    let hub = Arc::new(Hub::default());
+    let serving = hub.clone();
+    thread::Builder::new().name("ipc".into()).spawn(move || serving.serve(&server))?;
+    shell::run(hub, files, move |hub| record(paths, hub))
+}
+
+#[cfg(target_os = "linux")]
+fn record(paths: Paths, hub: &Hub) -> Result<()> {
+    nightcap::linux::daemon::run(paths, hub)
+}
+
+/// Without a recorder, only the tray, the window and the command line run.
+#[cfg(not(target_os = "linux"))]
+fn record(_: Paths, hub: &Hub) -> Result<()> {
+    log::warn!("recording on this system isn't built yet");
+    while !hub.quitting() {
+        thread::sleep(std::time::Duration::from_millis(200));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -129,11 +150,6 @@ fn worker(root: PathBuf, appid: u32, game: String, gpu: &str) -> Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn main_process() -> Result<()> {
-    bail!("recording on this system isn't built yet")
-}
-
-#[cfg(not(target_os = "linux"))]
 fn worker(_: PathBuf, _: u32, _: String, _: &str) -> Result<()> {
-    main_process()
+    bail!("recording on this system isn't built yet")
 }

@@ -26,6 +26,8 @@ class LinuxNightcap:
         """A release build, bundled the way it is installed: the binary with FFmpeg's libraries in lib/
         next to it (its rpath), and the layer's manifest beside its library."""
         subprocess.run([REPO / "scripts/fetch-ffmpeg"], check=True)
+        for step in (["install", "--frozen-lockfile"], ["build"]):  # the window, embedded into the binary
+            subprocess.run(["pnpm", "-C", REPO / "ui", *step], check=True)
         build = ["cargo", "build", "-q", "--release", "-p", "nightcap", "-p", "nightcap-layer"]
         subprocess.run(build, cwd=REPO, check=True)
         release = REPO / "target/release"
