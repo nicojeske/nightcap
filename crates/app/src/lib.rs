@@ -13,6 +13,7 @@ pub mod ipc;
 pub mod linux;
 pub mod logfile;
 pub mod markers;
+pub mod process_tracks;
 pub mod recording;
 pub mod settings;
 pub mod shell;

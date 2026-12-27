@@ -24,8 +24,7 @@ pub fn list() -> Result<Devices> {
     crate::linux::devices::list()
 }
 
-/// The Windows Tracks bring this.
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 pub fn list() -> Result<Devices> {
-    Ok(Devices::default())
+    crate::windows::devices()
 }
