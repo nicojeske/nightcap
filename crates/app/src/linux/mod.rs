@@ -10,6 +10,7 @@ pub mod portal;
 pub mod procs;
 pub mod routing;
 pub mod worker;
+mod x11;
 
 /// Exits successfully if `av1_nvenc` opens on this PC.
 pub fn probe_av1() -> ! {

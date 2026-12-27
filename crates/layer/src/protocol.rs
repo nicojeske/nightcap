@@ -10,7 +10,7 @@
 use core::mem::{size_of, zeroed};
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"NCLY");
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// Layer to Nightcap, once: `pid`, `device_uuid`.
 pub const HELLO: u32 = 1;
@@ -21,6 +21,9 @@ pub const TEXTURE: u32 = 3;
 /// Layer to Nightcap, with a sync fd that is signaled when the image holds the frame (without one: it
 /// already does).
 pub const FRAME: u32 = 4;
+/// Layer to Nightcap: `width` and `height` of the swapchain being captured, after the hello and whenever it
+/// changes; 0x0 once it is destroyed.
+pub const SHOWING: u32 = 5;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
