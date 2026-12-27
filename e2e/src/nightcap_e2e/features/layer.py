@@ -1,5 +1,5 @@
 """The Vulkan layer Nightcap installs itself (Linux): a 32-bit Game is recorded like a 64-bit one; a Game
-that holds a layer of an older protocol gives the warning "restart <Game> to record it" and no Recording; and
+that holds a layer of an older protocol gives the warning "Restart <Game> to record it" and no Recording; and
 replacing the layer while that Game runs (Nightcap restarting, as after an update) doesn't hurt it.
 
 Both happen after the run's own Recording, with Nightcap still running. They are Nightcap's: with the
@@ -21,7 +21,7 @@ from ..home import FAKE_GAME, FAKE_GAME32, STEAM
 
 GAME_S = 20
 OLD_GAME_S = 30
-WARNING = f"restart {FAKE_GAME.name} to record it"
+WARNING = f"Restart {FAKE_GAME.name} to record it"
 SIZE = ("--size", "2560x1440", "--fps", "240")
 
 
@@ -115,7 +115,7 @@ def _warned(r, timeout: float = 20) -> list[str]:
     warnings: list[str] = []
     while time.monotonic() < deadline:
         status = r.recorder.status()
-        warnings = status.get("warnings", warnings)
+        warnings = [w["title"] for w in status["warnings"]] if "warnings" in status else warnings
         if status.get("recording"):
             raise AssertionError(f"Nightcap records a Game that holds an older layer: {status['recording']}")
         if WARNING in warnings:

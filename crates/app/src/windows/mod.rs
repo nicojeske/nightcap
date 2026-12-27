@@ -11,6 +11,8 @@ mod tracks;
 mod window;
 pub mod worker;
 
+pub use tracks::devices;
+
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
 /// The performance counter in microseconds: the clock WGC frames and WASAPI packets are stamped with.

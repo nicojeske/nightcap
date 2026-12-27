@@ -77,7 +77,7 @@ pub fn taps(
 }
 
 /// An executable's name without its folder and `.exe`.
-fn program(exe: &str) -> &str {
+pub fn program(exe: &str) -> &str {
     let name = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
     match name.len().checked_sub(4).and_then(|at| name.split_at_checked(at)) {
         Some((stem, ending)) if ending.eq_ignore_ascii_case(".exe") => stem,

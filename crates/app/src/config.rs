@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::audio::DEFAULT_VOICE_APPS;
 
@@ -16,8 +16,8 @@ struct Settings {
     mic: Option<String>,
 }
 
-/// What the settings say about the Tracks.
-#[derive(Debug, PartialEq)]
+/// What the settings say about the Tracks (the keys are described in `settings`).
+#[derive(Serialize, Clone, Debug, PartialEq, Deserialize)]
 pub struct AudioSettings {
     /// The apps whose sound goes on the Voice Track.
     pub voice_apps: Vec<String>,
@@ -53,6 +53,8 @@ pub struct Paths {
     pub data_home: PathBuf,
     /// The file that says where the root is (docs/format.md).
     pub pointer: PathBuf,
+    /// The settings file.
+    pub settings: PathBuf,
 }
 
 impl Paths {
@@ -63,7 +65,9 @@ impl Paths {
         let base = dirs(&var)?;
         let root = var("NIGHTCAP_ROOT").or(settings.root).unwrap_or(base.data);
         let steam_root = var("NIGHTCAP_STEAM_ROOT").or(settings.steam_root).or(base.steam);
-        Ok(Paths { root, steam_root, data_home: base.data_home, pointer: base.config.join("root") })
+        let pointer = base.config.join("root");
+        let settings = base.config.join("settings.json");
+        Ok(Paths { root, steam_root, data_home: base.data_home, pointer, settings })
     }
 
     /// From this process's environment and settings file.
@@ -92,7 +96,7 @@ fn settings_text() -> Result<String> {
     read_or_empty(&config.join("settings.json"))
 }
 
-fn read_or_empty(path: &Path) -> Result<String> {
+pub(crate) fn read_or_empty(path: &Path) -> Result<String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok("{}".into()),
@@ -142,6 +146,7 @@ mod tests {
         let p = Paths::new(env(&[("HOME", "/home/a")]), "{}").unwrap();
         assert_eq!(p.root, PathBuf::from("/home/a/.local/share/nightcap"));
         assert_eq!(p.pointer, PathBuf::from("/home/a/.config/nightcap/root"));
+        assert_eq!(p.settings, PathBuf::from("/home/a/.config/nightcap/settings.json"));
         let p =
             Paths::new(env(&[("HOME", "/home/a"), ("XDG_DATA_HOME", "/d"), ("XDG_CONFIG_HOME", "/c")]), "{}").unwrap();
         assert_eq!(p.root, PathBuf::from("/d/nightcap"));

@@ -7,7 +7,7 @@
     "recorder_peak_rss_mb": 427.0,
     "recorder_peak_vram_mb": 368.0,
     "idle_cpu_s_per_min": 0.011,
-    "idle_rss_mb": 24.5,
+    "idle_rss_mb": 77.5,
     "layer_cost_us_p50": 15.0,
     "nvenc_util_pct": 11.5,
     "layer_cost_us_p99": 31.2,

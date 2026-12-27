@@ -27,7 +27,8 @@ use super::audio_capture::{Piece, Source, Stream};
 use super::procs;
 use crate::audio::Track;
 use crate::config::AudioSettings;
-use crate::process_tracks::{Tap, taps};
+use crate::devices::{Devices, Mic};
+use crate::process_tracks::{Tap, program, taps};
 use crate::steam::runs::Process;
 
 /// How often the processes, the audio sessions and the devices are looked at again.
@@ -142,6 +143,31 @@ fn keep(stop: &AtomicBool, game: &Mutex<HashSet<u32>>, settings: &AudioSettings,
         stream.stop();
     }
     Ok(())
+}
+
+/// The microphones and the programs playing sound now, as the settings window offers them.
+pub fn devices() -> Result<Devices> {
+    // SAFETY: once per call on a thread of the window's; a thread that has COM already keeps its own
+    let devices: IMMDeviceEnumerator = unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?
+    };
+    let mics = endpoints(&devices, eCapture)
+        .iter()
+        .filter_map(|d| Some(Mic { name: id_of(d)?, label: property(d, &PKEY_Device_FriendlyName) }))
+        .collect();
+    let processes = procs::processes();
+    let playing = playing_pids(&devices, mic_device(&devices, None).as_ref());
+    // by the name the Voice Track matches
+    let mut apps: Vec<String> = processes
+        .iter()
+        .filter(|p| p.pid != std::process::id() && playing.contains(&p.pid))
+        .map(|p| program(&p.exe).to_owned())
+        .filter(|name| !name.is_empty())
+        .collect();
+    apps.sort_by_key(|a| a.to_lowercase());
+    apps.dedup();
+    Ok(Devices { mics, apps })
 }
 
 fn parent_of(processes: &[Process], pid: u32) -> u32 {
