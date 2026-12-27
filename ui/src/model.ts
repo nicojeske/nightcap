@@ -1,5 +1,5 @@
 // What the window works out for itself.
-import type { SectionId, Warning } from "./api";
+import type { Combination, SectionId, Warning } from "./api";
 
 export const SECTIONS: { id: SectionId; name: string }[] = [
   { id: "status", name: "Status" },
@@ -33,7 +33,30 @@ export function duration(seconds: number): string {
   return hours ? `${hours} h ${minutes % 60} min` : `${minutes} min`;
 }
 
+const MODIFIER_CODES = /^(Control|Alt|Shift|Meta|OS)(Left|Right)?$/;
+
+/** What a key press asks for: null while only modifiers are held, or Escape alone, which gives up. */
+export function combination(event: {
+  code: string;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  metaKey: boolean;
+}): Combination | "cancel" | null {
+  const { code, ctrlKey: ctrl, altKey: alt, shiftKey: shift, metaKey: meta } = event;
+  if (MODIFIER_CODES.test(code)) return null;
+  if (code === "Escape" && !ctrl && !alt && !shift && !meta) return "cancel";
+  return { code, ctrl, alt, shift, meta };
+}
+
+const PAD: Record<string, string> = { MINUS: "-", PLUS: "+", MULTIPLY: "*", DIVIDE: "/", DECIMAL: ".", ENTER: "Enter" };
+
+/** Nightcap's name of a hotkey (`Ctrl+PAD_MINUS`) as a person reads it (`Ctrl+Num -`). */
+export function keyLabel(hotkey: string): string {
+  return hotkey.replace(/PAD_(\w+)$/, (_, key: string) => `Num ${PAD[key] ?? key}`);
+}
+
 /** The sections that need a look. */
 export function dotted(warnings: Warning[]): Set<SectionId> {
-  return new Set(warnings.flatMap((w) => [w.section, "status" as const]));
+  return new Set(warnings.flatMap((w) => (w.quiet ? [w.section] : [w.section, "status" as const])));
 }
