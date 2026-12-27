@@ -25,8 +25,8 @@ struct Settings {
 pub struct AudioSettings {
     /// The apps whose sound goes on the Voice Track.
     pub voice_apps: Vec<String>,
-    /// The `node.name` of the source recorded on the Mic Track; None: the system's default, followed when it
-    /// changes.
+    /// The device recorded on the Mic Track: its `node.name` on Linux, its endpoint id or name on Windows;
+    /// None: the system's default, followed when it changes.
     pub mic: Option<String>,
 }
 

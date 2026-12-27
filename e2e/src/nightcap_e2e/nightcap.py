@@ -158,8 +158,7 @@ class WindowsNightcap:
 
     cache: Path
     name: str = "nightcap"
-    # For now it writes only the Mix (the default output's loopback); the four Tracks are silence
-    tracks: frozenset[str] = frozenset({"mix"})
+    tracks: frozenset[str] = frozenset({"mix", "game", "mic", "voice", "other"})
     fps: int = 60
 
     def provision(self) -> None:

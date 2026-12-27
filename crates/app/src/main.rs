@@ -55,6 +55,10 @@ enum Command {
         #[cfg(windows)]
         #[arg(long)]
         hwnd: isize,
+        /// The Game's processes
+        #[cfg(windows)]
+        #[arg(long, value_delimiter = ',')]
+        pids: Vec<u32>,
         /// The Game's reaper process
         #[cfg(target_os = "linux")]
         #[arg(long, default_value_t = 0)]
@@ -113,8 +117,8 @@ fn run(cli: Cli) -> Result<()> {
         #[cfg(target_os = "linux")]
         Some(Command::Worker { root, appid, game, gpu, reaper }) => worker(root, appid, game, &gpu, reaper),
         #[cfg(windows)]
-        Some(Command::Worker { root, appid, game, hwnd }) => {
-            nightcap::windows::worker::run(nightcap::windows::worker::Job { root, appid, game, hwnd })
+        Some(Command::Worker { root, appid, game, hwnd, pids }) => {
+            nightcap::windows::worker::run(nightcap::windows::worker::Job { root, appid, game, hwnd, pids })
         }
     }
 }
