@@ -103,6 +103,8 @@ struct Watched {
     launch: Launch,
     watch: Watch,
     warned: bool,
+    /// Its layer has said it shows a window.
+    showing: bool,
 }
 
 /// The id of the warning about `appid`'s old layer.
@@ -357,22 +359,32 @@ impl Daemon<'_> {
 
     /// Says so when the newest Game has run for a while without a picture Nightcap can record.
     fn watch(&mut self, newest: Option<Launch>) {
-        // a run Nightcap has given up on already has its own warning
+        // A run Nightcap has given up on already has its own warning, one with an old layer too. A worker that
+        // has no picture yet counts as waiting: it may never get one (a format the layer can't share)
         let waiting = newest.filter(|l| {
             let run = (l.pid, l.started);
-            !self.captured.contains(&run) && !self.failed.contains(&run) && self.worker.is_none() && !self.sleeping
+            let outdated = self.outdated.contains(&l.appid);
+            !self.captured.contains(&run) && !self.failed.contains(&run) && !outdated && !self.sleeping
         });
         if let Some(old) = self.watched.take_if(|w| waiting != Some(w.launch)) {
             self.hub.clear(&cant_capture(old.launch.appid));
         }
         let Some(launch) = waiting else { return };
-        let watched =
-            self.watched.get_or_insert_with(|| Watched { launch, watch: Watch::new(Instant::now()), warned: false });
+        let showing = !self.windows_of(launch).is_empty() || self.worker.as_ref().is_some_and(|w| w.launch == launch);
+        let watched = self.watched.get_or_insert_with(|| Watched {
+            launch,
+            watch: Watch::new(Instant::now()),
+            warned: false,
+            showing,
+        });
+        watched.showing |= showing;
         if watched.warned {
             return;
         }
         let pids: HashSet<u32> = procs::tree(launch.pid).into_keys().collect();
-        if !watched.watch.due(Instant::now(), self.x11.has_window(&pids)) {
+        let showing = watched.showing;
+        let has_window = if showing { Some(true) } else { self.x11.has_window(&pids) };
+        if !watched.watch.due(Instant::now(), has_window) {
             return;
         }
         watched.warned = true;
@@ -381,10 +393,18 @@ impl Daemon<'_> {
             return;
         }
         let game = self.name_of(launch.appid);
-        let body = format!(
-            "{game} doesn't render through Vulkan, so Nightcap can't see its picture. Recording starts by itself \
-             should it switch to Vulkan; a setting of the game or another compatibility tool may do that."
-        );
+        let body = if showing {
+            format!(
+                "{game} renders through Vulkan, but Nightcap gets no picture from it: it may present in a format \
+                 Nightcap can't read, or draw nothing. Recording starts by itself once there is a picture; a \
+                 display setting of the game, such as HDR or its colour depth, may help."
+            )
+        } else {
+            format!(
+                "{game} doesn't render through Vulkan, so Nightcap can't see its picture. Recording starts by \
+                 itself should it switch to Vulkan; a setting of the game or another compatibility tool may do that."
+            )
+        };
         let title = format!("Nightcap can't record {game}");
         self.hub.raise(Warning::new(&cant_capture(launch.appid), Section::Status, title, body));
     }
@@ -481,7 +501,7 @@ impl Daemon<'_> {
         if code != Some(0) {
             self.buffer.repair();
         }
-        match exit_of(code, worker.stopping, || self.buffer.disk_is_full()) {
+        match exit_of(code, worker.stopping, worker.since.is_some(), || self.buffer.disk_is_full()) {
             Exit::Finished => {
                 self.hub.clear(WORKER_FAILED);
                 self.hub.clear(NO_NVENC);
@@ -502,7 +522,7 @@ impl Daemon<'_> {
                 log::error!("the worker for {} failed ({status})", worker.game);
                 self.count_failure(worker.launch, &worker.game);
             }
-            Exit::Stopped => {}
+            Exit::Stopped | Exit::Nothing => {}
         }
     }
 

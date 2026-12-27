@@ -385,7 +385,7 @@ impl Daemon<'_> {
         if code != Some(0) {
             self.buffer.repair();
         }
-        match exit_of(code, worker.stopping, || self.buffer.disk_is_full()) {
+        match exit_of(code, worker.stopping, worker.since.is_some(), || self.buffer.disk_is_full()) {
             Exit::Finished => {
                 self.hub.clear(WORKER_FAILED);
                 self.hub.clear(NO_NVENC);
@@ -406,7 +406,7 @@ impl Daemon<'_> {
                 log::error!("the worker for {} failed ({status})", worker.game);
                 self.count_failure(worker.run, &worker.game);
             }
-            Exit::Stopped => {}
+            Exit::Stopped | Exit::Nothing => {}
         }
     }
 
