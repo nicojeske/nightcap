@@ -1,12 +1,16 @@
-//! Which process trees to capture for which Track, where sound is captured per process tree (Windows'
-//! process loopback): no process is in two captures, or its sound would be recorded twice. Platform-neutral.
+//! Which processes to capture for which Track, where sound is captured per process (Windows' process
+//! loopback): each process that plays is in exactly one capture, or its sound would be lost or recorded twice.
+//! Platform-neutral.
+//!
+//! A capture of a process hears that process and its direct children. Windows' documentation speaks of the
+//! process tree, but on build 26300 it goes one level deep: a grandchild needs a capture of its own.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::audio::{Track, is_voice_app};
 use crate::steam::runs::Process;
 
-/// One capture: the sound of the process `pid` and of everything under it, on `track`.
+/// One capture: the sound of the process `pid` and of its children, on `track`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Tap {
     pub track: Track,
@@ -18,9 +22,10 @@ pub struct Tap {
 /// The captures to run now. `game` holds the pids of the Game's processes, `playing` of those that have (had)
 /// sound to play, and `nightcap` of Nightcap's main process, whose tree is on no Track.
 ///
-/// The Game comes first, then the voice apps, then all other sound. A tree is captured as a whole, so one
-/// that holds something of a higher Track (or of Nightcap) isn't captured at all: what else in it plays is
-/// captured process by process.
+/// The Game comes first, then the voice apps (with what they start), then all other sound. A tree is tapped at
+/// its top while that reaches everything in it that plays, so a sound that starts later is heard at once.
+/// Deeper down, what plays is tapped itself. A top that holds something of a higher Track (or of Nightcap) is
+/// never tapped, in case the capture reaches further than a child.
 pub fn taps(
     processes: &[Process],
     game: &HashSet<u32>,
@@ -32,22 +37,40 @@ pub fn taps(
     let pids = |wanted: &dyn Fn(&Process) -> bool| -> HashSet<u32> {
         processes.iter().filter(|p| wanted(p)).map(|p| p.pid).collect()
     };
+    let voice = pids(&|p| is_voice_app([program(&p.exe)], voice_apps));
     // what no capture may hold (again), growing with each Track
     let mut taken = pids(&|p| p.pid == nightcap);
     let mut out = BTreeSet::new();
     let candidates = [
         (Track::Game, pids(&|p| game.contains(&p.pid))),
-        (Track::Voice, pids(&|p| is_voice_app([program(&p.exe)], voice_apps))),
+        (Track::Voice, pids(&|p| tree.line(p.pid).any(|a| voice.contains(&a)))),
         (Track::Other, pids(&|p| playing.contains(&p.pid))),
     ];
     for (track, mut wanted) in candidates {
         let holds_taken: HashSet<u32> = taken.iter().flat_map(|&pid| tree.line(pid)).collect();
         wanted.retain(|&pid| !holds_taken.contains(&pid) && !tree.line(pid).any(|a| taken.contains(&a)));
-        for &pid in &wanted {
-            if !tree.line(pid).skip(1).any(|a| wanted.contains(&a)) {
-                out.insert(Tap { track, pid, created: tree.0[&pid].created });
+        let tops = wanted.iter().filter(|&&pid| !tree.line(pid).skip(1).any(|a| wanted.contains(&a)));
+        let mut tapped = HashSet::new();
+        for &top in tops {
+            let mut heard: Vec<u32> = wanted
+                .iter()
+                .copied()
+                .filter(|&pid| playing.contains(&pid) && tree.line(pid).any(|a| a == top))
+                .collect();
+            if heard.iter().all(|&pid| tree.line(pid).take(2).any(|a| a == top)) {
+                tapped.insert(top);
+                continue;
+            }
+            // from the top down, so a parent's capture is there before its child is looked at
+            heard.sort_by_key(|&pid| (tree.line(pid).count(), pid));
+            for pid in heard {
+                if !tree.line(pid).nth(1).is_some_and(|parent| tapped.contains(&parent)) {
+                    tapped.insert(pid);
+                }
             }
         }
+        out.extend(tapped.into_iter().map(|pid| Tap { track, pid, created: tree.0[&pid].created }));
+        // the descendants of these are of this Track too, tapped or not
         taken.extend(wanted);
     }
     out
@@ -104,10 +127,25 @@ mod tests {
     }
 
     #[test]
-    fn the_game_is_tapped_once_at_the_top_of_its_tree() {
+    fn the_game_is_tapped_at_the_top_of_its_tree_while_that_reaches_everything_that_plays() {
         let list = [(10, 1, "launcher.exe"), (11, 10, "game.exe"), (12, 11, "helper.exe"), (13, 2, "other.exe")];
         // the install-folder process 13 has no parent in the Game
-        assert_eq!(run(&list, &[10, 11, 12, 13], &[12]), [(Track::Game, 10), (Track::Game, 13)]);
+        assert_eq!(run(&list, &[10, 11, 12, 13], &[11]), [(Track::Game, 10), (Track::Game, 13)]);
+    }
+
+    #[test]
+    fn a_grandchild_that_plays_is_tapped_itself() {
+        // a capture hears its process and that one's children, no further
+        let list = [(10, 1, "launcher.exe"), (11, 10, "launcher.exe"), (12, 11, "game.exe"), (13, 12, "audio.exe")];
+        assert_eq!(run(&list, &[10, 11, 12, 13], &[13]), [(Track::Game, 13)]);
+        assert_eq!(run(&list, &[10, 11, 12, 13], &[12, 13]), [(Track::Game, 12)]);
+        assert_eq!(run(&list, &[10, 11, 12, 13], &[10, 12]), [(Track::Game, 10), (Track::Game, 12)]);
+    }
+
+    #[test]
+    fn a_voice_apps_helpers_by_other_names_are_on_voice() {
+        let list = [(10, 1, "Discord.exe"), (11, 10, "helper.exe"), (12, 11, "audio.exe")];
+        assert_eq!(run(&list, &[], &[12]), [(Track::Voice, 12)]);
     }
 
     #[test]

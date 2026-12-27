@@ -1,4 +1,4 @@
-//! One WASAPI capture on its own thread, of a process tree (process loopback) or of a capture device (the
+//! One WASAPI capture on its own thread, of a process and its children (process loopback) or of a capture device (the
 //! mic), as 48 kHz stereo floats with the time each piece was played.
 
 use std::mem::ManuallyDrop;
@@ -47,8 +47,8 @@ pub struct Piece {
 
 /// What a capture takes.
 pub enum Source {
-    /// Everything the process `pid` and its descendants play, on whatever device.
-    Tree(u32),
+    /// Everything the process `pid` and its children play, on whatever device.
+    Process(u32),
     /// A capture device, by its endpoint id.
     Device(String),
 }
@@ -119,7 +119,7 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
 
 impl IAgileObject_Impl for Activated_Impl {}
 
-/// An audio client that captures the process tree of `pid`.
+/// An audio client that captures the process `pid` and its children.
 fn process_loopback(pid: u32) -> Result<IAudioClient> {
     let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
         ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
@@ -170,7 +170,7 @@ fn capture(from: &Source, stop: &AtomicBool, send: impl Fn(i64, Vec<f32>) -> boo
         | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
         | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
     let client = match from {
-        Source::Tree(pid) => {
+        Source::Process(pid) => {
             flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
             process_loopback(*pid).with_context(|| format!("the loopback of process {pid}"))?
         }

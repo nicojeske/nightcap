@@ -1,5 +1,5 @@
 //! What is captured for which Track, kept up to date while recording: process loopbacks of the Game's, the
-//! voice apps' and every other playing process's tree (`process_tracks`), and the mic.
+//! voice apps' and every other playing process (`process_tracks`), and the mic.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -104,7 +104,7 @@ fn keep(stop: &AtomicBool, game: &Mutex<HashSet<u32>>, settings: &AudioSettings,
             if running.contains_key(&tap) {
                 continue;
             }
-            match Stream::start(Source::Tree(tap.pid), tap.track, next_source(), pieces.clone()) {
+            match Stream::start(Source::Process(tap.pid), tap.track, next_source(), pieces.clone()) {
                 Ok(stream) => {
                     let exe = processes.iter().find(|p| p.pid == tap.pid).map_or("", |p| p.exe.as_str());
                     log::info!("process {} ({exe}) plays on the {:?} Track", tap.pid, tap.track);
