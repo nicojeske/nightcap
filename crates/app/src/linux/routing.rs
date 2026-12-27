@@ -189,6 +189,24 @@ pub fn downmix(samples: &[f32]) -> Vec<f32> {
         .collect()
 }
 
+/// How long a link that went, or couldn't be made, stays unmade: one that fails every time mustn't be made
+/// in a loop.
+pub const RELINK_AFTER_US: i64 = 1_000_000;
+
+/// The links to make now, of the `wanted` ones: those not `made`, unless one was `lost` a moment ago. And
+/// whether any is still waiting for that moment to pass.
+pub fn links_to_make(
+    wanted: &BTreeSet<(u32, u32)>,
+    made: impl Fn(&(u32, u32)) -> bool,
+    lost: &HashMap<(u32, u32), i64>,
+    now_us: i64,
+) -> (Vec<(u32, u32)>, bool) {
+    let missing = wanted.iter().copied().filter(|link| !made(link));
+    let (waiting, make): (Vec<_>, Vec<_>) =
+        missing.partition(|link| lost.get(link).is_some_and(|&at| now_us - at < RELINK_AFTER_US));
+    (make, !waiting.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,5 +375,14 @@ mod tests {
         let down = std::f32::consts::FRAC_1_SQRT_2;
         assert!((out[0] - (0.1 + down * 0.1)).abs() < 1e-6);
         assert!((out[1] - (0.2 + down * 0.2)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_link_that_went_is_made_again_after_a_moment() {
+        let wanted: BTreeSet<_> = [(1, 2), (3, 4), (5, 6)].into();
+        let lost = HashMap::from([((3, 4), 10_000_000)]);
+        let made = |link: &(u32, u32)| *link == (1, 2);
+        assert_eq!(links_to_make(&wanted, made, &lost, 10_500_000), (vec![(5, 6)], true));
+        assert_eq!(links_to_make(&wanted, made, &lost, 11_000_000), (vec![(3, 4), (5, 6)], false));
     }
 }

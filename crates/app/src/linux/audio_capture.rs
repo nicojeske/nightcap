@@ -5,13 +5,14 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use pipewire as pw;
+use pw::proxy::ProxyT as _;
 use pw::spa;
 use pw::spa::pod::Pod;
 use pw::types::ObjectType;
@@ -84,10 +85,16 @@ struct State {
     graph: Graph,
     bound: HashMap<u32, Bound>,
     /// The links made, by (output port, input port).
-    links: HashMap<(u32, u32), pw::link::Link>,
+    links: HashMap<(u32, u32), Linked>,
+    /// Links the server removed or refused, and when: they are dropped and made again.
+    failed: Vec<(u32, u32)>,
+    lost: HashMap<(u32, u32), i64>,
     /// Something changed since the links were last brought up to date.
     changed: bool,
 }
+
+/// A link of ours, and what tells that it is gone.
+type Linked = (pw::proxy::ProxyListener, pw::link::Link);
 
 fn run(
     reaper: u32,
@@ -142,10 +149,11 @@ fn run(
         let (state, core) = (state.clone(), core.clone());
         let taps: Vec<(Track, *const pw::stream::Stream)> =
             streams.iter().map(|(track, (s, _))| (*track, &**s as *const pw::stream::Stream)).collect();
+        let shared = Rc::downgrade(&state);
         move |_| {
             // SAFETY: the streams outlive the timer source, which is dropped before them
             let taps = taps.iter().map(|&(track, s)| (track, unsafe { &*s }.node_id())).collect();
-            update(&mut state.borrow_mut(), &core, &taps, reaper, &settings.voice_apps);
+            update(&mut state.borrow_mut(), &shared, &core, &taps, reaper, &settings.voice_apps);
         }
     });
     let tick = Duration::from_millis(100);
@@ -164,17 +172,32 @@ fn run(
 }
 
 /// Brings the links up to date with what plays now.
-fn update(state: &mut State, core: &pw::core::CoreRc, taps: &HashMap<Track, u32>, reaper: u32, voice_apps: &[String]) {
+fn update(
+    state: &mut State,
+    shared: &Weak<RefCell<State>>,
+    core: &pw::core::CoreRc,
+    taps: &HashMap<Track, u32>,
+    reaper: u32,
+    voice_apps: &[String],
+) {
+    let now = super::now_us();
+    for link in std::mem::take(&mut state.failed) {
+        if state.links.remove(&link).is_some() {
+            log::warn!("the link from port {} to {} is gone: making it again", link.0, link.1);
+            state.lost.insert(link, now);
+            state.changed = true;
+        }
+    }
     if !std::mem::take(&mut state.changed) {
         return;
     }
     state.graph.classify(&Procs { reaper, game: OnceCell::new() }, voice_apps);
     let wanted = state.graph.wanted_links(taps);
     state.links.retain(|link, _| wanted.contains(link));
-    for &(out, input) in &wanted {
-        if state.links.contains_key(&(out, input)) {
-            continue;
-        }
+    state.lost.retain(|link, _| wanted.contains(link));
+    let (make, waiting) = routing::links_to_make(&wanted, |l| state.links.contains_key(l), &state.lost, now);
+    state.changed |= waiting;
+    for (out, input) in make {
         let ports = (state.graph.ports.get(&out), state.graph.ports.get(&input));
         let (Some(from), Some(to)) = ports else { continue };
         let props = pw::properties::properties! {
@@ -186,8 +209,29 @@ fn update(state: &mut State, core: &pw::core::CoreRc, taps: &HashMap<Track, u32>
             "object.linger" => "false",
         };
         match core.create_object::<pw::link::Link>("link-factory", &props) {
-            Ok(link) => drop(state.links.insert((out, input), link)),
-            Err(e) => log::warn!("can't link port {out} to {input}: {e}"),
+            Ok(link) => {
+                // Called from the main loop, never from within this function; a borrow that is taken all the
+                // same must not bring the capture down
+                let gone = {
+                    let shared = shared.clone();
+                    move || {
+                        if let Some(state) = shared.upgrade()
+                            && let Ok(mut state) = state.try_borrow_mut()
+                        {
+                            state.failed.push((out, input));
+                        }
+                    }
+                };
+                let refused = gone.clone();
+                let listener =
+                    link.upcast_ref().add_listener_local().removed(gone).error(move |_, _, _| refused()).register();
+                state.links.insert((out, input), (listener, link));
+            }
+            Err(e) => {
+                log::warn!("can't link port {out} to {input}: {e}");
+                state.lost.insert((out, input), now);
+                state.changed = true;
+            }
         }
     }
     // the tap nodes and their ports may not be there yet
