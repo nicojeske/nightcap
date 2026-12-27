@@ -410,11 +410,13 @@ class VM:
             "Set-ItemProperty $k.PSPath pid $p[0].Id -Type DWord\n"
         )
 
-    def steam_launch(self, appid: int, cmdline: str, *, wait: bool = False, timeout: float = 600):
+    def steam_launch(
+        self, appid: int, cmdline: str, *, wait: bool = False, timeout: float = 600, elevated: bool = True
+    ):
         """Run `cmdline` in the console session as Steam would launch `appid`:
         with SteamAppId/SteamGameId set and the registry marking it running until
         it exits. Returns a ConsoleTask (or, with `wait`, the ConsoleResult)."""
-        return self.console(steam_launch_cmdline(appid, cmdline), wait=wait, timeout=timeout)
+        return self.console(steam_launch_cmdline(appid, cmdline), wait=wait, timeout=timeout, elevated=elevated)
 
     # --- running things --------------------------------------------------
 

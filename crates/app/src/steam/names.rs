@@ -8,16 +8,37 @@ use super::vdf;
 
 /// The name of the Game `appid` in the Steam installation at `steam`, if Steam has one.
 pub fn game_name(steam: &Path, appid: u32) -> Option<String> {
-    for library in libraries(steam) {
-        let acf = library.join("steamapps").join(format!("appmanifest_{appid}.acf"));
-        if let Some(name) = std::fs::read_to_string(acf).ok().and_then(|t| vdf_value(&t, "name")) {
-            return Some(name);
-        }
+    manifest(steam, appid)
+        .and_then(|(_, acf)| vdf_value(&acf, "name"))
+        .or_else(|| shortcut(steam, appid).map(|s| s.name))
+}
+
+/// The Game's own folder: a store game's install folder, or the folder of a shortcut's executable.
+pub fn game_folder(steam: &Path, appid: u32) -> Option<PathBuf> {
+    if let Some((library, acf)) = manifest(steam, appid) {
+        return vdf_value(&acf, "installdir").map(|dir| library.join("steamapps").join("common").join(dir));
     }
+    let exe = shortcut(steam, appid)?.exe;
+    // Steam writes the path quoted, a Windows one with backslashes
+    let exe = exe.trim_matches('"');
+    let end = exe.rfind(['/', '\\'])?;
+    Some(PathBuf::from(&exe[..end])).filter(|folder| !folder.as_os_str().is_empty())
+}
+
+/// A store game's `appmanifest`, and the library it is in.
+fn manifest(steam: &Path, appid: u32) -> Option<(PathBuf, String)> {
+    libraries(steam).into_iter().find_map(|library| {
+        let acf = library.join("steamapps").join(format!("appmanifest_{appid}.acf"));
+        let text = std::fs::read_to_string(acf).ok()?;
+        Some((library, text))
+    })
+}
+
+fn shortcut(steam: &Path, appid: u32) -> Option<Shortcut> {
     let accounts = std::fs::read_dir(steam.join("userdata")).ok()?;
     accounts
         .filter_map(|a| std::fs::read(a.ok()?.path().join("config/shortcuts.vdf")).ok())
-        .find_map(|data| parse_shortcuts(&data).into_iter().find(|(id, _)| *id == appid).map(|(_, n)| n))
+        .find_map(|data| parse_shortcuts(&data).into_iter().find(|s| s.appid == appid))
 }
 
 /// The Steam installation and every other library `libraryfolders.vdf` names.
@@ -46,8 +67,17 @@ fn vdf_value(text: &str, key: &str) -> Option<String> {
     Some(value.to_owned())
 }
 
-/// The appids and names of the shortcuts in a `shortcuts.vdf`; nothing for a file that isn't one.
-pub fn parse_shortcuts(data: &[u8]) -> Vec<(u32, String)> {
+/// A non-Steam game the user added to Steam.
+#[derive(Debug, PartialEq)]
+pub struct Shortcut {
+    pub appid: u32,
+    pub name: String,
+    /// As Steam keeps it: the executable, usually in quotes.
+    pub exe: String,
+}
+
+/// The shortcuts in a `shortcuts.vdf`; nothing for a file that isn't one.
+pub fn parse_shortcuts(data: &[u8]) -> Vec<Shortcut> {
     let Some(root) = vdf::parse(data) else { return vec![] };
     let Some(shortcuts) =
         root.iter().find_map(|(k, v)| k.eq_ignore_ascii_case("shortcuts").then(|| v.tree()).flatten())
@@ -60,11 +90,13 @@ pub fn parse_shortcuts(data: &[u8]) -> Vec<(u32, String)> {
             let fields = entry.tree()?;
             let field = |name: &str| fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v);
             let name = field("appname")?.str()?.to_owned();
+            let exe = field("exe").and_then(|v| v.str()).unwrap_or_default().to_owned();
             let appid = match field("appid").and_then(|v| v.int()) {
                 Some(id) => normalize_appid(id.into()),
-                None => shortcut_appid(field("exe")?.str()?, &name),
+                None if exe.is_empty() => return None,
+                None => shortcut_appid(&exe, &name),
             };
-            Some((appid, name))
+            Some(Shortcut { appid, name, exe })
         })
         .collect()
 }
@@ -107,15 +139,13 @@ mod tests {
     #[test]
     fn a_shortcut_is_named_by_its_entry() {
         let found = parse_shortcuts(&shortcuts());
-        assert_eq!(found[0], (-1_975_771_390_i32 as u32, "My Game".to_string()));
+        assert_eq!((found[0].appid, found[0].name.as_str()), (-1_975_771_390_i32 as u32, "My Game"));
     }
 
     #[test]
     fn a_shortcut_without_a_stored_appid_gets_steams_one() {
-        assert_eq!(
-            parse_shortcuts(&shortcuts())[1],
-            (shortcut_appid("\"/games/old\"", "Older Entry"), "Older Entry".to_string())
-        );
+        let old = &parse_shortcuts(&shortcuts())[1];
+        assert_eq!((old.appid, old.name.as_str()), (shortcut_appid("\"/games/old\"", "Older Entry"), "Older Entry"));
     }
 
     #[test]
@@ -150,12 +180,15 @@ mod tests {
         .unwrap();
         fs::write(
             other.join("steamapps/appmanifest_42.acf"),
-            "\"AppState\"\n{\n\"appid\" \"42\"\n\"name\" \"The Game: \\\"II\\\"\"\n}\n",
+            "\"AppState\"\n{\n\"appid\" \"42\"\n\"name\" \"The Game: \\\"II\\\"\"\n\"installdir\" \"TheGame\"\n}\n",
         )
         .unwrap();
         fs::write(steam.join("userdata/123/config/shortcuts.vdf"), shortcuts()).unwrap();
         assert_eq!(game_name(&steam, 42).as_deref(), Some("The Game: \"II\""));
         assert_eq!(game_name(&steam, -1_975_771_390_i32 as u32).as_deref(), Some("My Game"));
         assert_eq!(game_name(&steam, 7), None);
+        assert_eq!(game_folder(&steam, 42), Some(other.join("steamapps/common/TheGame")));
+        assert_eq!(game_folder(&steam, -1_975_771_390_i32 as u32), Some(PathBuf::from("/games/my")));
+        assert_eq!(game_folder(&steam, 7), None);
     }
 }

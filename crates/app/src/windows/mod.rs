@@ -1,0 +1,25 @@
+//! What only Windows does: finding Games through Steam's registry key, and the worker that captures a Game
+//! window (Windows.Graphics.Capture) and what the PC plays (WASAPI loopback).
+
+mod audio_capture;
+mod capture;
+pub mod daemon;
+mod frames;
+mod muxer;
+mod procs;
+pub mod registry;
+mod window;
+pub mod worker;
+
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+
+/// The performance counter in microseconds: the clock WGC frames and WASAPI packets are stamped with.
+fn now_us() -> i64 {
+    let (mut count, mut frequency) = (0i64, 0i64);
+    // SAFETY: writes into the two integers; neither call fails since Windows XP
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut count);
+        let _ = QueryPerformanceFrequency(&mut frequency);
+    }
+    (i128::from(count) * 1_000_000 / i128::from(frequency.max(1))) as i64
+}

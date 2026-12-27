@@ -1225,6 +1225,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "time",
+ "windows",
 ]
 
 [[package]]

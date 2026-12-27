@@ -9,8 +9,8 @@ the Recording, pull Nightcap's root back and judge it (`checks.py`). Each run wr
 footage (`root/`), the logs and the analysis. Only the newest runs are kept (20 by default). Exits 1 if any
 check fails, 2 if the run couldn't start (another run holds the lock, bad arguments).
 
-The recorder is Nightcap on Linux and the stand-in (`nightcap-standin`) on Windows, where Nightcap doesn't
-exist yet (e2e/README.md, "Adding a recorder"); `--recorder standin` picks the stand-in on Linux too.
+The recorder is Nightcap; `--recorder standin` picks the stand-in (`nightcap-standin`) instead
+(e2e/README.md, "Adding a recorder").
 `--break drop-track:voice` or `--break drop-frames` breaks the stand-in on purpose, to see the checks catch it.
 """
 
@@ -35,7 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import checks, fakeapp, metrics, nightcap, standin
-from .checks import EXPECT, Evidence, Result
+from .checks import EXPECT, WINDOWS_STANDIN_EXPECT, Evidence, Result
 from .home import FAKE_GAME, FAKE_GAME32
 from .session import ROOT, Session
 
@@ -111,9 +111,7 @@ def prune(keep: int) -> None:
 
 def recorder_name(platform: str, asked: str | None, breaks: str | None) -> str:
     """Which recorder a platform's run tests."""
-    name = asked or ("nightcap" if platform == "linux" and not breaks else "standin")
-    if name == "nightcap" and platform != "linux":
-        raise ValueError(f"Nightcap for {platform} doesn't exist yet")
+    name = asked or ("standin" if breaks else "nightcap")
     if name == "nightcap" and breaks:
         raise ValueError("--break breaks the stand-in, not Nightcap")
     return name
@@ -265,8 +263,13 @@ def run_windows(r: Run) -> Evidence:
     from .vm import GUEST_DIR, STEAM_DIR, VM
 
     a = r.args
-    rec = standin.WindowsStandin(CACHE, fps=EXPECT["windows"].fps, breaks=a.breaks or "", expect_seconds=a.duration)
+    if recorder_name("windows", a.recorder, a.breaks) == "nightcap":
+        rec, expect = nightcap.WindowsNightcap(CACHE), EXPECT["windows"]
+    else:
+        expect = WINDOWS_STANDIN_EXPECT
+        rec = standin.WindowsStandin(CACHE, fps=expect.fps, breaks=a.breaks or "", expect_seconds=a.duration)
     r.recorder = rec
+    r.notes["tracks"] = sorted(rec.tracks)
     log("windows: cross-building fakeapp and the recorder")
     exe = fakeapp.build(fakeapp.WINDOWS)
     rec.provision()
@@ -276,10 +279,14 @@ def run_windows(r: Run) -> Evidence:
         r.vm = vm
         game_dir = f"{STEAM_DIR}\\steamapps\\common\\{FAKE_GAME.installdir}"
         inbox = f"{GUEST_DIR}\\in"
-        vm.ps(f"New-Item -ItemType Directory -Force '{inbox}', '{game_dir}' | Out-Null")
+        # The other apps run from outside the Steam library: they are not the game's
+        apps = f"{GUEST_DIR}\\apps"
+        vm.ps(f"New-Item -ItemType Directory -Force '{inbox}', '{game_dir}', '{apps}' | Out-Null")
         vm.put(exe, inbox)
-        vm.ps(f"Copy-Item '{inbox}\\fakeapp.exe' '{game_dir}\\fakeapp.exe'")
+        vm.ps(f"Copy-Item '{inbox}\\fakeapp.exe' '{game_dir}\\fakeapp.exe'\n"
+              f"Copy-Item '{inbox}\\fakeapp.exe' '{apps}\\fakeapp.exe'")  # fmt: skip
         r.app = app = f"{game_dir}\\fakeapp.exe"
+        other = f"{apps}\\fakeapp.exe"
         rec.deliver(vm, fast=a.fast)
         for prepare in hooks("prepare", "windows"):
             prepare(r)
@@ -287,14 +294,16 @@ def run_windows(r: Run) -> Evidence:
         rec.start(vm)
         rec.wait_ready()
         extra = a.duration + 120
-        bg = [vm.console(f'"{app}" --role voice --duration {extra}', wait=False),
-              vm.console(f'"{app}" --role other --duration {extra}', wait=False),
-              vm.console(f'"{app}" --role mic --device "CABLE Input" --duration {extra}', wait=False)]  # fmt: skip
+        bg = [
+            vm.console(f'"{other}" {role} --duration {extra}', wait=False, elevated=False)
+            for role in ("--role voice", "--role other", '--role mic --device "CABLE Input"')
+        ]
         frames = f"{GUEST_DIR}\\run\\frames.csv"
         log(f"windows: fake Steam launch of fakeapp for {a.duration} s")
         launched = datetime.now(UTC)
+        # as the desktop user, like a game Steam starts (and like Nightcap)
         task = vm.steam_launch(
-            APPID, f'"{app}" {" ".join(WINDOWS_GAME)} --duration {a.duration} --frame-log "{frames}"'
+            APPID, f'"{app}" {" ".join(WINDOWS_GAME)} --duration {a.duration} --frame-log "{frames}"', elevated=False
         )
         with _salvage(rec, logs / "recorder"):
             rec.wait_recording(60)
@@ -320,7 +329,7 @@ def run_windows(r: Run) -> Evidence:
         if res.rc != 0:
             r.notes["game_rc"] = res.rc
     return Evidence("windows", r.dir, r.dir / "root" if pointer else None, pointer, APPID, launched, exited,
-                    r.dir / "frames.csv", EXPECT["windows"], r.notes)  # fmt: skip
+                    r.dir / "frames.csv", expect, r.notes)  # fmt: skip
 
 
 # --- checks, hooks, the report ------------------------------------------------------------------------
