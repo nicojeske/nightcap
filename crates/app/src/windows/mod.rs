@@ -33,3 +33,11 @@ fn now_us() -> i64 {
     }
     (i128::from(count) * 1_000_000 / i128::from(frequency.max(1))) as i64
 }
+
+/// Makes this process see windows' sizes and places in real pixels on scaled screens. Fails, harmlessly,
+/// where the executable's manifest says so already.
+pub fn real_pixels() {
+    use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+    // SAFETY: a documented constant
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}

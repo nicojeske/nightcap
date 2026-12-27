@@ -72,6 +72,12 @@ pub fn comm(pid: u32) -> Option<String> {
     Some(fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end_matches('\n').to_string())
 }
 
+/// Whether a process was started with Nightcap's layer turned off (`NIGHTCAP_DISABLE=1`).
+pub fn opted_out(pid: u32) -> bool {
+    let env = fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+    env.split(|&b| b == 0).any(|v| v == b"NIGHTCAP_DISABLE=1")
+}
+
 /// The names of `root` and every process below it, by pid: a Game's processes are reaper's tree.
 pub fn tree(root: u32) -> HashMap<u32, String> {
     let Ok(dir) = fs::read_dir("/proc") else { return HashMap::new() };

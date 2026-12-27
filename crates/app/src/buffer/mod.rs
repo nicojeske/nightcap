@@ -190,22 +190,11 @@ impl Buffer {
         state.end = false;
     }
 
-    /// The running Recording is written: its worker has exited. The sweep left its manifest to the worker, so
-    /// one that trimmed after the worker's last write is put right here.
+    /// The running Recording is written: its worker has exited.
     pub fn recording_ended(&self) {
-        let mut cache = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
-        let (recordings, running) = self.scan(&mut cache);
-        {
-            let mut state = self.state();
-            state.running = None;
-            state.end = false;
-        }
-        let written = recordings.iter().find(|r| running.as_deref() == Some(r.folder().as_path()));
-        if let Some(recording) = written
-            && let Err(e) = store::repair(&recording.root, &recording.name)
-        {
-            log::warn!("can't repair {}: {e:#}", recording.name);
-        }
+        let mut state = self.state();
+        state.running = None;
+        state.end = false;
     }
 
     /// The running Recording has to end: the disk is full with nothing left to trim, or the root is gone.
@@ -216,7 +205,7 @@ impl Buffer {
     /// The folder of the running Recording: the Game's newest that started when it did.
     fn running_folder(&self, recordings: &[Recording]) -> Option<PathBuf> {
         let (appid, _, since) = self.state().running.clone()?;
-        let mine = recordings.iter().filter(|r| r.appid == appid && r.start >= since - 2);
+        let mine = recordings.iter().filter(|r| r.appid == appid && r.start >= since - 10);
         mine.max_by_key(|r| (r.start, r.name.clone())).map(Recording::folder)
     }
 
@@ -301,7 +290,20 @@ impl Buffer {
             return 0;
         }
         let mut cache = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
-        let (recordings, running) = self.scan(&mut cache);
+        let (mut recordings, running) = self.scan(&mut cache);
+        // the running one's manifest is its worker's, so a trim after the worker's last write is put right
+        // once the Recording is over
+        for recording in &mut recordings {
+            let folder = recording.folder();
+            if recording.manifest_is_behind() && running.as_deref() != Some(folder.as_path()) {
+                cache.remove(&folder);
+                if let Err(e) = store::repair(&recording.root, &recording.name) {
+                    log::warn!("can't repair {}: {e:#}", recording.name);
+                } else if let Some(repaired) = store::read(&recording.root, &recording.name) {
+                    *recording = repaired;
+                }
+            }
+        }
         let root = self.root();
         let free = (self.free)(&root);
         let disk = free.map(|free| Disk { free, floor: self.floor });
@@ -534,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn a_trim_after_the_workers_last_manifest_is_put_right_when_the_recording_ends() {
+    fn a_trim_after_the_workers_last_manifest_is_put_right_once_the_recording_is_over() {
         let f = Fixture::new();
         let made = make(&f.root(), 7, 0, 7500, 10);
         let buffer = f.open(seconds(6));
@@ -545,6 +547,7 @@ mod tests {
         // the worker has written its last manifest and is exiting
         buffer.sweep(&f.hub);
         buffer.recording_ended();
+        buffer.sweep(&f.hub);
         let mpd = std::fs::read_to_string(folder.join("session.mpd")).unwrap();
         assert!(mpd.contains("startNumber=\"2\""), "{mpd}");
         assert!(mpd.contains("mediaPresentationDuration=\"PT4.5S\""), "{mpd}");

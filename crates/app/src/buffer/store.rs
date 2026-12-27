@@ -33,11 +33,18 @@ pub struct Recording {
     pub chunks: BTreeMap<u32, (u8, u64)>,
     /// Where the footage ends, milliseconds from the Recording's start, as `session.mpd` says.
     end_ms: Option<u64>,
+    /// The first chunk `session.mpd` names.
+    start_number: Option<u32>,
 }
 
 impl Recording {
     pub fn folder(&self) -> PathBuf {
         self.root.join("video").join(&self.name)
+    }
+
+    /// `session.mpd` still names chunks that are gone.
+    pub fn manifest_is_behind(&self) -> bool {
+        self.start_number.zip(self.chunks.keys().next()).is_some_and(|(named, &first)| named < first)
     }
 
     /// The segments in order, oldest first. Of the running Recording only those all six streams have
@@ -92,8 +99,9 @@ pub fn read(root: &Path, name: &str) -> Option<Recording> {
         }
     }
     let manifest = fs::read_to_string(folder.join("session.mpd")).ok().and_then(|m| Manifest::parse(&m));
+    let start_number = manifest.as_ref().map(|m| m.start_number);
     let end_ms = manifest.map(|m| u64::from(m.start_number.max(1) - 1) * CHUNK_MS + m.duration_ms);
-    Some(Recording { root: root.into(), name: name.into(), appid, game, start, chunks, end_ms })
+    Some(Recording { root: root.into(), name: name.into(), appid, game, start, chunks, end_ms, start_number })
 }
 
 /// When the folder last changed: the same means the same chunks.

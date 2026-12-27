@@ -33,6 +33,10 @@ class FakeGame:
 
 FAKE_GAME = FakeGame(4000001, "Nightcap Fake Game", "NightcapFakeGame")
 FAKE_GAME32 = FakeGame(4000002, "Nightcap Fake Game 32", "NightcapFakeGame32")
+# The Games of the checks that run their own after the run's Recording (features/game_window.py)
+SCENARIO_GAME = FakeGame(4000003, "Nightcap Window Game", "NightcapWindowGame")
+SECOND_GAME = FakeGame(4000004, "Nightcap Second Game", "NightcapSecondGame")
+FAKE_GAMES = [FAKE_GAME, FAKE_GAME32, SCENARIO_GAME, SECOND_GAME]
 
 
 # A disk of its own that is nearly full: just over Nightcap's floor of 10 GB free (features/buffer.py).
