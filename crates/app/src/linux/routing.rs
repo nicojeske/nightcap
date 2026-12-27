@@ -227,6 +227,13 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_of_nightcaps_played_by_another_program_is_on_no_track() {
+        let node = props(&[("application.name", OWN_APP)]);
+        let client = props(&[("application.name", "pw-play")]);
+        assert_eq!(track_of(&node, &client, &processes(), &apps()), None);
+    }
+
+    #[test]
     fn the_games_processes_are_the_game_track() {
         let by_pid = [("application.process.id", "101"), ("application.process.binary", "wine64-preloader")];
         assert_eq!(track(&by_pid), Some(Track::Game));

@@ -3,7 +3,10 @@ achievement Markers from faked stats files, in the Recording's timeline; and Nig
 
 The fake Steam gets the user's `MarkerKey`, an achievement schema and a stats file. During the run the check
 presses the Marker and unlocks an achievement, plus one from before the Recording. Two minutes after the Game
-exited it presses again (ignored) and writes an unlock that happened during the Recording."""
+exited it presses again (ignored) and writes an unlock that happened during the Recording.
+
+This module's name sorts first on purpose: its `after` hook has to run before the ones that restart Nightcap
+(`layer`), which would forget the Recording that can still get a Marker."""
 
 from __future__ import annotations
 
