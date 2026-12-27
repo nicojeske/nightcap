@@ -307,7 +307,9 @@ def _sound(ev: Evidence, snapshot: str, label: str) -> list[str]:
     judges = {c.name: c.judge for c in CHECKS if c.judge.__module__ == checks.__name__}
     problems = []
     for rec in recordings(Path(snapshot)):
-        mine = replace(ev, root=Path(snapshot), dir=ev.dir / "buffer" / f"{label}-{rec.appid}", appid=rec.appid)
+        mine = replace(ev, root=Path(snapshot), dir=ev.dir / "buffer" / f"{label}-{rec.path.name}", appid=rec.appid)
+        # this one of the Game's Recordings (ev.recording is None where there are two)
+        mine.__dict__["recording"] = rec
         for name in ("recording.layout", "recording.codecs"):
             result = judges[name](mine)
             if result.status != "pass":
