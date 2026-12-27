@@ -79,6 +79,9 @@ impl Hub {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
                 *self.marker_command.lock().unwrap_or_else(PoisonError::into_inner) = Some(now.as_millis() as u64);
                 self.marker();
+                if let Some(hotkeys) = self.hotkeys() {
+                    hotkeys.command_received();
+                }
                 Reply::Done
             }
             Request::InstallUpdate => {

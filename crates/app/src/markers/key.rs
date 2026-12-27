@@ -96,7 +96,13 @@ impl Hotkeys {
     fn load(&self) -> settings::MarkerSettings {
         settings::load_marker(&self.settings).unwrap_or_else(|e| {
             log::warn!("{e:#}");
-            settings::MarkerSettings { hotkey: None, sound: true, confirmed: false, from_steam: false }
+            settings::MarkerSettings {
+                hotkey: None,
+                sound: true,
+                confirmed: false,
+                from_steam: false,
+                command_seen: false,
+            }
         })
     }
 
@@ -172,6 +178,14 @@ impl Hotkeys {
         result
     }
 
+    /// `nightcap marker` came in: on a desktop that binds it itself, its shortcut is set up.
+    pub fn command_received(&self) {
+        if self.binder.kind() == Kind::Command && !self.load().command_seen {
+            self.save(settings::save_marker_command_seen(&self.settings));
+            self.look();
+        }
+    }
+
     pub fn sound(&self) -> bool {
         self.load().sound
     }
@@ -202,16 +216,29 @@ impl Hotkeys {
 
     /// Raises or clears "Marker hotkey not set", and tells the window.
     fn look(&self) {
-        // a desktop's own shortcut can't be seen from here
         let kind = self.binder.kind();
-        if kind == Kind::Command || self.binder.bound().is_some() {
+        // a desktop's own shortcut can't be seen from here, only that the command has come in
+        let set = match kind {
+            Kind::Command => self.load().command_seen,
+            Kind::Portal | Kind::Windows => self.binder.bound().is_some(),
+        };
+        if set {
             self.hub.clear(UNSET);
         } else {
-            let how = match kind {
-                Kind::Portal => "Confirm one with your desktop",
-                _ => "Set one",
+            let body = match kind {
+                Kind::Command => format!(
+                    "This desktop can't give Nightcap a hotkey. Add a shortcut in its settings that runs {}; this \
+                     goes once Nightcap has received it.",
+                    self.command
+                ),
+                Kind::Portal => format!(
+                    "No key sets a Marker yet. Confirm one with your desktop under Marker hotkey, or run {}.",
+                    self.command
+                ),
+                Kind::Windows => {
+                    format!("No key sets a Marker yet. Set one under Marker hotkey, or run {}.", self.command)
+                }
             };
-            let body = format!("No key sets a Marker yet. {how} under Marker hotkey, or run {}.", self.command);
             let mut warning = Warning::new(UNSET, Section::Marker, "Marker hotkey not set", body).quiet();
             warning.action = Some(Action { label: "Marker hotkey".into(), section: Section::Marker });
             self.hub.raise(warning);
@@ -280,6 +307,10 @@ mod tests {
             hotkeys
         }
 
+        fn body(&self) -> String {
+            self.hub.status().warnings.into_iter().find(|w| w.id == UNSET).map(|w| w.body).unwrap_or_default()
+        }
+
         fn warned(&self) -> bool {
             self.hub.status().warnings.iter().any(|w| w.id == UNSET && w.quiet)
         }
@@ -346,9 +377,17 @@ mod tests {
     }
 
     #[test]
-    fn without_a_portal_nothing_is_nagged_about() {
+    fn without_a_portal_the_hotkey_is_not_set_until_the_command_has_come_in() {
         let setup = Setup::new(Some("KEY_F9"));
-        setup.start(Fake { kind: Some(Kind::Command), ..Fake::default() });
+        let command = || Fake { kind: Some(Kind::Command), ..Fake::default() };
+        let hotkeys = setup.start(command());
+        assert!(setup.warned());
+        assert!(setup.body().contains("nightcap marker"));
+        hotkeys.command_received();
+        assert!(!setup.warned());
+        // the desktop's shortcut stays when Nightcap starts again
+        setup.hub.clear(UNSET);
+        setup.start(command());
         assert!(!setup.warned());
     }
 }
