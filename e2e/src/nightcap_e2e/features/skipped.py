@@ -18,17 +18,15 @@ import traceback
 from pathlib import Path
 
 from ..checks import Evidence, Result, check, fail, ok, skip
-from ..home import ACCOUNT, STEAM, FakeGame, acf, localconfig
+from ..home import ACCOUNT, SKIPPABLE_GAME, SKIPPED_GAME, STEAM, FakeGame, acf, localconfig
 from ..recording import probe
 
-SKIPPED = FakeGame(4000003, "Nightcap Skipped Game", "NightcapSkippedGame")
-SKIPPABLE = FakeGame(4000004, "Nightcap Skippable Game", "NightcapSkippableGame")
 WARNING = "Steam recording is still on"
 SKIPPED_S = 12
 SKIPPABLE_S = 30
 SKIP_AFTER_S = 6  # into the Recording
 ENDS_WITHIN_S = 5
-SETTINGS = json.dumps({"skipped_games": [SKIPPED.appid]}, indent=2) + "\n"
+SETTINGS = json.dumps({"skipped_games": [SKIPPED_GAME.appid]}, indent=2) + "\n"
 CONNECTED = "a layer connected"
 
 
@@ -39,7 +37,7 @@ def _prepare(r) -> None:
     if r.platform == "linux":
         home = r.session.home
         steam = home / STEAM
-        for game in (SKIPPED, SKIPPABLE):
+        for game in (SKIPPED_GAME, SKIPPABLE_GAME):
             (steam / f"steamapps/appmanifest_{game.appid}.acf").write_text(acf(game))
             folder = steam / "steamapps/common" / game.installdir
             folder.mkdir(parents=True)
@@ -54,11 +52,13 @@ def _prepare(r) -> None:
     from ..nightcap import GUEST_ROAMING
     from ..vm import GUEST_DIR, STEAM_DIR, ps_quote, write_files_script
 
-    files = {rf"{STEAM_DIR}\steamapps\appmanifest_{g.appid}.acf": acf(g).encode() for g in (SKIPPED, SKIPPABLE)}
+    files = {
+        rf"{STEAM_DIR}\steamapps\appmanifest_{g.appid}.acf": acf(g).encode() for g in (SKIPPED_GAME, SKIPPABLE_GAME)
+    }
     files[rf"{STEAM_DIR}\{config.replace('/', chr(92))}"] = localconfig("1").encode()
     files[rf"{GUEST_ROAMING}\Nightcap\settings.json"] = SETTINGS.encode()
     script = write_files_script(files)
-    for game in (SKIPPED, SKIPPABLE):
+    for game in (SKIPPED_GAME, SKIPPABLE_GAME):
         folder = rf"{STEAM_DIR}\steamapps\common\{game.installdir}"
         script += f"\nNew-Item -ItemType Directory -Force {ps_quote(folder)} | Out-Null"
         script += f"\nCopy-Item '{GUEST_DIR}\\apps\\fakeapp.exe' {ps_quote(folder + chr(92) + 'fakeapp.exe')}"
@@ -135,7 +135,7 @@ def _connections(r) -> int | None:
 def _run_skipped(r) -> dict:
     before = _connections(r)
     statuses: list[dict] = []
-    _Launch(r, SKIPPED, SKIPPED_S).watch(statuses)
+    _Launch(r, SKIPPED_GAME, SKIPPED_S).watch(statuses)
     after = _connections(r)
     return {
         "answered": sum(1 for s in statuses if s),
@@ -146,7 +146,7 @@ def _run_skipped(r) -> dict:
 
 def _run_skippable(r) -> dict:
     before = _connections(r)
-    launch = _Launch(r, SKIPPABLE, SKIPPABLE_S)
+    launch = _Launch(r, SKIPPABLE_GAME, SKIPPABLE_S)
     r.recorder.wait_recording(60)
     time.sleep(SKIP_AFTER_S)
     seen: dict = {"said": r.recorder.skip()}
@@ -199,7 +199,7 @@ def skipped_game(ev: Evidence) -> Result:
         return skip("only Nightcap skips Games")
     if "error" in seen:
         return fail(seen["error"])
-    folders = [r.path.name for r in ev.all_recordings if r.appid == SKIPPED.appid]
+    folders = [r.path.name for r in ev.all_recordings if r.appid == SKIPPED_GAME.appid]
     if not seen["answered"]:
         return fail("Nightcap never answered while the game ran", **seen)
     if seen["recorded"] or folders:
@@ -217,12 +217,12 @@ def skip_running(ev: Evidence) -> Result:
         return skip("only Nightcap skips Games")
     if "error" in seen:
         return fail(seen["error"])
-    mine = [r for r in ev.all_recordings if r.appid == SKIPPABLE.appid]
+    mine = [r for r in ev.all_recordings if r.appid == SKIPPABLE_GAME.appid]
     if len(mine) != 1:
         return fail(f"{len(mine)} Recordings of the skipped game, want 1 that stays", **seen)
-    seconds = probe(mine[0].stream_file(0, ev.analysis / str(SKIPPABLE.appid)))["format_duration"]
+    seconds = probe(mine[0].stream_file(0, ev.analysis / str(SKIPPABLE_GAME.appid)))["format_duration"]
     seen = {**seen, "footage_s": round(seconds, 1)}
-    if SKIPPABLE.name not in seen["said"]:
+    if SKIPPABLE_GAME.name not in seen["said"]:
         return fail(f"nightcap skip said {seen['said']!r}", **seen)
     if seen["ended_after_s"] > ENDS_WITHIN_S or not seen["game_still_running"]:
         return fail(f"the Recording ended {seen['ended_after_s']} s after the skip", **seen)
