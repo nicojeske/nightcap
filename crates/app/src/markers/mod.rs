@@ -283,7 +283,7 @@ mod tests {
         let start = OffsetDateTime::from(at(start));
         let folder = root.join("video").join(folder_name(APPID, start));
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("nightcap.json"), Info::new("0.1.0", APPID, "G", start).to_json()).unwrap();
+        std::fs::write(folder.join("nightcap.json"), Info::new("0.1.0", APPID, "G", start, 1).to_json()).unwrap();
         folder
     }
 
