@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
+# The check functions are called through check().
+# shellcheck disable=SC2329
 # Checks what releasing needs (docs/releasing.md) and changes nothing. Needs gh (logged in as nicojeske).
 #   scripts/check-release-setup
 set -uo pipefail
-# the check functions are called through check()
-# shellcheck disable=SC2329
 cd "$(dirname "$0")/.." || exit
 repo=nicojeske/nightcap
 forgejo=https://git.nicojeske.de/api/v1/repos/$repo
