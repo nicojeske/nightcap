@@ -14,7 +14,7 @@ steps:
   # Downloads every crate once, for both targets; the cargo steps after it run --frozen,
   # so parallel steps never write the shared CARGO_HOME at the same time.
   - name: fetch
-    image: &image git.nicojeske.de/nicojeske/nightcap-ci:2026.12.20@sha256:4cfc8f7b0b731d4e4d68960d4447d41d2d7872d3a44f605bedb6ad62c64b1996
+    image: &image git.nicojeske.de/nicojeske/nightcap-ci:2026.12.27@sha256:cea36c8babd9bcf851c83d1ca1712ec4f304eb6b9d0f49bb34ce18a51907b64f
     environment: &cargo
       # On the shared workspace volume, so the crate cache survives between steps.
       CARGO_HOME: /woodpecker/cargo-home
@@ -66,6 +66,7 @@ steps:
     environment:
       CARGO_HOME: /woodpecker/cargo-home
       CARGO_TARGET_DIR: target/windows
+      FFMPEG_DIR: /opt/ffmpeg/win64
     commands:
       - cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu --frozen -- -D warnings
       - cargo build --workspace --target x86_64-pc-windows-gnu --frozen
