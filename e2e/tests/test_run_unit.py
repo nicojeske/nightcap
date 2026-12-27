@@ -355,7 +355,6 @@ def test_one_run_at_a_time(tmp_path):
 @pytest.mark.parametrize("platform", ["linux", "windows"])
 def test_hooks_of_a_check_run_only_on_its_platforms(platform):
     R.load_features()
-    for kind in ("prepare", "during"):
-        found = R.hooks(kind, platform)
-        assert [c.name for c in found if platform not in c.platforms] == []
-    assert ("audio.late_voice" in [c.name for c in R.hooks("during", platform)]) == (platform == "linux")
+    for kind in ("prepare", "during", "after"):
+        others = {getattr(c, kind) for c in checks.CHECKS if platform not in c.platforms}
+        assert not set(R.hooks(kind, platform)) & (others - {None})

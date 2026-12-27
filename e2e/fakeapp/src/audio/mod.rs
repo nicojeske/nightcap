@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 
 use crate::contract::{self, CONTRACT, Role};
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "audio"))]
 mod pulse;
 #[cfg(windows)]
 mod wasapi;
@@ -23,16 +23,22 @@ pub trait Sink {
     fn latency(&mut self) -> Result<Duration>;
 }
 
+// WASAPI has no client name (the process name is it), and a silent build opens nothing
+#[cfg_attr(any(windows, not(feature = "audio")), allow(dead_code))]
 pub struct Stream<'a> {
-    #[cfg_attr(windows, allow(dead_code))] // WASAPI has no client name; the process name is it
     pub app: &'a str,
     pub stream: &'a str,
     pub device: Option<&'a str>,
 }
 
 pub fn open(s: &Stream) -> Result<Box<dyn Sink>> {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "audio"))]
     return Ok(Box::new(pulse::Pulse::open(s)?));
+    #[cfg(all(target_os = "linux", not(feature = "audio")))]
+    {
+        let _ = s;
+        anyhow::bail!("this build plays no sound: run it with --no-audio")
+    }
     #[cfg(windows)]
     return Ok(Box::new(wasapi::Wasapi::open(s)?));
 }

@@ -10,6 +10,8 @@ fakeapp frame --frame N [--time-ms T] [--size WxH] --out f.pgm   # one game fram
 fakeapp tone --role R --seconds S --out f.wav           # a role's tone from t = 0 (feeds a virtual mic)
 ```
 
+The `audio` feature (on by default) plays the tones. `--no-default-features` builds a fakeapp that only draws and needs no PulseAudio library, for the 32-bit Game (`--target i686-unknown-linux-gnu`); it runs with `--no-audio` only.
+
 Build with `cargo build --release -p fakeapp` (Linux) or `--target x86_64-pc-windows-gnu` (Windows, cross-built with mingw). From Python, `nightcap_e2e.fakeapp.build(target)` does it.
 
 ## The roles
