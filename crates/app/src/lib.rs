@@ -5,11 +5,14 @@ pub mod audio;
 pub mod config;
 pub mod devices;
 pub mod encode;
+pub mod feedback;
+pub mod hotkey;
 pub mod hub;
 pub mod ipc;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod logfile;
+pub mod markers;
 pub mod recording;
 pub mod settings;
 pub mod shell;

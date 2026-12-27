@@ -32,11 +32,22 @@ pub struct Warning {
     /// One paragraph: why.
     pub body: String,
     pub action: Option<Action>,
+    /// Only a dot on its section and a line in the tray's menu: no amber icon, no notification.
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 impl Warning {
     pub fn new(id: &str, section: Section, title: impl Into<String>, body: impl Into<String>) -> Warning {
-        Warning { id: id.into(), section, title: title.into(), body: body.into(), action: None }
+        Warning { id: id.into(), section, title: title.into(), body: body.into(), action: None, quiet: false }
+    }
+}
+
+impl Warning {
+    /// Something left to do rather than something wrong.
+    pub fn quiet(mut self) -> Warning {
+        self.quiet = true;
+        self
     }
 }
 

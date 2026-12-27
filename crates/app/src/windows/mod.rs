@@ -5,6 +5,7 @@ mod audio_capture;
 mod capture;
 pub mod daemon;
 mod frames;
+pub mod hotkey;
 mod procs;
 pub mod registry;
 mod window;

@@ -4,14 +4,19 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, SystemTime};
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 use nightcap::config::Paths;
 use nightcap::hub::Hub;
 use nightcap::ipc::{self, Endpoint, Reply, Request, Server};
 #[cfg(target_os = "linux")]
 use nightcap::linux::daemon;
+use nightcap::markers::Markers;
+#[cfg(target_os = "linux")]
+use nightcap::markers::key::Binder;
+use nightcap::markers::key::Hotkeys;
 #[cfg(windows)]
 use nightcap::windows::daemon;
 use nightcap::{logfile, shell};
@@ -32,6 +37,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Set a Marker in the running Recording (for a shortcut of your desktop)
+    Marker,
     /// Finish the Recording and quit
     Quit,
     /// Record one Game run (the main process starts this)
@@ -101,6 +108,10 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Some(Command::Marker) => {
+            ipc::send(&Endpoint::of_this_user()?, Request::Marker)?;
+            Ok(())
+        }
         Some(Command::Quit) => {
             ipc::send(&Endpoint::of_this_user()?, Request::Quit)?;
             Ok(())
@@ -125,6 +136,7 @@ fn main_process() -> Result<()> {
     let files =
         shell::Files { settings: paths.settings.clone(), root: paths.root.clone(), log: logfile::this_users()? };
     let hub = Arc::new(Hub::default());
+    set_up_markers(&hub, &paths)?;
     // everything a Game needs is in place before `status` is answered
     let recorder = daemon::prepare(paths)?;
     let serving = hub.clone();
@@ -132,11 +144,59 @@ fn main_process() -> Result<()> {
     shell::run(hub, files, move |hub| recorder.run(hub))
 }
 
+/// Markers go into the running Recording, from `nightcap marker`, the Marker hotkey and Steam's achievements.
+fn set_up_markers(hub: &Arc<Hub>, paths: &Paths) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let language = {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        Box::new(move || nightcap::steam::user::language(&home))
+    };
+    #[cfg(windows)]
+    let language = Box::new(nightcap::windows::registry::language);
+    let markers = Arc::new(Markers::following(paths.root.clone(), paths.steam_root.clone(), language));
+    hub.set_markers(markers.clone());
+    thread::Builder::new().name("achievements".into()).spawn(move || {
+        loop {
+            markers.poll(SystemTime::now());
+            thread::sleep(Duration::from_secs(1));
+        }
+    })?;
+
+    // an AppImage's own binary is in a temporary mount
+    let exe = match std::env::var_os("APPIMAGE") {
+        Some(image) => PathBuf::from(image),
+        None => std::env::current_exe().context("finding Nightcap's own binary")?,
+    };
+    let command = format!("\"{}\" marker", exe.display());
+    let (hub, paths) = (hub.clone(), (paths.settings.clone(), paths.steam_root.clone(), paths.data_home.clone()));
+    // the portal may take a while to answer: Nightcap doesn't wait for it
+    thread::Builder::new().name("marker-hotkey".into()).spawn(move || {
+        let (settings, steam, data_home) = paths;
+        #[cfg(target_os = "linux")]
+        let binder: Box<dyn Binder> = match nightcap::linux::portal::binder(hub.clone(), &data_home, &exe) {
+            Ok(portal) => Box::new(portal),
+            Err(e) => {
+                log::info!("no shortcut portal, the desktop's own shortcuts have to do: {e:#}");
+                Box::new(nightcap::markers::key::Command)
+            }
+        };
+        #[cfg(windows)]
+        let binder = {
+            let _ = (data_home, exe);
+            nightcap::windows::hotkey::binder(hub.clone())
+        };
+        let hotkeys = Hotkeys::new(settings, hub.clone(), binder, command);
+        hotkeys.start(steam.as_deref());
+        hub.set_hotkeys(hotkeys);
+        hub.changed();
+    })?;
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn worker(root: PathBuf, appid: u32, game: String, gpu: &str, reaper: u32) -> Result<()> {
     use std::os::fd::{FromRawFd, OwnedFd};
 
-    use anyhow::Context as _;
     use nightcap::linux::{daemon::WORKER_SOCKET, worker};
 
     let mut uuid = [0; 16];

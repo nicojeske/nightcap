@@ -98,9 +98,45 @@ pub fn iso_duration(ms: u64) -> String {
     out
 }
 
+/// Where the footage a `session.mpd` of ours describes ends, in milliseconds since the Recording's start.
+pub fn footage_end_ms(manifest: &str) -> Option<u64> {
+    let value = |after: &str| {
+        let rest = &manifest[manifest.find(after)? + after.len()..];
+        parse_duration(&rest[..rest.find('"')?])
+    };
+    Some(value("<Period id=\"0\" start=\"")? + value("mediaPresentationDuration=\"")?)
+}
+
+fn parse_duration(text: &str) -> Option<u64> {
+    let mut rest = text.strip_prefix("PT")?;
+    let mut ms = 0.0;
+    for (unit, scale) in [('H', 3_600_000.0), ('M', 60_000.0), ('S', 1000.0)] {
+        if let Some((number, after)) = rest.split_once(unit) {
+            ms += number.parse::<f64>().ok()? * scale;
+            rest = after;
+        }
+    }
+    rest.is_empty().then_some(ms.round() as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_footages_end_is_read_back_from_the_manifest() {
+        let video = VideoRepresentation { codecs: String::new(), bandwidth: 1, width: 1, height: 1 };
+        for (start_number, duration_ms) in [(1, 5500), (2, 2500), (1, 4_742_253)] {
+            let manifest = Manifest {
+                start_number,
+                duration_ms,
+                video: VideoRepresentation { codecs: video.codecs.clone(), ..video },
+            };
+            let expected = u64::from(start_number - 1) * CHUNK_MS + duration_ms;
+            assert_eq!(footage_end_ms(&manifest.render()), Some(expected));
+        }
+        assert_eq!(footage_end_ms("<MPD/>"), None);
+    }
     use crate::recording::test_contract::example;
 
     /// XML compared as XML for our purposes: whitespace between tags doesn't matter.

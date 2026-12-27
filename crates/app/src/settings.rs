@@ -5,6 +5,9 @@
 //! - `steam_root`: the Steam installation.
 //! - `voice_apps`: names of the voice-chat programs, for the Voice Track. Absent: Discord, TeamSpeak,
 //!   Mumble.
+//! - `marker_hotkey`: the Marker hotkey (`Ctrl+F11`, `PAD_MINUS`), or null for none. Absent: not set up yet.
+//! - `marker_sound`: whether a Marker makes a sound. Absent: true.
+//! - `marker_confirmed`: Linux: the hotkey was confirmed in the desktop's portal dialog.
 //! - `mic`: the microphone for the Mic Track, as the sound system names the device (PipeWire's
 //!   `node.name`). Absent or null: the system's default.
 //!
@@ -25,14 +28,61 @@ pub fn load_audio(path: &Path) -> Result<AudioSettings> {
 
 /// Puts `audio` into the file at `path`, keeping its other settings.
 pub fn save_audio(path: &Path, audio: &AudioSettings) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("voice_apps".into(), audio.voice_apps.clone().into());
+        match &audio.mic {
+            Some(mic) => settings.insert("mic".into(), mic.clone().into()),
+            None => settings.remove("mic"),
+        };
+    })
+}
+
+/// The Marker hotkey's settings.
+#[derive(Debug, PartialEq)]
+pub struct MarkerSettings {
+    /// None: not set up yet. `Some(None)`: no hotkey.
+    pub hotkey: Option<Option<String>>,
+    pub sound: bool,
+    pub confirmed: bool,
+}
+
+pub fn load_marker(path: &Path) -> Result<MarkerSettings> {
+    let settings = read(path)?;
+    let flag = |key: &str, default| settings.get(key).and_then(Value::as_bool).unwrap_or(default);
+    Ok(MarkerSettings {
+        hotkey: settings.get("marker_hotkey").map(|v| v.as_str().map(str::to_owned)),
+        sound: flag("marker_sound", true),
+        confirmed: flag("marker_confirmed", false),
+    })
+}
+
+pub fn save_marker_hotkey(path: &Path, hotkey: Option<&str>) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("marker_hotkey".into(), hotkey.into());
+    })
+}
+
+pub fn save_marker_sound(path: &Path, sound: bool) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("marker_sound".into(), sound.into());
+    })
+}
+
+pub fn save_marker_confirmed(path: &Path, confirmed: bool) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("marker_confirmed".into(), confirmed.into());
+    })
+}
+
+fn read(path: &Path) -> Result<Map<String, Value>> {
     let text = read_or_empty(path)?;
-    let mut settings: Map<String, Value> =
-        serde_json::from_str(&text).with_context(|| format!("the settings file {}", path.display()))?;
-    settings.insert("voice_apps".into(), audio.voice_apps.clone().into());
-    match &audio.mic {
-        Some(mic) => settings.insert("mic".into(), mic.clone().into()),
-        None => settings.remove("mic"),
-    };
+    serde_json::from_str(&text).with_context(|| format!("the settings file {}", path.display()))
+}
+
+/// Changes the settings file at `path`, keeping what `with` leaves alone.
+fn change(path: &Path, with: impl FnOnce(&mut Map<String, Value>)) -> Result<()> {
+    let mut settings = read(path)?;
+    with(&mut settings);
     let dir = path.parent().context("the settings file has no folder")?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     write_atomically(path, format!("{}\n", serde_json::to_string_pretty(&settings)?))
@@ -41,6 +91,23 @@ pub fn save_audio(path: &Path, audio: &AudioSettings) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_marker_settings_keep_apart_no_hotkey_and_not_set_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let fresh = load_marker(&path).unwrap();
+        assert_eq!(fresh, MarkerSettings { hotkey: None, sound: true, confirmed: false });
+        std::fs::write(&path, r#"{"root": "/r"}"#).unwrap();
+        save_marker_hotkey(&path, None).unwrap();
+        assert_eq!(load_marker(&path).unwrap().hotkey, Some(None));
+        save_marker_hotkey(&path, Some("F9")).unwrap();
+        save_marker_sound(&path, false).unwrap();
+        save_marker_confirmed(&path, true).unwrap();
+        let saved = load_marker(&path).unwrap();
+        assert_eq!(saved, MarkerSettings { hotkey: Some(Some("F9".into())), sound: false, confirmed: true });
+        assert!(std::fs::read_to_string(&path).unwrap().contains("\"root\""));
+    }
 
     #[test]
     fn without_a_file_the_defaults_apply() {

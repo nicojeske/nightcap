@@ -26,7 +26,8 @@ pub trait Processes {
 /// it is Nightcap's own.
 pub fn track_of(node: &Props, client: &Props, processes: &impl Processes, voice_apps: &[String]) -> Option<Track> {
     let get = |key: &str| client.get(key).or_else(|| node.get(key)).map(String::as_str);
-    if get("application.name") == Some(OWN_APP) {
+    // a sound of ours may be played by another program, which names only its stream Nightcap
+    if [node, client].iter().any(|p| p.get("application.name").is_some_and(|name| name == OWN_APP)) {
         return None;
     }
     let binary = get("application.process.binary");
