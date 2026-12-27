@@ -210,49 +210,18 @@ impl Gpu {
             resource: null_mut(),
             frames: null_mut(),
         };
-        let attributes = [
-            EGL_WIDTH,
-            width as isize,
-            EGL_HEIGHT,
-            height as isize,
-            EGL_LINUX_DRM_FOURCC_EXT,
-            texture.fourcc as isize,
-            EGL_DMA_BUF_PLANE0_FD_EXT,
-            fd as isize,
-            EGL_DMA_BUF_PLANE0_OFFSET_EXT,
-            texture.offset as isize,
-            EGL_DMA_BUF_PLANE0_PITCH_EXT,
-            texture.stride as isize,
-            EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,
-            (texture.modifier & 0xffff_ffff) as isize,
-            EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,
-            (texture.modifier >> 32) as isize,
-            EGL_NONE,
-        ];
         // SAFETY: the GL context is current on this thread; the objects are freed by Image's drop
         unsafe {
-            image.egl_image =
-                (self.egl.create_image)(self.display, null(), EGL_LINUX_DMA_BUF_EXT, null(), attributes.as_ptr());
-            if image.egl_image.is_null() {
-                bail!("EGL can't import the game's image");
-            }
-            (self.gl.gen_textures)(2, image.textures.as_mut_ptr());
-            let [source, plain] = image.textures;
-            (self.gl.bind_texture)(GL_TEXTURE_2D, source);
-            (self.gl.image_target_texture)(GL_TEXTURE_2D, image.egl_image);
+            (self.gl.gen_textures)(1, &mut image.textures[1]);
+            (self.gl.gen_framebuffers)(2, image.framebuffers.as_mut_ptr());
+            let plain = image.textures[1];
             (self.gl.bind_texture)(GL_TEXTURE_2D, plain);
             (self.gl.tex_image)(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, null());
-            (self.gl.gen_framebuffers)(2, image.framebuffers.as_mut_ptr());
-            let [read, draw] = image.framebuffers;
-            (self.gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, read);
-            (self.gl.framebuffer_texture)(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source, 0);
+            let draw = image.framebuffers[1];
             (self.gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, draw);
             (self.gl.framebuffer_texture)(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, plain, 0);
-            let error = (self.gl.get_error)();
-            if error != 0 {
-                bail!("GL can't use the game's image (error {error:#x})");
-            }
         }
+        image.bind_source(texture, fd)?;
         self.with_cuda(|| {
             // SAFETY: a plain 2D texture of this context
             let r = unsafe {
@@ -348,6 +317,63 @@ impl Image<'_> {
     /// The `AVHWFramesContext` the encoder takes frames from.
     pub fn frames_context(&self) -> *mut ffi::AVBufferRef {
         self.frames
+    }
+
+    /// Replaces the shared image with another of the same size (the game made its swapchain anew). The last
+    /// taken content stays.
+    pub fn replace(&mut self, texture: &Msg, fd: i32) -> Result<()> {
+        // SAFETY: our texture and image; zero names and null handles are ignored
+        unsafe {
+            (self.gpu.gl.delete_textures)(1, &self.textures[0]);
+            if !self.egl_image.is_null() {
+                (self.gpu.egl.destroy_image)(self.gpu.display, self.egl_image);
+                self.egl_image = null_mut();
+            }
+        }
+        self.bind_source(texture, fd)
+    }
+
+    /// Imports the dmabuf as the texture `take` reads.
+    fn bind_source(&mut self, texture: &Msg, fd: i32) -> Result<()> {
+        let gpu = self.gpu;
+        let attributes = [
+            EGL_WIDTH,
+            texture.width as isize,
+            EGL_HEIGHT,
+            texture.height as isize,
+            EGL_LINUX_DRM_FOURCC_EXT,
+            texture.fourcc as isize,
+            EGL_DMA_BUF_PLANE0_FD_EXT,
+            fd as isize,
+            EGL_DMA_BUF_PLANE0_OFFSET_EXT,
+            texture.offset as isize,
+            EGL_DMA_BUF_PLANE0_PITCH_EXT,
+            texture.stride as isize,
+            EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,
+            (texture.modifier & 0xffff_ffff) as isize,
+            EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,
+            (texture.modifier >> 32) as isize,
+            EGL_NONE,
+        ];
+        // SAFETY: the GL context is current on this thread; the objects are freed by Image's drop
+        unsafe {
+            self.egl_image =
+                (gpu.egl.create_image)(gpu.display, null(), EGL_LINUX_DMA_BUF_EXT, null(), attributes.as_ptr());
+            if self.egl_image.is_null() {
+                bail!("EGL can't import the game's image");
+            }
+            (gpu.gl.gen_textures)(1, &mut self.textures[0]);
+            let source = self.textures[0];
+            (gpu.gl.bind_texture)(GL_TEXTURE_2D, source);
+            (gpu.gl.image_target_texture)(GL_TEXTURE_2D, self.egl_image);
+            (gpu.gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, self.framebuffers[0]);
+            (gpu.gl.framebuffer_texture)(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source, 0);
+            let error = (gpu.gl.get_error)();
+            if error != 0 {
+                bail!("GL can't use the game's image (error {error:#x})");
+            }
+        }
+        Ok(())
     }
 
     /// Takes the shared image's current content; the game may write it again afterwards.

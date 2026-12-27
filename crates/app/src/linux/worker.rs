@@ -186,9 +186,9 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
                     if (msg.width, msg.height) != (shape.width, shape.height) {
                         break 'recording End::Resized(Texture { msg, fd });
                     }
-                    // the same window again (a new swapchain): keep the last frame until the next one
+                    // the same window again (a new swapchain): the last frame stays until the next one
                     log::info!("the game made its swapchain anew");
-                    break 'recording End::Resized(Texture { msg, fd });
+                    image.replace(&msg, fd.as_raw_fd())?;
                 }
                 _ => {}
             }
