@@ -21,6 +21,14 @@ pub fn video_codecs(init: &[u8]) -> Option<String> {
     Some(format!("avc1.{profile:02x}{constraints:02x}{level:02x}"))
 }
 
+/// The video's width and height, from the visual sample entry of `init`.
+pub fn video_size(init: &[u8]) -> Option<(u32, u32)> {
+    let entry = [b"hev1", b"av01", b"avc1"].iter().find_map(|kind| box_payload(init, kind))?;
+    // 6 reserved bytes, the data reference index and 16 predefined ones come first
+    let number = |at: usize| Some(u32::from(u16::from_be_bytes(entry.get(at..at + 2)?.try_into().ok()?)));
+    Some((number(24)?, number(26)?))
+}
+
 /// The payload of the first box of `kind`, found by its name wherever it sits in the box tree.
 fn box_payload<'a>(data: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
     let at = data.windows(4).position(|w| w == kind)?;
@@ -92,6 +100,15 @@ mod tests {
     fn h264() {
         let c = init(b"avcC", &[1, 0x64, 0x00, 0x2A, 0xFF]);
         assert_eq!(video_codecs(&c).as_deref(), Some("avc1.64002a"));
+    }
+
+    #[test]
+    fn the_videos_size_is_in_its_sample_entry() {
+        let mut entry = vec![0; 24];
+        entry.extend(1920u16.to_be_bytes());
+        entry.extend(1080u16.to_be_bytes());
+        assert_eq!(video_size(&init(b"hev1", &entry)), Some((1920, 1080)));
+        assert_eq!(video_size(b"nothing"), None);
     }
 
     #[test]

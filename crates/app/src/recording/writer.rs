@@ -51,6 +51,8 @@ pub struct Writer {
     frames: u64,
     /// Chunks every stream has finished.
     chunks: u32,
+    /// The first chunk still on disk (the Buffer trims from the oldest end).
+    first: u32,
     codecs: Option<String>,
 }
 
@@ -60,7 +62,13 @@ impl Writer {
     pub fn create(root: &Path, new: NewRecording, mut now: impl FnMut() -> OffsetDateTime) -> Result<Writer> {
         ffmpeg::init()?;
         let videos = root.join("video");
-        fs::create_dir_all(&videos).with_context(|| format!("creating {}", videos.display()))?;
+        // never the root itself: a root that isn't there (its disk unplugged) gets no footage
+        match fs::create_dir(&videos) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(e).with_context(|| format!("creating {}", videos.display()));
+            }
+            _ => {}
+        }
         let (folder, start) = loop {
             let start = now();
             let folder = videos.join(folder_name(new.appid, start));
@@ -116,6 +124,7 @@ impl Writer {
             bitrate: new.bitrate,
             frames: 0,
             chunks: 0,
+            first: 1,
             codecs: None,
         })
     }
@@ -219,9 +228,13 @@ impl Writer {
             let init = fs::read(self.folder.join("init-stream0.m4s")).context("reading the video's init segment")?;
             self.codecs = Some(video_codecs(&init).context("the video's init segment names no codec")?);
         }
+        // the Buffer may have trimmed the oldest chunks
+        while self.first < self.chunks && !self.folder.join(format!("chunk-stream0-{:05}.m4s", self.first)).exists() {
+            self.first += 1;
+        }
         let manifest = Manifest {
-            start_number: 1,
-            duration_ms,
+            start_number: self.first,
+            duration_ms: duration_ms - u64::from(self.first - 1) * CHUNK_MS,
             video: VideoRepresentation {
                 codecs: self.codecs.clone().unwrap_or_default(),
                 bandwidth: self.bitrate,
@@ -424,6 +437,20 @@ mod tests {
             assert!(folder.join(format!("chunk-stream{k}-00006.m4s")).exists(), "stream {k}");
             assert!(!folder.join(format!("chunk-stream{k}-00007.m4s")).exists(), "stream {k}");
         }
+    }
+
+    #[test]
+    fn the_manifest_starts_at_the_first_chunk_the_buffer_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = record(dir.path(), 8.0, 6.1, |running| {
+            for k in 0..6 {
+                std::fs::remove_file(running.join(format!("chunk-stream{k}-00001.m4s"))).unwrap();
+            }
+        });
+        let mpd = std::fs::read_to_string(folder.join("session.mpd")).unwrap();
+        assert!(mpd.contains("startNumber=\"2\""), "{mpd}");
+        assert!(mpd.contains("<Period id=\"0\" start=\"PT3.0S\">"), "{mpd}");
+        assert!(mpd.contains("mediaPresentationDuration=\"PT5.0S\""), "{mpd}");
     }
 
     #[test]

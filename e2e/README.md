@@ -53,6 +53,9 @@ The layout they hold a Recording to is the contract, `docs/format.md`. They judg
 | `layer.older_protocol` | (Linux, Nightcap) a Game that loads a layer of an older protocol gives the warning `restart <Game> to record it` and no Recording |
 | `layer.replaced_while_running` | (Linux, Nightcap) Nightcap restarting replaces that layer under the running Game, which runs on, exits normally and still warns |
 | `regression.overhead` | (Linux) the regression numbers are within 50 % of the baseline (20 % warns) |
+| `buffer.length`, `buffer.size` | (Nightcap) with tiny limits (env vars), footage goes from the oldest end across Games, a Recording's folder and timeline go with its last segment, Markers go with their footage, a lowered limit applies at once, and every Recording left passes the `recording.layout` and `.codecs` checks |
+| `buffer.floor` | (Linux, Nightcap) with the root on a small file system just above the 10 GB floor, the oldest footage goes and the status warns; with the disk full there is no Recording, until there is room |
+| `buffer.root_missing` | (Nightcap) with the root renamed away, a Game isn't recorded, the status says so and no footage lands elsewhere; renamed back, the next Game records |
 | `soak.memory` | (`--soak` only) the recorder's RSS grows less than 20 MB after its first 10 minutes |
 
 **SteamReplay compatibility isn't checked** (decided in "How is the validation environment set up?"): no `steamreplay-cli` step. Only the folder-name rule SteamReplay depends on is checked, by `recording.found`.
@@ -61,7 +64,7 @@ The layout they hold a Recording to is the contract, `docs/format.md`. They judg
 
 Decided in "How much overhead may Nightcap add, and how is it measured?" (nicojeske/nightcap#13). Every Linux run samples the recorder's scope (the cgroup holds all its processes) once a second: CPU seconds per minute while it records (leaving out the first 10 s, its start-up, which would weigh more in a short run), peak RSS, idle CPU and RSS before the game, its VRAM and the NVENC load (nvidia-smi). From fakeapp's frame logs it takes the frame times with the layer on (recording) and off (the 12 s `NIGHTCAP_DISABLE=1` run), dropping each log's first 2 s. `regression.overhead` compares the judged numbers (`metrics.METRICS`) with `baseline/linux-<recorder>.json`, committed and updated only on purpose (`e2e/run linux --update-baseline`). A number has to be worse than the baseline by more than its noise floor, and then by 20 % to warn or 50 % to fail. The numbers come from a session at idle priority on a shared desktop: they catch regressions, they aren't figures to quote. The real-desktop overhead run is separate.
 
-`--soak` runs the game for 2 hours (unless `--duration` says otherwise) and adds `soak.memory`. The stand-in has no Buffer, so with it a soak keeps all the footage. Nightcap's soak will use tiny Buffer limits.
+`--soak` runs the game for 2 hours (unless `--duration` says otherwise) and adds `soak.memory`. The stand-in has no Buffer, so with it a soak keeps all the footage. Nightcap's soak keeps 2 minutes (`NIGHTCAP_BUFFER_HOURS`), so trimming runs all the time; the checks that need the trimmed-off start of the footage skip.
 
 ### Adding a recorder
 

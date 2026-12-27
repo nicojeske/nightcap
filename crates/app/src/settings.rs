@@ -2,6 +2,8 @@
 //! Keys (all optional):
 //!
 //! - `root`: the folder Recordings go into (the file's other reader is `config`).
+//! - `root_move_from`: the root before the last change, while its footage is moved.
+//! - `buffer_hours`, `buffer_gb`: the Buffer's limits. Absent: 6 hours and 64 GB.
 //! - `steam_root`: the Steam installation.
 //! - `voice_apps`: names of the voice-chat programs, for the Voice Track. Absent: Discord, TeamSpeak,
 //!   Mumble.
@@ -21,7 +23,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use serde_json::{Map, Value};
 
-use crate::config::{AudioSettings, VideoPrefs, read_or_empty};
+use crate::config::{AudioSettings, BufferPrefs, VideoPrefs, read_or_empty};
 use crate::recording::writer::write_atomically;
 
 /// The video settings in the file at `path` (the defaults without one).
@@ -50,6 +52,32 @@ pub fn save_audio(path: &Path, audio: &AudioSettings) -> Result<()> {
         match &audio.mic {
             Some(mic) => settings.insert("mic".into(), mic.clone().into()),
             None => settings.remove("mic"),
+        };
+        Ok(())
+    })
+}
+
+/// The Buffer's limits in the file at `path` (the defaults without one).
+pub fn load_buffer(path: &Path) -> Result<BufferPrefs> {
+    BufferPrefs::new(|_| None, &read_or_empty(path)?).with_context(|| format!("reading {}", path.display()))
+}
+
+pub fn save_buffer(path: &Path, buffer: BufferPrefs) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("buffer_hours".into(), buffer.hours.into());
+        settings.insert("buffer_gb".into(), buffer.gb.into());
+        Ok(())
+    })
+}
+
+/// Puts the new `root` into the file at `path`, with the old one while its footage is still to be moved.
+pub fn save_root(path: &Path, root: &Path, move_from: Option<&Path>) -> Result<()> {
+    let text = |p: &Path| p.to_str().map(str::to_owned).with_context(|| format!("{} isn't text", p.display()));
+    change(path, |settings| {
+        settings.insert("root".into(), text(root)?.into());
+        match move_from {
+            Some(from) => settings.insert("root_move_from".into(), text(from)?.into()),
+            None => settings.remove("root_move_from"),
         };
         Ok(())
     })

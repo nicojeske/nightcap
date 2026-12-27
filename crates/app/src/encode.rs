@@ -81,6 +81,20 @@ impl std::fmt::Display for NoNvenc {
 /// The exit code of a worker that failed with `NoNvenc`.
 pub const NO_NVENC_EXIT: u8 = 3;
 
+/// The worker's exit code when writing the Recording failed because the disk is full.
+pub const DISK_FULL_EXIT: u8 = 4;
+
+/// Whether `error` came from a disk without room.
+pub fn disk_full(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        let io = cause.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull);
+        // ENOSPC, the same number in Linux's and Windows' C libraries
+        let ffmpeg =
+            matches!(cause.downcast_ref::<ffmpeg_next::Error>(), Some(ffmpeg_next::Error::Other { errno: 28 }));
+        io || ffmpeg
+    })
+}
+
 /// Opens the encoder `settings` ask for with `open`; where AV1 doesn't open (before RTX 40), HEVC. Fails as
 /// `NoNvenc`.
 pub fn open_or_fall_back<T>(settings: VideoSettings, open: impl Fn(VideoSettings) -> Result<T>) -> Result<T> {

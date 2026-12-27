@@ -2,7 +2,7 @@
 //! Recording's timeline.
 
 pub mod key;
-mod timeline;
+pub mod timeline;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -54,7 +54,6 @@ fn stats_files(steam: &Path, appid: u32) -> Vec<PathBuf> {
 #[derive(Clone)]
 struct Folder {
     name: String,
-    path: PathBuf,
     /// The first frame, Unix milliseconds.
     start: u64,
 }
@@ -77,10 +76,12 @@ struct Recording {
 }
 
 type Lookup = Box<dyn Fn() -> Option<String> + Send + Sync>;
+type Roots = Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 
 /// The Recordings that can still get a Marker.
 pub struct Markers {
-    root: PathBuf,
+    /// The folders with footage: the root, and the old one while its footage is moved.
+    roots: Roots,
     steam: Option<PathBuf>,
     /// The Steam client's language.
     language: Lookup,
@@ -90,12 +91,12 @@ pub struct Markers {
 
 impl Markers {
     pub fn new(root: PathBuf, steam: Option<PathBuf>, language: String) -> Markers {
-        Markers::following(root, steam, Box::new(move || Some(language.clone())))
+        Markers::following(Box::new(move || vec![root.clone()]), steam, Box::new(move || Some(language.clone())))
     }
 
-    /// As [`Markers::new`], asking for the language whenever it needs it.
-    pub fn following(root: PathBuf, steam: Option<PathBuf>, language: Lookup) -> Markers {
-        Markers { root, steam, language, recordings: Mutex::default() }
+    /// As [`Markers::new`], asking for the folders and the language whenever it needs them.
+    pub fn following(roots: Roots, steam: Option<PathBuf>, language: Lookup) -> Markers {
+        Markers { roots, steam, language, recordings: Mutex::default() }
     }
 
     fn recordings(&self) -> std::sync::MutexGuard<'_, Vec<Recording>> {
@@ -130,7 +131,8 @@ impl Markers {
         }
         let prefix = format!("bg_{}_", recording.appid);
         let earliest = millis(recording.since.checked_sub(SLACK).unwrap_or(recording.since));
-        let folders = std::fs::read_dir(self.root.join("video")).into_iter().flatten().flatten();
+        let videos = (self.roots)().into_iter().map(|root| std::fs::read_dir(root.join("video")));
+        let folders = videos.flat_map(|dir| dir.into_iter().flatten().flatten());
         recording.folder = folders
             .filter_map(|entry| {
                 let name = entry.file_name().into_string().ok().filter(|n| n.starts_with(&prefix))?;
@@ -138,7 +140,7 @@ impl Markers {
                 let info: serde_json::Value = serde_json::from_slice(&info).ok()?;
                 let start = OffsetDateTime::parse(info["start"].as_str()?, &Rfc3339).ok()?;
                 let start = u64::try_from(start.unix_timestamp_nanos() / 1_000_000).ok()?;
-                (start >= earliest).then(|| Folder { name, path: entry.path(), start })
+                (start >= earliest).then_some(Folder { name, start })
             })
             .max_by_key(|f| f.start);
     }
@@ -153,12 +155,14 @@ impl Markers {
         self.write(folder, &Entry::hotkey(time), time)
     }
 
+    /// The root that holds the Recording (it may have moved); none if the Buffer trimmed it away.
+    fn root_of(&self, folder: &Folder) -> Option<PathBuf> {
+        (self.roots)().into_iter().find(|root| root.join("video").join(&folder.name).exists())
+    }
+
     fn write(&self, folder: &Folder, entry: &Entry, end: u64) -> bool {
-        // trimmed away
-        if !folder.path.exists() {
-            return false;
-        }
-        match timeline::add(&self.root, &folder.name, folder.start / 1000, entry, end) {
+        let Some(root) = self.root_of(folder) else { return false };
+        match timeline::add(&root, &folder.name, folder.start / 1000, entry, end) {
             Ok(_) => true,
             Err(e) => {
                 log::error!("can't write a Marker of {}: {e:#}", folder.name);
@@ -217,7 +221,8 @@ impl Markers {
                 return;
             };
             let footage = end.and_then(|_| {
-                let manifest = std::fs::read_to_string(folder.path.join("session.mpd")).ok()?;
+                let path = self.root_of(&folder)?.join("video").join(&folder.name).join("session.mpd");
+                let manifest = std::fs::read_to_string(path).ok()?;
                 footage_end_ms(&manifest)
             });
             let footage = footage.unwrap_or_else(|| end.unwrap_or(millis(now)).saturating_sub(folder.start));

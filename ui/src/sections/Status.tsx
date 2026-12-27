@@ -1,15 +1,17 @@
-import type { SectionId, State } from "../api";
+import type { BufferInfo, SectionId, State } from "../api";
 import { duration } from "../model";
+import { BufferStrip } from "./BufferStrip";
 
 interface Props {
   status: State["status"];
+  buffer?: BufferInfo | null;
   /** The warning the tray's line led to. */
   highlight: string | null;
   onGo: (section: SectionId) => void;
   onOpenLog: () => void;
 }
 
-export function Status({ status, highlight, onGo, onOpenLog }: Props) {
+export function Status({ status, buffer, highlight, onGo, onOpenLog }: Props) {
   const { recording, warnings } = status;
   return (
     <>
@@ -39,6 +41,12 @@ export function Status({ status, highlight, onGo, onOpenLog }: Props) {
           </div>
         </section>
       ))}
+      {buffer && (
+        <>
+          <h3>Buffer</h3>
+          <BufferStrip info={buffer} />
+        </>
+      )}
     </>
   );
 }

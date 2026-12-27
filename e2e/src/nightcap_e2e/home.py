@@ -39,6 +39,11 @@ SECOND_GAME = FakeGame(4000004, "Nightcap Second Game", "NightcapSecondGame")
 FAKE_GAMES = [FAKE_GAME, FAKE_GAME32, SCENARIO_GAME, SECOND_GAME]
 
 
+# A disk of its own that is nearly full: just over Nightcap's floor of 10 GB free (features/buffer.py).
+# Only what is written to it takes memory.
+SMALL_DISK = ("smalldisk", 10_000_000_000 + 30_000_000)
+
+
 def cargo_target() -> Path:
     """Where this checkout's cargo builds write: CARGO_TARGET_DIR if set (relative to the repo, where the
     builds run), else <repo>/target."""
