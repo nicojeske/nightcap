@@ -128,6 +128,8 @@ struct Last {
     stamped: i64,
     at: i64,
     count: i64,
+    /// The silence left before it for what seemed lost.
+    hole: i64,
 }
 
 impl Timeline {
@@ -145,19 +147,30 @@ impl Timeline {
     ///
     /// Pieces follow each other sample by sample, whatever their times' jitter. But where one's time is at
     /// least half a piece later than the last one's end says, a piece between them was lost, and its place
-    /// stays silent: each capture cycle's sound arrives with the time of that cycle or not at all.
+    /// stays silent: each capture cycle's sound arrives with the time of that cycle or not at all. Should the
+    /// piece after it be on time again, only that one stamp was late: the silence is taken back.
     pub fn push(&mut self, at_us: i64, samples: &[f32]) {
         let stamped = at_us * i64::from(SAMPLE_RATE) / 1_000_000;
-        let at = match &self.last {
+        let count = (samples.len() / 2) as i64;
+        if let Some(last) = &mut self.last
+            && stamped - last.stamped - last.count < -(last.hole / 2)
+            && last.hole > 0
+        {
+            let (at, hole) = (last.at, std::mem::take(&mut last.hole));
+            last.at -= hole;
+            last.stamped -= hole;
+            let length = last.count;
+            self.move_back(at, length, hole);
+        }
+        let (at, hole) = match &self.last {
             Some(last) if (stamped - (last.at + last.count)).abs() <= DRIFT => {
                 let hole = stamped - last.stamped - last.count;
                 let lost = if hole > (last.count / 2).max(LOSS) { hole } else { 0 };
-                last.at + last.count + lost
+                (last.at + last.count + lost, lost)
             }
-            _ => stamped,
+            _ => (stamped, 0),
         };
-        let count = (samples.len() / 2) as i64;
-        self.last = Some(Last { stamped, at, count });
+        self.last = Some(Last { stamped, at, count, hole });
         let skip = (self.taken - at).clamp(0, count);
         if skip == count {
             return;
@@ -169,6 +182,20 @@ impl Timeline {
         }
         for (out, &v) in self.pending.iter_mut().skip(offset).zip(samples) {
             *out = v;
+        }
+    }
+
+    /// Moves the `count` samples at `at` (those not handed out yet) `by` samples earlier.
+    fn move_back(&mut self, at: i64, count: i64, by: i64) {
+        for n in at..at + count {
+            let from = (n - self.taken) * 2;
+            for channel in 0..2 {
+                let Ok(from) = usize::try_from(from + channel) else { continue };
+                let Some(v) = self.pending.get_mut(from).map(std::mem::take) else { continue };
+                if let Some(out) = from.checked_sub(by as usize * 2).and_then(|to| self.pending.get_mut(to)) {
+                    *out = v;
+                }
+            }
         }
     }
 
@@ -269,6 +296,18 @@ mod tests {
             t.push(at, &block(480, 0.5));
         }
         assert!(t.take_until(48_000).iter().all(|&v| v == 0.5));
+    }
+
+    #[test]
+    fn one_stamp_late_by_more_than_half_a_piece_shifts_nothing() {
+        let mut t = Timeline::new();
+        for (i, late) in [0, 6_000, 0, 0].into_iter().enumerate() {
+            t.push(i as i64 * 10_000 + late, &block(480, i as f32 + 1.0));
+        }
+        let out = t.take_until(1920);
+        for i in 0..4 {
+            assert!(out[i * 960..(i + 1) * 960].iter().all(|&v| v == i as f32 + 1.0), "piece {i}");
+        }
     }
 
     #[test]
