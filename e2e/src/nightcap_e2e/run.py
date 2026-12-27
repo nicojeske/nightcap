@@ -223,6 +223,9 @@ def run_linux(r: Run) -> Evidence:
         if root and root.exists():
             shutil.copytree(root, r.dir / "root")
         pointer = rec.pointer()
+        if rec.name == "nightcap":
+            log("linux: uninstalling")
+            r.notes["uninstall"] = rec.uninstall(s, logs / "recorder-uninstall.log", lambda: _loader_log(s, app))
         if rc != 0:
             r.notes["game_rc"] = rc
 
@@ -238,6 +241,16 @@ def run_linux(r: Run) -> Evidence:
     r.notes["baseline"] = json.loads(base.read_text())["metrics"] if base.exists() else None
     return Evidence("linux", r.dir, r.dir / "root" if pointer else None, pointer, APPID, launched, exited,
                     r.dir / "frames.csv", EXPECT["linux"], r.notes)  # fmt: skip
+
+
+def _loader_log(s: Session, app: str) -> str:
+    """A short Game started by the fake Steam, and what the Vulkan loader says about the layers it loads."""
+    game = s.run(
+        app, *LINUX_GAME, "--duration", "2", "--no-audio",
+        env={"SteamAppId": str(APPID), "VK_LOADER_DEBUG": "layer"},
+        check=False, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    return game.stderr
 
 
 @contextlib.contextmanager

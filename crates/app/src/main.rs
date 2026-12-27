@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Context as _, Result, bail};
+#[cfg(target_os = "linux")]
+use anyhow::Context as _;
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use nightcap::buffer::{self, Buffer};
 use nightcap::config::{BufferPrefs, Paths};
