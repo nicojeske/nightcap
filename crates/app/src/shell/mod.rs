@@ -131,8 +131,10 @@ pub(crate) fn open_window(app: &AppHandle, view: Option<View>) {
             .min_inner_size(720.0, 480.0)
             .background_color(tauri::window::Color(0x23, 0x26, 0x29, 0xff))
             .build();
-        if let Err(e) = built {
-            log::error!("can't open the window: {e}");
+        match built {
+            // else Windows leaves a new window behind the Game in front
+            Ok(window) => drop(window.set_focus()),
+            Err(e) => log::error!("can't open the window: {e}"),
         }
     });
 }
