@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use crate::recording::writer::{SAMPLE_RATE, TRACKS};
 
 /// A Track with a source of its own; the Mix is made of them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Track {
     Game,
     Mic,
@@ -31,10 +31,12 @@ pub const DEFAULT_VOICE_APPS: [&str; 3] = ["Discord", "TeamSpeak", "Mumble"];
 /// "TeamSpeak3", "Discord" also `com.discordapp.Discord`).
 pub fn is_voice_app<'a>(names: impl IntoIterator<Item = &'a str>, voice_apps: &[String]) -> bool {
     let apps: Vec<String> = voice_apps.iter().map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty()).collect();
+    // TeamSpeak 3's program on Windows and Linux is ts3client_…
+    let teamspeak = apps.iter().any(|a| a == "teamspeak");
     names.into_iter().any(|name| {
         let name = name.to_lowercase();
         let last = name.rsplit('.').next().unwrap_or(&name);
-        apps.iter().any(|a| name.starts_with(a) || last.starts_with(a))
+        apps.iter().any(|a| name.starts_with(a) || last.starts_with(a)) || teamspeak && name.starts_with("ts3client")
     })
 }
 
@@ -85,6 +87,31 @@ const DRIFT: i64 = SAMPLE_RATE as i64 / 10;
 /// The shortest hole between two pieces' times that counts as sound lost in between: 2 ms.
 const LOSS: i64 = SAMPLE_RATE as i64 / 500;
 
+/// The most a stamp may be off the sample count and still be jitter: 40 ms.
+const UNSTEADY_US: i64 = 40_000;
+
+/// Steadies the times of a capture whose stamps jitter by milliseconds (a WASAPI mic's do), for the
+/// [`Timeline`] takes a late time as sound lost in between: a piece follows the last one by its length, drawn
+/// slowly towards its stamp, unless the capture says sound is missing or the stamp is far off.
+#[derive(Default)]
+pub struct Steady {
+    /// Where the next piece starts, going by the last one.
+    next_us: Option<i64>,
+}
+
+impl Steady {
+    /// The time of a piece of `length_us` stamped `stamp_us` (None: its stamp is broken); `gap`: the capture
+    /// says sound before it was lost.
+    pub fn time(&mut self, stamp_us: Option<i64>, length_us: i64, gap: bool) -> Option<i64> {
+        let at = match (self.next_us, stamp_us) {
+            (Some(next), Some(stamp)) if !gap && (stamp - next).abs() <= UNSTEADY_US => next + (stamp - next) / 100,
+            (next, stamp) => stamp.or(next)?,
+        };
+        self.next_us = Some(at + length_us);
+        Some(at)
+    }
+}
+
 /// One source's samples on the Recording's timeline (interleaved stereo), silent where nothing arrived.
 #[derive(Default)]
 pub struct Timeline {
@@ -101,6 +128,8 @@ struct Last {
     stamped: i64,
     at: i64,
     count: i64,
+    /// The silence left before it for what seemed lost.
+    hole: i64,
 }
 
 impl Timeline {
@@ -118,19 +147,30 @@ impl Timeline {
     ///
     /// Pieces follow each other sample by sample, whatever their times' jitter. But where one's time is at
     /// least half a piece later than the last one's end says, a piece between them was lost, and its place
-    /// stays silent: each capture cycle's sound arrives with the time of that cycle or not at all.
+    /// stays silent: each capture cycle's sound arrives with the time of that cycle or not at all. Should the
+    /// piece after it be on time again, only that one stamp was late: the silence is taken back.
     pub fn push(&mut self, at_us: i64, samples: &[f32]) {
         let stamped = at_us * i64::from(SAMPLE_RATE) / 1_000_000;
-        let at = match &self.last {
+        let count = (samples.len() / 2) as i64;
+        if let Some(last) = &mut self.last
+            && stamped - last.stamped - last.count < -(last.hole / 2)
+            && last.hole > 0
+        {
+            let (at, hole) = (last.at, std::mem::take(&mut last.hole));
+            last.at -= hole;
+            last.stamped -= hole;
+            let length = last.count;
+            self.move_back(at, length, hole);
+        }
+        let (at, hole) = match &self.last {
             Some(last) if (stamped - (last.at + last.count)).abs() <= DRIFT => {
                 let hole = stamped - last.stamped - last.count;
                 let lost = if hole > (last.count / 2).max(LOSS) { hole } else { 0 };
-                last.at + last.count + lost
+                (last.at + last.count + lost, lost)
             }
-            _ => stamped,
+            _ => (stamped, 0),
         };
-        let count = (samples.len() / 2) as i64;
-        self.last = Some(Last { stamped, at, count });
+        self.last = Some(Last { stamped, at, count, hole });
         let skip = (self.taken - at).clamp(0, count);
         if skip == count {
             return;
@@ -142,6 +182,20 @@ impl Timeline {
         }
         for (out, &v) in self.pending.iter_mut().skip(offset).zip(samples) {
             *out = v;
+        }
+    }
+
+    /// Moves the `count` samples at `at` (those not handed out yet) `by` samples earlier.
+    fn move_back(&mut self, at: i64, count: i64, by: i64) {
+        for n in at..at + count {
+            let from = (n - self.taken) * 2;
+            for channel in 0..2 {
+                let Ok(from) = usize::try_from(from + channel) else { continue };
+                let Some(v) = self.pending.get_mut(from).map(std::mem::take) else { continue };
+                if let Some(out) = from.checked_sub(by as usize * 2).and_then(|to| self.pending.get_mut(to)) {
+                    *out = v;
+                }
+            }
         }
     }
 
@@ -233,6 +287,54 @@ mod tests {
     }
 
     #[test]
+    fn jittering_stamps_put_no_hole_into_the_sound() {
+        let (mut steady, mut t) = (Steady::default(), Timeline::new());
+        // as a mic's: now and then a stamp is several ms late, and the next on time again
+        for i in 0..100 {
+            let late = if i % 7 == 3 { 9_000 } else { 0 };
+            let at = steady.time(Some(i * 10_000 + late), 10_000, false).unwrap();
+            t.push(at, &block(480, 0.5));
+        }
+        assert!(t.take_until(48_000).iter().all(|&v| v == 0.5));
+    }
+
+    #[test]
+    fn one_stamp_late_by_more_than_half_a_piece_shifts_nothing() {
+        let mut t = Timeline::new();
+        for (i, late) in [0, 6_000, 0, 0].into_iter().enumerate() {
+            t.push(i as i64 * 10_000 + late, &block(480, i as f32 + 1.0));
+        }
+        let out = t.take_until(1920);
+        for i in 0..4 {
+            assert!(out[i * 960..(i + 1) * 960].iter().all(|&v| v == i as f32 + 1.0), "piece {i}");
+        }
+    }
+
+    #[test]
+    fn a_reported_or_long_gap_keeps_its_place() {
+        let mut steady = Steady::default();
+        steady.time(Some(0), 10_000, false);
+        assert_eq!(steady.time(Some(30_000), 10_000, true), Some(30_000));
+        assert_eq!(steady.time(Some(500_000), 10_000, false), Some(500_000));
+    }
+
+    #[test]
+    fn steadied_times_follow_a_drifting_stamp_clock() {
+        let mut steady = Steady::default();
+        // the stamps run 0.1 % fast against the sample count
+        let last = (0..10_000).map(|i| steady.time(Some(i * 10_010), 10_000, false).unwrap()).last().unwrap();
+        assert!((last - 9_999 * 10_010).abs() < 2_000, "{last}");
+    }
+
+    #[test]
+    fn a_broken_stamp_follows_the_last_piece() {
+        let mut steady = Steady::default();
+        assert_eq!(steady.time(None, 10_000, false), None);
+        steady.time(Some(5_000), 10_000, false);
+        assert_eq!(steady.time(None, 10_000, false), Some(15_000));
+    }
+
+    #[test]
     fn a_real_gap_in_the_capture_stays_a_gap() {
         let mut t = Timeline::new();
         t.push(at(0), &block(480, 0.1));
@@ -309,9 +411,13 @@ mod tests {
     #[test]
     fn voice_apps_are_known_by_name_program_or_flatpak_id() {
         let apps: Vec<String> = DEFAULT_VOICE_APPS.iter().map(|a| a.to_string()).collect();
-        for names in
-            [vec!["WEBRTC VoiceEngine", "Discord"], vec!["TeamSpeak3"], vec!["mumble"], vec!["com.discordapp.Discord"]]
-        {
+        for names in [
+            vec!["WEBRTC VoiceEngine", "Discord"],
+            vec!["TeamSpeak3"],
+            vec!["ts3client_win64"],
+            vec!["mumble"],
+            vec!["com.discordapp.Discord"],
+        ] {
             assert!(is_voice_app(names.iter().copied(), &apps), "{names:?}");
         }
         assert!(!is_voice_app(["Firefox", "firefox", "org.mozilla.firefox"], &apps));

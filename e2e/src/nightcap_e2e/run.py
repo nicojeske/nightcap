@@ -67,6 +67,7 @@ class Run:
     session: Session | None = None
     vm: object = None
     app: str = ""  # the fake game's path, as the platform sees it
+    companion: str = ""  # the fake app the other apps run from (not the game's copy, where it matters)
     notes: dict = field(default_factory=dict)
 
 
@@ -146,7 +147,7 @@ def run_linux(r: Run) -> Evidence:
         game_dir = s.home / LINUX_GAME_DIR
         game_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(exe, game_dir / "fakeapp")  # under the Steam library, so pressure-vessel sees it
-        r.app = app = f"{s.inside_home}/{LINUX_GAME_DIR}/fakeapp"
+        r.app = r.companion = app = f"{s.inside_home}/{LINUX_GAME_DIR}/fakeapp"
         ev_dir = s.home / "e2e"
         ev_dir.mkdir()
         ev_in = f"{s.inside_home}/e2e"
@@ -289,7 +290,7 @@ def run_windows(r: Run) -> Evidence:
         vm.ps(f"Copy-Item '{inbox}\\fakeapp.exe' '{game_dir}\\fakeapp.exe'\n"
               f"Copy-Item '{inbox}\\fakeapp.exe' '{apps}\\fakeapp.exe'")  # fmt: skip
         r.app = app = f"{game_dir}\\fakeapp.exe"
-        other = f"{apps}\\fakeapp.exe"
+        r.companion = other = f"{apps}\\fakeapp.exe"
         rec.deliver(vm)
         for prepare in hooks("prepare", "windows"):
             prepare(r)
@@ -298,8 +299,9 @@ def run_windows(r: Run) -> Evidence:
         rec.wait_ready()
         extra = a.duration + 120
         bg = [
-            vm.console(f'"{other}" {role} --duration {extra}', wait=False, elevated=False)
-            for role in ("--role voice", "--role other", '--role mic --device "CABLE Input"')
+            vm.console(f'"{other}" --role {role}{opts} --duration {extra}', wait=False, elevated=False)
+            for role, opts in (("voice", ""), ("other", ""), ("mic", ' --device "CABLE Input"'))
+            if role not in r.notes.get("late_roles", [])  # a feature check starts it during the run
         ]
         frames = f"{GUEST_DIR}\\run\\frames.csv"
         log(f"windows: fake Steam launch of fakeapp for {a.duration} s")

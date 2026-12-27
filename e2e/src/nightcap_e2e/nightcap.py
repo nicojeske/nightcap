@@ -175,8 +175,7 @@ class WindowsNightcap:
     fast: bool = False
     installer: Path | None = None
     name: str = "nightcap"
-    # For now it writes only the Mix (the default output's loopback); the four Tracks are silence
-    tracks: frozenset[str] = frozenset({"mix"})
+    tracks: frozenset[str] = frozenset({"mix", "game", "mic", "voice", "other"})
     fps: int = 60
     files: list[Path] = field(default_factory=list)
 
