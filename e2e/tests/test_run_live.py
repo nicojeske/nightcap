@@ -1,4 +1,4 @@
-"""e2e/run itself, on Linux: the stand-in passes, and a stand-in broken on purpose fails the right checks.
+"""e2e/run itself, on Linux: Nightcap and the stand-in pass, and a stand-in broken on purpose fails the right checks.
 The same on Windows: `e2e/run windows [--break ...]` by hand (each run resumes the VM, ~4 min)."""
 
 import json
@@ -19,8 +19,9 @@ def failing(report: dict) -> set[str]:
     return {c["name"] for c in report["platforms"]["linux"]["checks"] if c["status"] == "fail"}
 
 
-def test_the_stand_in_passes():
-    assert R.main(["linux", "--duration", "20", "--wait"]) == 0, failing(last_report())
+@pytest.mark.parametrize("recorder", ["nightcap", "standin"])
+def test_the_recorder_passes(recorder):
+    assert R.main(["linux", "--duration", "20", "--wait", "--recorder", recorder]) == 0, failing(last_report())
 
 
 @pytest.mark.parametrize(

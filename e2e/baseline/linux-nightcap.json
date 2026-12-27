@@ -1,0 +1,18 @@
+{
+  "about": "Regression baseline for e2e/run (see e2e/src/nightcap_e2e/metrics.py). Update only on purpose: e2e/run linux --update-baseline.",
+  "updated": "2026-12-27T00:46:12+00:00",
+  "run": "20261227T004440Z",
+  "metrics": {
+    "recorder_cpu_s_per_min": 2.435,
+    "recorder_peak_rss_mb": 416.2,
+    "recorder_peak_vram_mb": 368.0,
+    "idle_cpu_s_per_min": 0.011,
+    "idle_rss_mb": 24.5,
+    "layer_cost_us_p50": 15.0,
+    "nvenc_util_pct": 11.5,
+    "layer_cost_us_p99": 31.2,
+    "game_frame_ms_p50": 4.167,
+    "game_frame_ms_p99": 4.184,
+    "game_off_frame_ms_p99": 4.212
+  }
+}
