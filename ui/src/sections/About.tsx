@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, type AboutInfo } from "../api";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { api, type AboutInfo, type UpdateStatus } from "../api";
 import { gigabytes } from "../model";
 
-export function About({ version }: { version: string }) {
+export function About({ version, update }: { version: string; update: UpdateStatus }) {
   const [info, setInfo] = useState<AboutInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
@@ -25,7 +25,16 @@ export function About({ version }: { version: string }) {
     <>
       <h2>About &amp; updates</h2>
       {error && <p className="error">{error}</p>}
-      {info && <AboutSettings info={info} version={version} onAutostart={setAutostart} onRemove={ask} />}
+      {info && (
+        <AboutSettings info={info} version={version} onAutostart={setAutostart} onRemove={ask}>
+          <UpdateSettings
+            update={update}
+            onCheck={() => void api.checkUpdate().catch(fail)}
+            onInstall={() => void api.installUpdate().catch(fail)}
+            onBeta={(beta) => void api.setBetaUpdates(beta).catch(fail)}
+          />
+        </AboutSettings>
+      )}
       {info && asking && (
         <RemoveQuestion
           footage={info.footage}
@@ -42,12 +51,14 @@ interface Props {
   version: string;
   onAutostart: (on: boolean) => void;
   onRemove: () => void;
+  children?: ReactNode;
 }
 
-export function AboutSettings({ info, version, onAutostart, onRemove }: Props) {
+export function AboutSettings({ info, version, onAutostart, onRemove, children }: Props) {
   return (
     <>
       <p>Nightcap {version}</p>
+      {children}
       <div className="field">
         <label className="choice">
           <input type="checkbox" checked={info.autostart} onChange={(e) => onAutostart(e.target.checked)} />
@@ -61,6 +72,49 @@ export function AboutSettings({ info, version, onAutostart, onRemove }: Props) {
       )}
     </>
   );
+}
+
+interface Updating {
+  update: UpdateStatus;
+  onCheck: () => void;
+  onInstall: () => void;
+  onBeta: (beta: boolean) => void;
+}
+
+export function UpdateSettings({ update, onCheck, onInstall, onBeta }: Updating) {
+  if (!update.supported) return <p className="muted">This build doesn't update itself.</p>;
+  return (
+    <>
+      {update.error && <p className="error">{update.error}</p>}
+      <p>{describe(update)}</p>
+      <div className="field">
+        <button onClick={onCheck} disabled={update.checking}>
+          Check now
+        </button>
+        {update.available && (
+          <button className="primary" onClick={onInstall} disabled={update.install !== null}>
+            Install update
+          </button>
+        )}
+      </div>
+      <div className="field">
+        <label className="choice">
+          <input type="checkbox" checked={update.beta} onChange={(e) => onBeta(e.target.checked)} />
+          Beta updates
+        </label>
+      </div>
+      <p className="muted">Turning them off keeps the version you have until a newer release arrives.</p>
+    </>
+  );
+}
+
+function describe({ available, install, checking, checked }: UpdateStatus) {
+  if (install?.state === "waiting") return `Installs when ${install.game} closes.`;
+  if (install?.state === "downloading") return `Downloading Nightcap ${available}…`;
+  if (install?.state === "installing") return `Installing Nightcap ${available}…`;
+  if (checking) return "Checking for updates…";
+  if (available) return `Nightcap ${available} is available. Installing restarts Nightcap.`;
+  return checked ? "Nightcap is up to date." : "";
 }
 
 interface Question {

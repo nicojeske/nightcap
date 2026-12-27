@@ -4,7 +4,7 @@ import { duration, encoder } from "../model";
 import { BufferStrip } from "./BufferStrip";
 
 interface Props {
-  status: State["status"];
+  status: Pick<State["status"], "recording" | "warnings" | "probe">;
   buffer?: BufferInfo | null;
   /** The first-run checklist, until it is done with. */
   checklist?: ReactNode;

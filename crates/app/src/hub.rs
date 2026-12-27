@@ -11,6 +11,7 @@ use crate::markers::Markers;
 use crate::markers::key::Hotkeys;
 use crate::probe::Probe;
 use crate::settings;
+use crate::update::{UpdateStatus, Updates};
 use crate::warnings::Warnings;
 pub use crate::warnings::{
     Action, NO_NVENC, RESTARTED, Section, WORKER_FAILED, Warning, no_nvenc, no_nvenc_at_start, restarted, worker_failed,
@@ -27,12 +28,17 @@ pub enum Event {
     Open,
     /// The Marker hotkey was pressed; false: it was ignored.
     Marker(bool),
+    /// News, not a warning: one desktop notification.
+    Announce { title: String, body: String },
 }
 
 #[derive(Default)]
 struct State {
     game: Option<Game>,
     recording: Option<(u32, String, Instant)>,
+    /// The newest running Game, Skipped or not: what an update waits for.
+    any_game: Option<String>,
+    update: UpdateStatus,
     probe: Option<Probe>,
     /// Asked to take Nightcap off this PC once it has stopped, with the footage or without.
     removal: Option<bool>,
@@ -51,6 +57,7 @@ pub struct Hub {
     markers: OnceLock<Arc<Markers>>,
     buffer: OnceLock<Arc<Buffer>>,
     hotkeys: OnceLock<Arc<Hotkeys>>,
+    updates: OnceLock<Arc<Updates>>,
     /// When `nightcap marker` last came in, Unix milliseconds.
     marker_command: Mutex<Option<u64>>,
 }
@@ -72,6 +79,12 @@ impl Hub {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
                 *self.marker_command.lock().unwrap_or_else(PoisonError::into_inner) = Some(now.as_millis() as u64);
                 self.marker();
+                Reply::Done
+            }
+            Request::InstallUpdate => {
+                if let Some(updates) = self.updates() {
+                    updates.install();
+                }
                 Reply::Done
             }
             Request::Quit => {
@@ -115,6 +128,7 @@ impl Hub {
             game: state.game.clone(),
             recording,
             warnings: state.warnings.active().to_vec(),
+            update: state.update.clone(),
             probe: state.probe.clone(),
         }
     }
@@ -160,6 +174,49 @@ impl Hub {
         if changed {
             self.emit(Event::Changed);
         }
+    }
+
+    /// The newest running Game, Skipped or not, or none. The recorder tells.
+    pub fn set_any_game(&self, game: Option<&str>) {
+        let changed = {
+            let mut state = self.state();
+            let changed = state.any_game.as_deref() != game;
+            state.any_game = game.map(Into::into);
+            changed
+        };
+        if changed {
+            self.emit(Event::Changed);
+        }
+    }
+
+    /// The Game that runs or whose Recording is still being written: nothing may restart Nightcap then.
+    pub fn busy(&self) -> Option<String> {
+        let state = self.state();
+        state.any_game.clone().or_else(|| state.recording.as_ref().map(|(_, game, _)| game.clone()))
+    }
+
+    pub fn set_update(&self, update: UpdateStatus) {
+        let changed = {
+            let mut state = self.state();
+            let changed = state.update != update;
+            state.update = update;
+            changed
+        };
+        if changed {
+            self.emit(Event::Changed);
+        }
+    }
+
+    pub fn set_updates(&self, updates: Arc<Updates>) {
+        let _ = self.updates.set(updates);
+    }
+
+    pub fn updates(&self) -> Option<&Arc<Updates>> {
+        self.updates.get()
+    }
+
+    pub fn announce(&self, title: String, body: String) {
+        self.emit(Event::Announce { title, body });
     }
 
     /// Where Markers go: told about every Recording from now on.

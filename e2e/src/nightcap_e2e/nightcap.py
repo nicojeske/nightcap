@@ -52,7 +52,10 @@ class LinuxNightcap:
         subprocess.run([REPO / "scripts/fetch-ffmpeg"], check=True)
         _build_window()
         build = ["cargo", "build", "-q", "--release", "-p"]
-        subprocess.run([*build, "nightcap", "-p", "nightcap-layer"], cwd=REPO, check=True)
+        # features/update.py serves update feeds over plain http, which a release build refuses without this
+        config = {"plugins": {"updater": {"dangerousInsecureTransportProtocol": True}}}
+        env = os.environ | {"TAURI_CONFIG": json.dumps(config)}
+        subprocess.run([*build, "nightcap", "-p", "nightcap-layer"], cwd=REPO, check=True, env=env)
         subprocess.run([*build, "nightcap-layer", "--target", I686], cwd=REPO, check=True)
         old = ["nightcap-layer", "--features", "test-old-protocol", "--target-dir", cargo_target() / "test-old-layer"]
         subprocess.run([*build, *old], cwd=REPO, check=True)

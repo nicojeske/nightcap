@@ -37,6 +37,10 @@ use nightcap::{autostart, logfile, probe, settings, shell, steam_recording, supe
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
+
+    /// Started by the version before an update: waits until it is gone
+    #[arg(long, hide = true)]
+    after_update: bool,
 }
 
 #[derive(Subcommand)]
@@ -58,6 +62,9 @@ enum Command {
     Marker,
     /// Finish the Recording and quit
     Quit,
+    /// Install the update that was found (what the tray menu's "Update to" does)
+    #[command(hide = true)]
+    InstallUpdate,
     /// Never record the Game that is running (the tray's "Don't record <Game>")
     Skip,
     /// Take Nightcap off this PC: autostart (and on Linux the Vulkan layer); footage and settings if asked
@@ -155,6 +162,9 @@ fn attach_to_the_terminal() {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    if cli.after_update {
+        wait_for_the_old_version()?;
+    }
     match cli.command {
         None => supervise(),
         Some(Command::Main { restarted }) => main_process(restarted),
@@ -195,6 +205,10 @@ fn run(cli: Cli) -> Result<()> {
             ipc::send(&Endpoint::of_this_user()?, Request::Quit)?;
             Ok(())
         }
+        Some(Command::InstallUpdate) => {
+            ipc::send(&Endpoint::of_this_user()?, Request::InstallUpdate)?;
+            Ok(())
+        }
         Some(Command::Uninstall { delete_footage, keep_footage }) => uninstall(delete_footage, keep_footage),
         Some(Command::FootageSize) => {
             print!("{}", Footage::of(&Paths::load()?).size());
@@ -208,6 +222,20 @@ fn run(cli: Cli) -> Result<()> {
             nightcap::windows::worker::run(nightcap::windows::worker::Job { root, appid, game, hwnd, pids })
         }
     }
+}
+
+/// The Nightcap that installed this update quits once it has started us: until then it answers, and a
+/// second launch would only open its window.
+fn wait_for_the_old_version() -> Result<()> {
+    let endpoint = Endpoint::of_this_user()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while ipc::send(&endpoint, Request::Status).is_ok() {
+        if std::time::Instant::now() > deadline {
+            bail!("the version before the update didn't quit");
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

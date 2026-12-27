@@ -16,6 +16,7 @@ use tauri_plugin_notification::NotificationExt as _;
 
 use crate::feedback;
 use crate::hub::{Event, Hub, Section};
+use crate::update::{self, Updates, plugin::PluginSource};
 
 /// The files the window reads, changes and opens.
 pub struct Files {
@@ -51,6 +52,7 @@ pub fn run(hub: Arc<Hub>, files: Files, recorder: impl FnOnce(&Hub) -> Result<()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Shell { hub: hub.clone(), files, view: Mutex::default() })
         .invoke_handler(commands::handler())
         .setup(move |app| {
@@ -60,6 +62,7 @@ pub fn run(hub: Arc<Hub>, files: Files, recorder: impl FnOnce(&Hub) -> Result<()
                 Err(e) => log::error!("no tray icon: {e}"),
             }
             watch(app.handle().clone(), &shown);
+            start_updates(app.handle(), &shown)?;
             let (app, hub) = (app.handle().clone(), shown.clone());
             thread::Builder::new().name("recorder".into()).spawn(move || {
                 let result = recorder(&hub);
@@ -92,15 +95,8 @@ fn watch(app: AppHandle, hub: &Hub) {
             tray_icon::refresh(&handle);
             let _ = handle.emit("changed", ());
         }
-        Event::Notify(w) => {
-            // off the caller's thread: a notification server may take its time
-            let app = handle.clone();
-            thread::spawn(move || {
-                if let Err(e) = app.notification().builder().title(&w.title).body(&w.body).show() {
-                    log::warn!("no notification: {e}");
-                }
-            });
-        }
+        Event::Notify(w) => notify(&handle, w.title, w.body),
+        Event::Announce { title, body } => notify(&handle, title, body),
         Event::Open => open_window(&handle, None),
         Event::Marker(marked) => {
             let shell = handle.state::<Shell>();
@@ -119,6 +115,33 @@ fn watch(app: AppHandle, hub: &Hub) {
             tray_icon::refresh(&app);
         }
     });
+}
+
+fn notify(app: &AppHandle, title: String, body: String) {
+    // off the caller's thread: a notification server may take its time
+    let app = app.clone();
+    thread::spawn(move || {
+        if let Err(e) = app.notification().builder().title(&title).body(&body).show() {
+            log::warn!("no notification: {e}");
+        }
+    });
+}
+
+/// Checks for a newer version, and installs it when asked to.
+fn start_updates(app: &AppHandle, hub: &Arc<Hub>) -> Result<(), std::io::Error> {
+    let feeds = std::env::var(update::FEEDS_ENV).ok();
+    // Windows: the installed app (or a test's copy); Linux: only the AppImage can be replaced
+    #[cfg(target_os = "linux")]
+    let appimage = app.env().appimage.is_some();
+    #[cfg(not(target_os = "linux"))]
+    let appimage = false;
+    let supported = cfg!(windows) || appimage || feeds.is_some();
+    let source = PluginSource::new(app.clone(), feeds);
+    let settings = app.state::<Shell>().files.settings.clone();
+    let updates = Arc::new(Updates::new(hub.clone(), Box::new(source), settings, supported));
+    hub.set_updates(updates.clone());
+    thread::Builder::new().name("updates".into()).spawn(move || updates.run())?;
+    Ok(())
 }
 
 /// Shows the window, making it if it was closed.

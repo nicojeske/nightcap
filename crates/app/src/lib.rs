@@ -30,6 +30,7 @@ pub mod steam;
 pub mod steam_recording;
 pub mod supervisor;
 pub mod tray;
+pub mod update;
 pub mod video_info;
 pub mod warnings;
 #[cfg(windows)]

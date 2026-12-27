@@ -20,12 +20,16 @@ use crate::ipc::Status;
 use crate::markers::key;
 use crate::removal::Footage;
 use crate::settings;
+use crate::update::Updates;
 use crate::video_info::{self, VideoInfo};
 
 pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         state,
         take_view,
+        check_update,
+        install_update,
+        set_beta_updates,
         video,
         set_video,
         audio,
@@ -93,6 +97,30 @@ async fn voice_found(shell: State<'_, Shell>) -> Result<Vec<String>, String> {
     let audio = settings::load_audio(&shell.files.settings).map_err(|e| format!("{e:#}"))?;
     let devices = audio_devices().await?;
     Ok(voice_apps_among(&devices.apps, &audio.voice_apps))
+}
+
+fn updates(shell: &Shell) -> Result<&std::sync::Arc<Updates>, String> {
+    shell.hub.updates().ok_or_else(|| "Nightcap is still starting".into())
+}
+
+#[tauri::command]
+fn check_update(shell: State<Shell>) -> Result<(), String> {
+    updates(&shell)?.check();
+    Ok(())
+}
+
+#[tauri::command]
+fn install_update(shell: State<Shell>) -> Result<(), String> {
+    updates(&shell)?.install();
+    Ok(())
+}
+
+#[tauri::command]
+fn set_beta_updates(shell: State<Shell>, beta: bool) -> Result<(), String> {
+    updates(&shell)?.set_beta(beta).map_err(|e| {
+        log::error!("can't save the settings: {e:#}");
+        format!("{e:#}")
+    })
 }
 
 /// What the About & updates section shows.
