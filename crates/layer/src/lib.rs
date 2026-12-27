@@ -292,12 +292,8 @@ unsafe extern "system" fn create_instance(
                 ash::khr::external_memory_capabilities::NAME,
                 ash::khr::external_semaphore_capabilities::NAME,
             ];
-            let (names, _) = with_extensions(
-                (*info).pp_enabled_extension_names,
-                (*info).enabled_extension_count,
-                &wanted,
-                |_| true,
-            );
+            let (names, _) =
+                with_extensions((*info).pp_enabled_extension_names, (*info).enabled_extension_count, &wanted, |_| true);
             let mut more = *info;
             more.pp_enabled_extension_names = names.as_ptr();
             more.enabled_extension_count = names.len() as u32;
@@ -404,12 +400,10 @@ unsafe extern "system" fn create_device(
             ash::khr::external_semaphore::NAME,
             ash::khr::external_semaphore_fd::NAME,
         ];
-        let (names, mut capable) = with_extensions(
-            (*info).pp_enabled_extension_names,
-            (*info).enabled_extension_count,
-            &wanted,
-            |name| available.iter().any(|e| e.extension_name_as_c_str() == Ok(name)),
-        );
+        let (names, mut capable) =
+            with_extensions((*info).pp_enabled_extension_names, (*info).enabled_extension_count, &wanted, |name| {
+                available.iter().any(|e| e.extension_name_as_c_str() == Ok(name))
+            });
         let mut more = *info;
         more.pp_enabled_extension_names = names.as_ptr();
         more.enabled_extension_count = names.len() as u32;

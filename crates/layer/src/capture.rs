@@ -167,8 +167,8 @@ impl Capture {
                 .find(|&i| usable(i) && types[i].property_flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL))
                 .or_else(|| (0..types.len()).find(|&i| usable(i)))
                 .ok_or(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)?;
-            let mut export = vk::ExportMemoryAllocateInfo::default()
-                .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let mut export =
+                vk::ExportMemoryAllocateInfo::default().handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
             let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(self.image);
             let allocate = vk::MemoryAllocateInfo::default()
                 .allocation_size(requirements.size)
@@ -204,9 +204,7 @@ impl Capture {
         if slot.is_none() {
             // SAFETY: valid create infos on a valid device
             unsafe {
-                let allocate = vk::CommandBufferAllocateInfo::default()
-                    .command_pool(self.pool)
-                    .command_buffer_count(1);
+                let allocate = vk::CommandBufferAllocateInfo::default().command_pool(self.pool).command_buffer_count(1);
                 let commands = gpu.device.allocate_command_buffers(&allocate)?[0];
                 // a dispatchable handle made inside a layer needs the loader's dispatch table
                 if let Some(set) = gpu.set_loader_data {
@@ -279,10 +277,8 @@ impl Capture {
                 &[],
                 &before,
             );
-            let layers =
-                vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
-            let region =
-                vk::ImageCopy::default().src_subresource(layers).dst_subresource(layers).extent(extent.into());
+            let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
+            let region = vk::ImageCopy::default().src_subresource(layers).dst_subresource(layers).extent(extent.into());
             gpu.device.cmd_copy_image(commands, source, L::TRANSFER_SRC_OPTIMAL, image, L::GENERAL, &[region]);
             let after = [
                 barrier(source, L::TRANSFER_SRC_OPTIMAL, L::PRESENT_SRC_KHR, A::TRANSFER_READ, A::MEMORY_READ),

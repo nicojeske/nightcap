@@ -154,6 +154,16 @@ impl Writer {
         self.frames * u64::from(SAMPLE_RATE) / u64::from(self.fps)
     }
 
+    /// The sample at which the Tracks end: the video's end, but late enough that a packet starts in the video's
+    /// last chunk, so every stream has the same chunk numbers.
+    fn audio_end(&self) -> u64 {
+        let video = self.video_samples();
+        let chunk = CHUNK_MS * u64::from(SAMPLE_RATE) / 1000;
+        let Some(last) = video.checked_sub(1).map(|v| v / chunk * chunk) else { return 0 };
+        let size = self.tracks.first().map_or(1024, |t| u64::from(t.encoder.frame_size()));
+        video.max(last.next_multiple_of(size) + 1)
+    }
+
     fn encode_audio(&mut self, k: usize) -> Result<()> {
         let limit = self.video_samples();
         loop {
@@ -224,13 +234,12 @@ impl Writer {
 
     /// Ends the Recording: the last chunk of every stream and the final `session.mpd`.
     pub fn finish(mut self) -> Result<PathBuf> {
-        let total = self.video_samples();
+        let end = self.audio_end();
         for k in 0..TRACKS {
             let track = &mut self.tracks[k];
             let size = track.encoder.frame_size() as usize;
             // silence where the capture stopped short of the video
-            let want = (total - track.sent.min(total)) as usize;
-            track.pending.resize(want * 2, 0.0);
+            track.pending.resize((end - track.sent.min(end)) as usize * 2, 0.0);
             while !self.tracks[k].pending.is_empty() {
                 let track = &mut self.tracks[k];
                 track.pending.resize(track.pending.len().max(size * 2), 0.0);
@@ -238,10 +247,10 @@ impl Writer {
                 track.pending.drain(..size * 2);
                 track.sent += size as u64;
                 track.encoder.send_frame(&frame)?;
-                self.write_packets(k, total)?;
+                self.write_packets(k, end)?;
             }
             self.tracks[k].encoder.send_eof()?;
-            self.write_packets(k, total)?;
+            self.write_packets(k, end)?;
         }
         self.output.write_trailer()?;
         if self.frames > 0 {
@@ -396,6 +405,17 @@ mod tests {
         for k in 0..6 {
             assert!(folder.join(format!("chunk-stream{k}-00002.m4s")).exists(), "stream {k}");
             assert!(!folder.join(format!("chunk-stream{k}-00003.m4s")).exists(), "stream {k}");
+        }
+    }
+
+    #[test]
+    fn every_stream_ends_on_the_videos_chunk_number() {
+        // 15 s and one frame: the video has a sixth chunk, but no AAC frame starts within those 800 samples
+        let dir = tempfile::tempdir().unwrap();
+        let folder = record(dir.path(), 901.0 / 60.0, 0.0, |_| {});
+        for k in 0..6 {
+            assert!(folder.join(format!("chunk-stream{k}-00006.m4s")).exists(), "stream {k}");
+            assert!(!folder.join(format!("chunk-stream{k}-00007.m4s")).exists(), "stream {k}");
         }
     }
 
