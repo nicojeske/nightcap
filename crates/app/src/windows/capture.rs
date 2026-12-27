@@ -125,7 +125,7 @@ fn winrt_device(device: &ID3D11Device) -> windows::core::Result<IDirect3DDevice>
     unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?) }?.cast()
 }
 
-fn d3d_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
+pub fn d3d_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
     let mut last = windows::core::Error::empty();
     // WARP where there is no GPU at all
     for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {

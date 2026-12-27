@@ -12,6 +12,7 @@ use ffmpeg_next::ffi;
 
 use super::protocol::Msg;
 use crate::colour::{self, Source};
+use crate::encode::{VideoEncoder, VideoSettings};
 
 type EglDisplay = *mut c_void;
 type EglDevice = *mut c_void;
@@ -254,6 +255,39 @@ fn program(gl: &Gl, main: &str) -> Result<Program> {
         (gl.uniform_float)((gl.uniform_location)(name, c"paper_white".as_ptr()), colour::PAPER_WHITE_NITS);
         Ok(Program { name, mode: (gl.uniform_location)(name, c"mode".as_ptr()) })
     }
+}
+
+/// Whether `av1_nvenc` opens on the first NVIDIA GPU. Leaves the process: see `worker::run`.
+pub fn probe_av1() -> ! {
+    let opened = open_av1().map_err(|e| log::info!("no AV1 here: {e:#}")).is_ok();
+    // SAFETY: nothing to flush but the log, which isn't buffered
+    unsafe { libc::_exit(i32::from(!opened)) }
+}
+
+fn open_av1() -> Result<()> {
+    ffmpeg::init()?;
+    let (mut device, settings) = (null_mut(), VideoSettings::probe());
+    // SAFETY: FFmpeg fills in the device and the frames, which live until the process ends
+    unsafe {
+        let kind = ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA;
+        if ffi::av_hwdevice_ctx_create(&mut device, kind, null(), null_mut(), 0) < 0 {
+            bail!("no CUDA device");
+        }
+        let frames = ffi::av_hwframe_ctx_alloc(device);
+        if frames.is_null() {
+            bail!("no CUDA frames");
+        }
+        let context = (*frames).data.cast::<ffi::AVHWFramesContext>();
+        (*context).format = ffi::AVPixelFormat::AV_PIX_FMT_CUDA;
+        (*context).sw_format = ffi::AVPixelFormat::AV_PIX_FMT_NV12;
+        (*context).width = settings.width as i32;
+        (*context).height = settings.height as i32;
+        if ffi::av_hwframe_ctx_init(frames) < 0 {
+            bail!("can't make CUDA frames");
+        }
+        VideoEncoder::open_nvenc(settings, ffmpeg::format::Pixel::CUDA, frames)?;
+    }
+    Ok(())
 }
 
 /// A GL context on the game's GPU and FFmpeg's CUDA device on it.

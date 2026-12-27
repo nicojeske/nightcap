@@ -19,6 +19,13 @@ pub struct VideoSettings {
     pub codec: Codec,
 }
 
+impl VideoSettings {
+    /// A small AV1 stream, to see whether the encoder opens at all.
+    pub fn probe() -> VideoSettings {
+        VideoSettings { width: 640, height: 360, fps: 60, quality: Quality::Standard, codec: Codec::Av1 }
+    }
+}
+
 /// How much of the Standard rate a Recording gets.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

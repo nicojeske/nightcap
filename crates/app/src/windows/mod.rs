@@ -12,6 +12,11 @@ pub mod registry;
 mod window;
 pub mod worker;
 
+/// Ok if `av1_nvenc` opens on this PC.
+pub fn probe_av1() -> anyhow::Result<()> {
+    frames::probe_av1()
+}
+
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
 /// The performance counter in microseconds: the clock WGC frames and WASAPI packets are stamped with.

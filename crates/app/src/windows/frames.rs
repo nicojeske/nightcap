@@ -14,9 +14,9 @@ fn converter(capture: &WindowCapture, settings: VideoSettings) -> Result<Convert
 }
 
 #[cfg(not(feature = "e2e-cpu-encoder"))]
-pub use nvenc::Frames;
+pub use nvenc::{Frames, probe_av1};
 #[cfg(feature = "e2e-cpu-encoder")]
-pub use x264::Frames;
+pub use x264::{Frames, probe_av1};
 
 #[cfg(not(feature = "e2e-cpu-encoder"))]
 mod nvenc {
@@ -24,9 +24,10 @@ mod nvenc {
 
     use anyhow::bail;
     use ffmpeg::ffi;
-    use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, ID3D11Texture2D};
+    use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, ID3D11Device, ID3D11Texture2D};
     use windows::core::Interface;
 
+    use super::super::capture::d3d_device;
     use super::*;
 
     /// `AVD3D11VADeviceContext` of `libavutil/hwcontext_d3d11va.h`, which the bindings leave out.
@@ -45,18 +46,25 @@ mod nvenc {
         texture_infos: *mut c_void,
     }
 
-    /// FFmpeg's pool of D3D11 textures on the capture's device.
-    pub struct Frames {
-        converter: Converter,
+    /// Ok if `av1_nvenc` opens on the graphics device.
+    pub fn probe_av1() -> Result<()> {
+        let (device, _) = d3d_device()?;
+        let settings = VideoSettings::probe();
+        let pool = Pool::new(&device, settings)?;
+        // SAFETY: the frames context was just initialised and lives as long as `pool`
+        unsafe { VideoEncoder::open_nvenc(settings, ffmpeg::format::Pixel::D3D11, pool.frames) }?;
+        Ok(())
+    }
+
+    /// FFmpeg's pool of NV12 textures on a Direct3D 11 device.
+    struct Pool {
         device: *mut ffi::AVBufferRef,
         frames: *mut ffi::AVBufferRef,
     }
 
-    impl Frames {
-        /// The encoder for pictures of `settings`' size from `capture`, and its frames.
-        pub fn open(capture: &WindowCapture, settings: VideoSettings) -> Result<(Frames, VideoEncoder)> {
-            let converter = converter(capture, settings)?;
-            let mut out = Frames { converter, device: std::ptr::null_mut(), frames: std::ptr::null_mut() };
+    impl Pool {
+        fn new(d3d: &ID3D11Device, settings: VideoSettings) -> Result<Pool> {
+            let mut out = Pool { device: std::ptr::null_mut(), frames: std::ptr::null_mut() };
             // SAFETY: FFmpeg allocates the contexts; the device reference passed in is FFmpeg's to release
             unsafe {
                 out.device = ffi::av_hwdevice_ctx_alloc(ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA);
@@ -64,7 +72,7 @@ mod nvenc {
                     bail!("FFmpeg has no Direct3D 11 device");
                 }
                 let device = (*out.device).data.cast::<ffi::AVHWDeviceContext>();
-                (*(*device).hwctx.cast::<DeviceContext>()).device = capture.device.clone().into_raw();
+                (*(*device).hwctx.cast::<DeviceContext>()).device = d3d.clone().into_raw();
                 if ffi::av_hwdevice_ctx_init(out.device) < 0 {
                     bail!("FFmpeg can't use the capture's Direct3D 11 device");
                 }
@@ -82,9 +90,33 @@ mod nvenc {
                     bail!("can't make Direct3D 11 frames of {}x{}", settings.width, settings.height);
                 }
             }
+            Ok(out)
+        }
+    }
+
+    impl Drop for Pool {
+        fn drop(&mut self) {
+            // SAFETY: ours, or null
+            unsafe {
+                ffi::av_buffer_unref(&mut self.frames);
+                ffi::av_buffer_unref(&mut self.device);
+            }
+        }
+    }
+
+    /// The converted picture in FFmpeg's textures on the capture's device.
+    pub struct Frames {
+        converter: Converter,
+        pool: Pool,
+    }
+
+    impl Frames {
+        /// The encoder for pictures of `settings`' size from `capture`, and its frames.
+        pub fn open(capture: &WindowCapture, settings: VideoSettings) -> Result<(Frames, VideoEncoder)> {
+            let out = Frames { converter: converter(capture, settings)?, pool: Pool::new(&capture.device, settings)? };
             let encoder = encode::open_or_fall_back(settings, |settings| {
                 // SAFETY: the frames context was just initialised and lives as long as `out`
-                unsafe { VideoEncoder::open_nvenc(settings, ffmpeg::format::Pixel::D3D11, out.frames) }
+                unsafe { VideoEncoder::open_nvenc(settings, ffmpeg::format::Pixel::D3D11, out.pool.frames) }
             })?;
             Ok((out, encoder))
         }
@@ -96,7 +128,7 @@ mod nvenc {
             let mut frame = ffmpeg::frame::Video::empty();
             // SAFETY: an empty frame to fill; data[0] is then a texture of the pool, data[1] its index
             unsafe {
-                if ffi::av_hwframe_get_buffer(self.frames, frame.as_mut_ptr(), 0) < 0 {
+                if ffi::av_hwframe_get_buffer(self.pool.frames, frame.as_mut_ptr(), 0) < 0 {
                     bail!("no free Direct3D 11 frame");
                 }
                 let raw = (*frame.as_mut_ptr()).data[0].cast::<c_void>();
@@ -105,16 +137,6 @@ mod nvenc {
                 capture.context.CopySubresourceRegion(texture, index, 0, 0, 0, converted, 0, None);
             }
             Ok(frame)
-        }
-    }
-
-    impl Drop for Frames {
-        fn drop(&mut self) {
-            // SAFETY: ours, or null
-            unsafe {
-                ffi::av_buffer_unref(&mut self.frames);
-                ffi::av_buffer_unref(&mut self.device);
-            }
         }
     }
 }
@@ -127,6 +149,11 @@ mod x264 {
     };
 
     use super::*;
+
+    /// The CPU build has no AV1 to offer.
+    pub fn probe_av1() -> Result<()> {
+        anyhow::bail!("no NVENC in this build")
+    }
 
     /// The converted picture read back into memory.
     pub struct Frames {
