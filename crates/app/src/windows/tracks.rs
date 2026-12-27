@@ -33,6 +33,8 @@ use crate::steam::runs::Process;
 
 /// How often the processes, the audio sessions and the devices are looked at again.
 const LOOK: Duration = Duration::from_millis(500);
+/// How long until a capture that failed is tried again (some processes can't be captured at all).
+const AGAIN_US: i64 = 5_000_000;
 
 /// The captures of one worker, running until dropped.
 pub struct Captures {
@@ -76,6 +78,8 @@ fn keep(stop: &AtomicBool, game: &Mutex<HashSet<u32>>, settings: &AudioSettings,
         CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?
     };
     let mut running: HashMap<Tap, Stream> = HashMap::new();
+    // the captures that failed, and since when
+    let mut failed: HashMap<Tap, i64> = HashMap::new();
     // the mic's device id, and its capture
     let mut mic: Option<(String, Stream)> = None;
     // the processes that had sound to play, with their start times
@@ -100,9 +104,16 @@ fn keep(stop: &AtomicBool, game: &Mutex<HashSet<u32>>, settings: &AudioSettings,
 
         let game = game.lock().map(|g| g.clone()).unwrap_or_default();
         let wanted = taps(&processes, &game, &playing.keys().copied().collect(), &settings.voice_apps, nightcap);
-        running.retain(|tap, stream| wanted.contains(tap) && !stream.ended());
+        let now = super::now_us();
+        failed.retain(|tap, &mut since| wanted.contains(tap) && now - since < AGAIN_US);
+        running.retain(|tap, stream| {
+            if wanted.contains(tap) && stream.ended() {
+                failed.insert(*tap, now);
+            }
+            wanted.contains(tap) && !stream.ended()
+        });
         for tap in wanted {
-            if running.contains_key(&tap) {
+            if running.contains_key(&tap) || failed.contains_key(&tap) {
                 continue;
             }
             match Stream::start(Source::Process(tap.pid), tap.track, next_source(), pieces.clone()) {
