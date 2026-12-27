@@ -15,6 +15,7 @@ import time
 from .. import fakeapp, nightcap
 from ..checks import Evidence, Result, check, fail, ok, skip
 from ..home import FAKE_GAME, FAKE_GAME32, STEAM
+from ..session import GAME_START_S
 from . import again
 
 GAME_S = 20
@@ -51,16 +52,17 @@ for _original in again.recording_checks():
 # --- an older layer, and replacing it under a running Game ------------------------------------------------
 
 
-def _warned(r, timeout: float = 20) -> list[str]:
-    """Waits for the warning about the old layer; returns the last warnings and fails on a Recording."""
-    deadline = time.monotonic() + timeout
+def _warned(r, game) -> list[str]:
+    """Waits, while `game` runs, for the warning about its old layer; returns the last warnings and fails on a
+    Recording."""
+    deadline = time.monotonic() + GAME_START_S
     warnings: list[str] = []
     while time.monotonic() < deadline:
         status = r.recorder.status()
         warnings = [w["title"] for w in status["warnings"]] if "warnings" in status else warnings
         if status.get("recording"):
             raise AssertionError(f"Nightcap records a Game that holds an older layer: {status['recording']}")
-        if WARNING in warnings:
+        if WARNING in warnings or game.poll() is not None:
             return warnings
         time.sleep(0.2)
     return warnings
@@ -76,19 +78,22 @@ def _old_layer(r) -> dict:
     shutil.copy2(s.home / nightcap.OLD_LAYER, tmp)
     tmp.rename(installed)
     before = again.recordings(r)
-    with open(r.dir / "logs/game-old-layer.log", "w") as log:
-        game = s.steam_launch(
-            FAKE_GAME.appid, app, *SIZE, "--duration", str(OLD_GAME_S), "--no-audio",
-            runtime=True, stdout=subprocess.DEVNULL, stderr=log,
-        )  # fmt: skip
-        seen = {"warned": _warned(r)}
+    cmd = (app, *SIZE, "--duration", str(OLD_GAME_S), "--no-audio")
+    with (
+        open(r.dir / "logs/game-old-layer.log", "w") as log,
+        again.running_game(s, FAKE_GAME.appid, *cmd, runtime=True, stdout=subprocess.DEVNULL, stderr=log) as game,
+    ):
+        seen = {"warned": _warned(r, game)}
+        # a Game that hasn't loaded the old layer yet would load the new one after the restart
+        if WARNING not in seen["warned"]:
+            raise AssertionError(f"no warning {WARNING!r} from the running Game: {seen['warned']}")
         # Nightcap starts again, and so replaces the layer the running Game has loaded
         rec.stop()
         rec.start(s, r.dir / "logs/recorder-restart.log")
         rec.wait_ready()
         seen["reinstalled"] = installed.read_bytes() == current
         seen["alive_after"] = game.poll() is None
-        seen["warned_again"] = _warned(r)
+        seen["warned_again"] = _warned(r, game)
         time.sleep(3)
         seen["recording"] = rec.status().get("recording")
         seen["rc"] = game.wait(OLD_GAME_S + 120)
@@ -117,8 +122,6 @@ def older_protocol(ev: Evidence) -> Result:
         return skip("only Nightcap installs a layer")
     if "error" in seen:
         return fail(seen["error"])
-    if WARNING not in seen["warned"]:
-        return fail(f"no warning {WARNING!r}: {seen['warned']}")
     if seen["recording"] or seen["new_recordings"]:
         return fail(f"recorded anyway: {seen['new_recordings']}")
     return ok(f"warned {WARNING!r}, no Recording")

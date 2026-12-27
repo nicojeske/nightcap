@@ -18,9 +18,10 @@ pnpm -C ui build
 [ "$platform" = linux ] || exit 0
 
 stage=target/bundle-stage
+built=${CARGO_TARGET_DIR:-target}
 rm -rf "$stage"
 mkdir -p "$stage/layer/64" "$stage/layer/32"
 cargo build --release -p nightcap-layer
 cargo build --release -p nightcap-layer --target i686-unknown-linux-gnu
-cp target/release/libnightcap_layer.so "$stage/layer/64/"
-cp target/i686-unknown-linux-gnu/release/libnightcap_layer.so "$stage/layer/32/"
+cp "$built/release/libnightcap_layer.so" "$stage/layer/64/"
+cp "$built/i686-unknown-linux-gnu/release/libnightcap_layer.so" "$stage/layer/32/"

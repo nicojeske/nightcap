@@ -12,6 +12,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .home import cargo_target
+from .session import GAME_START_S
+
 REPO = Path(__file__).resolve().parents[3]
 INSTALL = ".local/opt/nightcap"
 # Where Nightcap installs its layer (the session sets no XDG_DATA_HOME)
@@ -47,9 +50,9 @@ class LinuxNightcap:
         build = ["cargo", "build", "-q", "--release", "-p"]
         subprocess.run([*build, "nightcap", "-p", "nightcap-layer"], cwd=REPO, check=True)
         subprocess.run([*build, "nightcap-layer", "--target", I686], cwd=REPO, check=True)
-        old = ["nightcap-layer", "--features", "test-old-protocol", "--target-dir", "target/test-old-layer"]
+        old = ["nightcap-layer", "--features", "test-old-protocol", "--target-dir", cargo_target() / "test-old-layer"]
         subprocess.run([*build, *old], cwd=REPO, check=True)
-        release = REPO / "target/release"
+        release = cargo_target() / "release"
         out = self.cache / "nightcap"
         shutil.rmtree(out, ignore_errors=True)
         self.bundle, self.old_layer = out / "app", out / "old-layer.so"
@@ -58,10 +61,10 @@ class LinuxNightcap:
         shutil.copy2(release / "nightcap", self.bundle / "nightcap")
         for so in sorted((REPO / ".ffmpeg/linux64/lib").glob("*.so*")):
             shutil.copy2(so, lib / so.name, follow_symlinks=False)
-        for bits, built in (("64", release), ("32", REPO / "target" / I686 / "release")):
+        for bits, built in (("64", release), ("32", cargo_target() / I686 / "release")):
             (self.bundle / "layer" / bits).mkdir(parents=True)
             shutil.copy2(built / LIBRARY, self.bundle / "layer" / bits / LIBRARY)
-        shutil.copy2(REPO / "target/test-old-layer/release" / LIBRARY, self.old_layer)
+        shutil.copy2(cargo_target() / "test-old-layer/release" / LIBRARY, self.old_layer)
         if self.appimage:
             shutil.rmtree(self.bundle)
             unpacked = out / "squashfs-root"
@@ -114,7 +117,7 @@ class LinuxNightcap:
     def wait_ready(self, timeout: float = 30) -> None:
         self._wait("answer", lambda st: st["recording"] is None, timeout)
 
-    def wait_recording(self, timeout: float = 30) -> None:
+    def wait_recording(self, timeout: float = GAME_START_S) -> None:
         self._wait("start recording", lambda st: st["recording"] is not None, timeout)
 
     def wait_finished(self, count: int, timeout: float = 120) -> None:
@@ -183,7 +186,7 @@ class WindowsNightcap:
     def provision(self) -> None:
         subprocess.run([REPO / "scripts/fetch-ffmpeg", REPO / ".ffmpeg", "win64"], check=True)
         ffmpeg = REPO / ".ffmpeg/win64"
-        release = REPO / "target" / WINDOWS_TARGET / "release"
+        release = cargo_target() / WINDOWS_TARGET / "release"
         features = ["--features", "nightcap/e2e-cpu-encoder"]
         if self.fast or self.installer:
             _build_window()
