@@ -1,6 +1,6 @@
 # Releasing
 
-GitHub Actions builds releases on the public mirror, `github.com/nicojeske/nightcap` (ADR 0004). Forgejo pushes `main` and the tags there. Setting that up, once, is `scripts/setup-release`.
+GitHub Actions builds releases on the public mirror, `github.com/nicojeske/nightcap` (ADR 0004). Forgejo pushes `main` and the tags there, with a deploy key and the branch filter `main`; Forgejo's own Actions unit stays off, or it would run the release workflow too. `scripts/check-release-setup` checks the whole setup.
 
 ## A release
 
@@ -24,7 +24,7 @@ The same with `scripts/tag-release 0.3.0-beta.1`. It is published as a prereleas
 | Releases | `https://github.com/nicojeske/nightcap/releases/latest/download/latest.json` | the newest published release |
 | Beta updates | `https://github.com/nicojeske/nightcap/releases/download/feeds/beta.json` | the newer of the newest beta and release |
 
-The `feeds` release is a prerelease that only carries `beta.json`. Don't delete it or its tag. The `feeds` tag lives on Forgejo (`scripts/setup-release` pushes it): the mirror deletes tags and branches that exist only on GitHub. To withdraw a bad beta, delete its release and upload an older `latest.json` to `feeds` as `beta.json`.
+The `feeds` release is a prerelease that only carries `beta.json`. Don't delete it or its tag. Its tag must come from Forgejo (`git tag feeds main && git push origin feeds`, once, before the first release): the mirror deletes tags and branches that exist only on GitHub. To withdraw a bad beta, delete its release and upload an older `latest.json` to `feeds` as `beta.json`.
 
 ## Signing key
 
