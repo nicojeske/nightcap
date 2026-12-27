@@ -76,6 +76,8 @@ class LinuxNightcap:
         shutil.copytree(self.bundle, s.home / INSTALL, symlinks=True)
         shutil.copy2(self.old_layer, s.home / OLD_LAYER)
         self.exe = f"{s.inside_home}/{INSTALL}/{'AppRun' if self.appimage else 'nightcap'}"
+        # the layers Nightcap installs from, beside its binary
+        self.bundled_layer = "usr/bin/layer" if self.appimage else "layer"
         # the main process's whole command line, for pgrep -f: AppRun execs the binary by its name alone
         self.main_pattern = "^nightcap$" if self.appimage else f"^{self.exe}$"
 
