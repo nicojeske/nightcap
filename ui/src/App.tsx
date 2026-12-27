@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type SectionId, type State, type View } from "./api";
+import { api, type BufferInfo, type SectionId, type State, type View } from "./api";
+import { useBuffer } from "./useBuffer";
 import { dotted, SECTIONS } from "./model";
 import { AudioTracks } from "./sections/AudioTracks";
 import { Buffer } from "./sections/Buffer";
@@ -10,6 +11,7 @@ import { Video } from "./sections/Video";
 export function App() {
   const [state, setState] = useState<State | null>(null);
   const [view, setView] = useState<View>({ section: "status", warning: null });
+  const buffer = useBuffer();
 
   const refresh = useCallback(() => void api.state().then(setState), []);
   useEffect(() => {
@@ -43,15 +45,15 @@ export function App() {
           <span className="muted">Nightcap {state.version}</span>
         </div>
       </nav>
-      <main>{section(view, state, go)}</main>
+      <main>{section(view, state, go, buffer)}</main>
     </div>
   );
 }
 
-function section(view: View, state: State, go: (section: SectionId) => void) {
+function section(view: View, state: State, go: (section: SectionId) => void, buffer: BufferInfo | null) {
   switch (view.section) {
     case "status":
-      return <Status status={state.status} highlight={view.warning} onGo={go} onOpenLog={api.openLog} />;
+      return <Status status={state.status} buffer={buffer} highlight={view.warning} onGo={go} onOpenLog={api.openLog} />;
     case "video":
       return <Video />;
     case "audio":
@@ -59,7 +61,7 @@ function section(view: View, state: State, go: (section: SectionId) => void) {
     case "marker":
       return <MarkerHotkey />;
     case "buffer":
-      return <Buffer root={state.root} />;
+      return <Buffer info={buffer} />;
     default:
       return (
         <>

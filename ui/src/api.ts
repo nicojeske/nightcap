@@ -20,7 +20,6 @@ export interface State {
     warnings: Warning[];
   };
   version: string;
-  root: string;
 }
 
 export interface View {
@@ -74,7 +73,44 @@ export interface VideoInfo extends VideoPrefs {
   gb_per_hour: Record<Quality, number>;
 }
 
+export interface Limits {
+  hours: number;
+  gb: number;
+}
+
+export interface Held {
+  name: string;
+  appid: number;
+  game: string;
+  /** When the Recording began, Unix seconds. */
+  start: number;
+  seconds: number;
+  bytes: number;
+  running: boolean;
+}
+
+export interface BufferInfo extends Limits {
+  /** Oldest first. */
+  recordings: Held[];
+  seconds: number;
+  bytes: number;
+  root: string;
+  missing: boolean;
+  moving: { done: number; total: number } | null;
+}
+
+/** What lower limits would delete: per Recording, the seconds that go from its start. */
+export interface Preview {
+  cuts: Record<string, number>;
+  bytes: number;
+}
+
 export const api = {
+  buffer: () => invoke<BufferInfo>("buffer"),
+  bufferPreview: (prefs: Limits) => invoke<Preview>("buffer_preview", { prefs }),
+  setBufferLimits: (prefs: Limits) => invoke<void>("set_buffer_limits", { prefs }),
+  pickFolder: () => invoke<string | null>("pick_folder"),
+  changeRoot: (root: string, discard: boolean) => invoke<void>("change_root", { root, discard }),
   marker: () => invoke<Marker>("marker"),
   setMarkerHotkey: (combination: Combination) => invoke<void>("set_marker_hotkey", { ...combination }),
   confirmMarkerHotkey: () => invoke<void>("confirm_marker_hotkey"),
