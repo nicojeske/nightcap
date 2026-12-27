@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""The parts of a desktop the session lacks, on its D-Bus session bus, for the supervision checks:
+
+- logind's Manager (org.freedesktop.login1): `Inhibit` hands out an inhibitor and notes when it is closed,
+  and `de.nicojeske.nightcap.E2e.Announce` emits one of logind's signals.
+- a notification server that notes what it is asked to show.
+
+Everything it notes is one JSON line in the file named by the first argument.
+"""
+
+import json
+import os
+import sys
+import time
+
+import dbus
+import dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+LOG = open(sys.argv[1], "a", buffering=1)  # noqa: SIM115 - open as long as the process
+
+
+def note(event: str, **data) -> None:
+    LOG.write(json.dumps({"t": time.time(), "event": event, **data}) + "\n")
+
+
+class Logind(dbus.service.Object):
+    MANAGER = "org.freedesktop.login1.Manager"
+
+    @dbus.service.method(MANAGER, in_signature="ssss", out_signature="h")
+    def Inhibit(self, what, who, why, mode):
+        read, write = os.pipe()
+
+        def closed(fd, _condition):
+            note("released", who=str(who))
+            os.close(fd)
+            return False
+
+        GLib.io_add_watch(read, GLib.IO_HUP, closed)
+        note("inhibit", what=str(what), who=str(who), mode=str(mode))
+        handle = dbus.types.UnixFd(write)  # a duplicate, which the reply takes along
+        os.close(write)
+        return handle
+
+    @dbus.service.signal(MANAGER, signature="b")
+    def PrepareForSleep(self, start):
+        pass
+
+    @dbus.service.signal(MANAGER, signature="b")
+    def PrepareForShutdown(self, start):
+        pass
+
+    @dbus.service.method("de.nicojeske.nightcap.E2e", in_signature="sb")
+    def Announce(self, signal, start):
+        note("announce", signal=str(signal), start=bool(start))
+        getattr(self, str(signal))(start)
+
+
+class Notifications(dbus.service.Object):
+    NAME = "org.freedesktop.Notifications"
+
+    @dbus.service.method(NAME, in_signature="susssasa{sv}i", out_signature="u")
+    def Notify(self, app, replaces, icon, summary, body, actions, hints, timeout):
+        note("notify", summary=str(summary), body=str(body))
+        return 1
+
+    @dbus.service.method(NAME, out_signature="as")
+    def GetCapabilities(self):
+        return ["body"]
+
+    @dbus.service.method(NAME, out_signature="ssss")
+    def GetServerInformation(self):
+        return ("nc-e2e", "nightcap", "1", "1.2")
+
+
+def main() -> None:
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    names = [
+        dbus.service.BusName(n, bus, replace_existing=True, do_not_queue=True)
+        for n in ("org.freedesktop.login1", "org.freedesktop.Notifications")
+    ]
+    objects = [Logind(bus, "/org/freedesktop/login1"), Notifications(bus, "/org/freedesktop/Notifications")]
+    note("ready")
+    GLib.MainLoop().run()
+    del names, objects
+
+
+main()

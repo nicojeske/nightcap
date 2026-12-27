@@ -7,6 +7,7 @@ pub mod devices;
 mod gpu;
 pub mod layer;
 pub mod portal;
+mod power;
 pub mod procs;
 pub mod routing;
 pub mod worker;

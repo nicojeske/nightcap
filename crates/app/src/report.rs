@@ -2,13 +2,18 @@
 //! error). Platform-neutral.
 
 use std::io::{BufRead as _, BufReader, Read, Write as _};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Report {
-    /// A Recording of this size has started.
-    Recording(u32, u32),
+    /// Waiting for the Game's picture: nothing is due from the worker.
+    Waiting,
+    /// Starting or ending a Recording.
+    Busy,
+    /// A Recording of this size has started, into this folder.
+    Recording { width: u32, height: u32, folder: PathBuf },
     /// The window shows nothing but black yet (Windows).
     Black,
     /// The Game window is gone; the Recording waits for it.
@@ -18,9 +23,13 @@ pub enum Report {
 }
 
 impl Report {
-    fn line(self) -> String {
+    fn line(&self) -> String {
         match self {
-            Report::Recording(width, height) => format!("recording {width} {height}"),
+            Report::Waiting => "waiting".into(),
+            Report::Busy => "busy".into(),
+            Report::Recording { width, height, folder } => {
+                format!("recording {width} {height} {}", folder.to_string_lossy())
+            }
             Report::Black => "black".into(),
             Report::Lost => "lost".into(),
             Report::Found => "found".into(),
@@ -28,9 +37,16 @@ impl Report {
     }
 
     fn parse(line: &str) -> Option<Report> {
-        let mut words = line.split(' ');
+        // the folder, last, may have spaces
+        let mut words = line.splitn(4, ' ');
         Some(match words.next()? {
-            "recording" => Report::Recording(words.next()?.parse().ok()?, words.next()?.parse().ok()?),
+            "waiting" => Report::Waiting,
+            "busy" => Report::Busy,
+            "recording" => Report::Recording {
+                width: words.next()?.parse().ok()?,
+                height: words.next()?.parse().ok()?,
+                folder: words.next()?.into(),
+            },
             "black" => Report::Black,
             "lost" => Report::Lost,
             "found" => Report::Found,
@@ -39,7 +55,7 @@ impl Report {
     }
 
     /// Tells the main process (called in a worker). One that is gone doesn't listen.
-    pub fn send(self) {
+    pub fn send(&self) {
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{}", self.line()).and_then(|()| out.flush());
     }
@@ -67,7 +83,8 @@ mod tests {
 
     #[test]
     fn what_a_worker_says_is_read_back() {
-        let all = [Report::Recording(2560, 1440), Report::Black, Report::Lost, Report::Found];
+        let recording = Report::Recording { width: 2560, height: 1440, folder: "/r/video/bg_1 x".into() };
+        let all = [Report::Waiting, Report::Busy, recording, Report::Black, Report::Lost, Report::Found];
         let text: String = all.iter().map(|r| r.line() + "\n").collect();
         let heard: Vec<Report> = listen(std::io::Cursor::new(format!("noise\n{text}"))).unwrap().iter().collect();
         assert_eq!(heard, all);

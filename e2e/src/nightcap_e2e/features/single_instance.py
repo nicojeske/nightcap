@@ -55,8 +55,8 @@ def second_launch(run):
     except subprocess.TimeoutExpired:
         seen["exit"] = None
     seen["opened"] = _until(lambda: _windows(s) == 1)
-    # the main process: Nightcap without arguments (the workers have some)
-    seen["mains"] = len(_pids(s, rec.main_pattern))
+    # the main process, which the supervisor (Nightcap without arguments) runs
+    seen["mains"] = len(_pids(s, f"{rec.process_pattern} main( --restarted)?$"))
     time.sleep(5)  # recording with the window open
     (s.home / "e2e/close.js").write_text(CLOSE)
     s.run("bash", "-c", RUN_SCRIPT, "close", f"{s.inside_home}/e2e/close.js", capture_output=True, check=False)

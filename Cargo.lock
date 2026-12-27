@@ -2884,6 +2884,7 @@ dependencies = [
  "keyvalues-parser",
  "libc",
  "log",
+ "notify-rust",
  "pipewire",
  "serde",
  "serde_json",

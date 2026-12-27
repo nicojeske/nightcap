@@ -105,6 +105,7 @@ fn record_game(job: &Job) -> Result<()> {
     let audio = Capture::start(job.reaper, settings).context("capturing the audio")?;
     let socket = job.socket.as_raw_fd();
     let mut texture: Option<Texture> = None;
+    Report::Waiting.send();
     // a layer that is gone by now leaves nothing to record
     let mut first_frame_by = Instant::now() + FIRST_FRAME_WITHIN;
     let mut alive = request(socket).is_ok();
@@ -124,6 +125,7 @@ fn record_game(job: &Job) -> Result<()> {
                     End::Resized(next) => {
                         log::info!("the window is {}x{} now: a new Recording", next.msg.width, next.msg.height);
                         texture = Some(next);
+                        Report::Waiting.send();
                         first_frame_by = Instant::now() + FIRST_FRAME_WITHIN;
                         alive = request(socket).is_ok();
                     }
@@ -133,6 +135,8 @@ fn record_game(job: &Job) -> Result<()> {
             None => {}
         }
     }
+    // a hang in the driver's teardown is watched too
+    Report::Busy.send();
     drop(audio);
     gpu.close();
     Ok(())
@@ -140,6 +144,7 @@ fn record_game(job: &Job) -> Result<()> {
 
 /// One Recording, from the frame `image` holds.
 fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shape: &Msg) -> Result<End> {
+    Report::Busy.send();
     // read again for every Recording: a change applies from the next one
     let VideoPrefs { quality, codec } = VideoPrefs::load()?;
     let settings = VideoSettings { width: image.width, height: image.height, fps: FPS, quality, codec };
@@ -157,9 +162,10 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
     };
     let writer = Writer::create(&job.root, new, OffsetDateTime::now_utc)?;
     log::info!("recording {} at {}x{} into {}", job.game, image.width, image.height, writer.folder().display());
+    let folder = writer.folder().into();
     let muxer = Muxer::start(writer)?;
 
-    Report::Recording(image.width, image.height).send();
+    Report::Recording { width: image.width, height: image.height, folder }.send();
 
     // Opening the encoder took a while: the Recording starts with what the Game shows now, not with a frame
     // that would have to stand still until the first tick catches up

@@ -65,6 +65,27 @@ pub fn no_nvenc(game: &str) -> Warning {
     Warning::new(NO_NVENC, Section::Video, "Nightcap can't record: no NVENC", body)
 }
 
+/// The id of the warning that a Game run is given up because its worker kept failing.
+pub const WORKER_FAILED: &str = "worker-failed";
+
+/// Why this run of `game` isn't recorded any more.
+pub fn worker_failed(game: &str) -> Warning {
+    let body = format!(
+        "Nightcap's recording worker failed 3 times during this run of {game}, so the run isn't recorded any more. \
+         Nightcap tries again when you next start a game. The log says what went wrong."
+    );
+    Warning::new(WORKER_FAILED, Section::Status, format!("Recording {game}: worker failed 3 times"), body)
+}
+
+/// The id of the warning that Nightcap crashed and started again.
+pub const RESTARTED: &str = "restarted";
+
+pub fn restarted() -> Warning {
+    let body = "Nightcap stopped unexpectedly and has started again. What was recorded until then is kept. The log \
+                says what went wrong.";
+    Warning::new(RESTARTED, Section::Status, "Nightcap restarted after a crash", body)
+}
+
 /// The active warnings, oldest first.
 #[derive(Default, Debug)]
 pub struct Warnings(Vec<Warning>);
