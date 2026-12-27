@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .. import checks
 from ..checks import CHECKS, Evidence, Result, check, fail, ok, skip
-from ..home import SMALL_DISK
+from ..home import FAKE_GAME, SMALL_DISK, FakeGame, acf
 from ..recording import Recording, probe, recordings
 from . import again
 
@@ -96,6 +96,16 @@ class Windows:
     def __init__(self, r):
         self.r, self.vm = r, r.vm
         self.restarts = 0
+        self._install((*LENGTH_APPIDS, SIZE_APPID, MISSING_APPID))
+
+    def _install(self, appids) -> None:
+        """Nightcap finds a Game's processes by its install folder, so Steam has to have these Games: all
+        installed where the fake game is."""
+        from ..vm import STEAM_DIR, write_files_script
+
+        games = (FakeGame(a, f"Nightcap Buffer Game {a}", FAKE_GAME.installdir) for a in appids)
+        files = {f"{STEAM_DIR}\\steamapps\\appmanifest_{g.appid}.acf": acf(g).encode() for g in games}
+        self.vm.ps(write_files_script(files))
 
     def root(self, name: str) -> str:
         from ..vm import GUEST_DIR
