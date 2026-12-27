@@ -16,11 +16,11 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use super::audio_capture::Capture;
 use super::capture::WindowCapture;
 use super::frames::Frames;
-use super::muxer::Muxer;
 use super::{now_us, window};
 use crate::audio::Timeline;
 use crate::encode::VideoSettings;
-use crate::recording::writer::{NewRecording, SAMPLE_RATE, Writer};
+use crate::recording::muxer::Muxer;
+use crate::recording::writer::{NewRecording, SAMPLE_RATE, TRACKS, Writer};
 
 pub const FPS: u32 = 60;
 /// How far the Mix is written behind the video, for the captured audio to arrive.
@@ -148,7 +148,12 @@ fn write_mix(muxer: &Muxer, audio: &Capture, mix: &mut Timeline, start: i64, wri
         mix.push(piece.at_us - start, &piece.samples);
     }
     if until > *written {
-        muxer.mix(mix.take_until(until));
+        let samples = mix.take_until(until);
+        // the other Tracks are silent until they are captured
+        let silence = vec![0.0; samples.len()];
+        let mut tracks: [Vec<f32>; TRACKS] = std::array::from_fn(|_| silence.clone());
+        tracks[0] = samples;
+        muxer.audio(tracks);
         *written = until;
     }
 }

@@ -18,6 +18,7 @@ use super::protocol::{self, Msg, Received};
 use crate::audio::Mixer;
 use crate::config::AudioSettings;
 use crate::encode::{VideoEncoder, VideoSettings};
+use crate::recording::muxer::Muxer;
 use crate::recording::writer::{NewRecording, SAMPLE_RATE, Writer};
 
 pub const FPS: u32 = 60;
@@ -66,6 +67,8 @@ struct Texture {
 enum End {
     Gone,
     Stopped,
+    /// Writing the Recording failed.
+    Failed,
     /// The Game's window has another size now.
     Resized(Texture),
 }
@@ -103,7 +106,7 @@ fn record_game(job: &Job) -> Result<()> {
                 wait_for(sync)?;
                 image.take();
                 match record(job, socket, &audio, &mut image, &current.msg)? {
-                    End::Gone | End::Stopped => break,
+                    End::Gone | End::Stopped | End::Failed => break,
                     End::Resized(next) => {
                         log::info!("the window is {}x{} now: a new Recording", next.msg.width, next.msg.height);
                         texture = Some(next);
@@ -136,8 +139,9 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
         video: encoder.parameters(),
         bitrate: encoder.bitrate,
     };
-    let mut writer = Writer::create(&job.root, new, OffsetDateTime::now_utc)?;
+    let writer = Writer::create(&job.root, new, OffsetDateTime::now_utc)?;
     log::info!("recording {} at {}x{} into {}", job.game, image.width, image.height, writer.folder().display());
+    let muxer = Muxer::start(writer)?;
 
     // Opening the encoder took a while: the Recording starts with what the Game shows now, not with a frame
     // that would have to stand still until the first tick catches up
@@ -153,7 +157,9 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
             let mut frame = image.frame()?;
             frame.set_pts(Some(frames as i64));
             for packet in encoder.encode(&frame)? {
-                writer.write_video(packet)?;
+                if !muxer.video(packet) {
+                    break 'recording End::Failed;
+                }
             }
             frames += 1;
         }
@@ -165,7 +171,9 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
             }
         }
         let video = frames * u64::from(SAMPLE_RATE) / u64::from(FPS);
-        write_tracks(&mut writer, audio, &mut mixer, start, &mut written, video.saturating_sub(AUDIO_LAG))?;
+        if !write_tracks(&muxer, audio, &mut mixer, start, &mut written, video.saturating_sub(AUDIO_LAG)) {
+            break End::Failed;
+        }
 
         let next = start + (frames * 1_000_000 / u64::from(FPS)) as i64;
         loop {
@@ -199,13 +207,14 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
         }
     };
     for packet in encoder.finish()? {
-        writer.write_video(packet)?;
+        muxer.video(packet);
     }
     // the last of the sound is still on its way from PipeWire
     thread::sleep(Duration::from_millis(100));
     let video = frames * u64::from(SAMPLE_RATE) / u64::from(FPS);
-    write_tracks(&mut writer, audio, &mut mixer, start, &mut written, video)?;
-    let folder = writer.finish()?;
+    write_tracks(&muxer, audio, &mut mixer, start, &mut written, video);
+    // says why, if the writing failed
+    let folder = muxer.finish()?;
     log::info!("finished {} ({:.1} s)", folder.display(), frames as f64 / f64::from(FPS));
     Ok(end)
 }
@@ -230,26 +239,17 @@ fn fresh_frame(socket: RawFd, image: &mut Image<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Writes the Mix and the Tracks up to sample `until`.
-fn write_tracks(
-    writer: &mut Writer,
-    audio: &Capture,
-    mixer: &mut Mixer,
-    start: i64,
-    written: &mut u64,
-    until: u64,
-) -> Result<()> {
+/// Writes the Mix and the Tracks up to sample `until`; false once the writing failed.
+fn write_tracks(muxer: &Muxer, audio: &Capture, mixer: &mut Mixer, start: i64, written: &mut u64, until: u64) -> bool {
     for piece in audio.pieces.try_iter() {
         // one source per Track: the graph has already added up what plays into a tap
         mixer.push(piece.track, 0, piece.at_us - start, &piece.samples);
     }
     if until <= *written {
-        return Ok(());
+        return true;
     }
-    let tracks = mixer.take_until(until);
-    writer.write_audio(std::array::from_fn(|k| tracks[k].as_slice()))?;
     *written = until;
-    Ok(())
+    muxer.audio(mixer.take_until(until))
 }
 
 fn request(socket: RawFd) -> Result<()> {
