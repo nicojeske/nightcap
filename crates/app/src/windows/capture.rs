@@ -133,6 +133,8 @@ impl WindowCapture {
         unsafe { source.GetDesc(&mut description) };
         let description = D3D11_TEXTURE2D_DESC {
             Usage: D3D11_USAGE_STAGING,
+            // a staging texture is bound to nothing
+            BindFlags: 0,
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
             ..description
         };

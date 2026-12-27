@@ -307,7 +307,8 @@ def _two_games(ev, seen, made) -> list[str]:
     appids = [m["appid"] for m in made]
     if appids != [SCENARIO_GAME.appid, SECOND_GAME.appid, SCENARIO_GAME.appid]:
         return [f"Recordings of {appids}, want the first Game, the second, the first again"]
-    return _lasting(made[0], 8, 15) + _lasting(made[1], 9, 16) + _lasting(made[2], 8, 22)
+    # the second Game is launched 12 s into the first, and takes longer to show in the VM
+    return _lasting(made[0], 8, 25) + _lasting(made[1], 9, 16) + _lasting(made[2], 8, 22)
 
 
 _register("detection.newest_game", "two_games", _run_two, _two_games)
@@ -363,8 +364,19 @@ _register(
 # --- an elevated Game (Windows) ---------------------------------------------------------------------------------
 
 
+def _run_elevated(r) -> dict:
+    # that the Game (run as `elevated`) and Nightcap (as not) really differ in this VM
+    levels = {}
+    for elevated in (True, False):
+        out = r.vm.console("whoami /groups", elevated=elevated).output
+        levels[elevated] = next((w for w in ("High", "Medium") if f"{w} Mandatory Level" in out), "?")
+    return _one_game("", 20, "elevated", elevated=True)(r) | {"levels": [levels[True], levels[False]]}
+
+
 def _elevated(ev, seen, made) -> list[str]:
     """Either it is recorded, sound and all, or Nightcap says that it runs as administrator."""
+    if seen["levels"] != ["High", "Medium"]:
+        return [f"the VM runs an elevated and a plain program at {seen['levels']}: this shows nothing"]
     said = [w for s in seen["status"] for w in s["warnings"] if "runs as administrator" in w]
     if said:
         return []
@@ -378,7 +390,7 @@ def _elevated(ev, seen, made) -> list[str]:
 _register(
     "window.elevated_game",
     "elevated",
-    _one_game("", 20, "elevated", elevated=True),
+    _run_elevated,
     _elevated,
     platforms=("windows",),
 )

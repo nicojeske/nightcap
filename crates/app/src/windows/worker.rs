@@ -96,7 +96,11 @@ fn first_size(capture: &WindowCapture, ended: &impl Fn() -> bool) -> Option<(u32
     while !ended() {
         if let Some(size) = size_of(capture) {
             // a picture that can't be judged is recorded
-            if !capture.black().unwrap_or(false) {
+            let shows = capture.black().map(|black| !black).unwrap_or_else(|e| {
+                log::warn!("can't tell whether the picture is black: {e:#}");
+                true
+            });
+            if shows {
                 return Some(size);
             }
             if !std::mem::replace(&mut black, true) {
