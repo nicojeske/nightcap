@@ -36,6 +36,10 @@ ROOT = Path(os.environ.get("NC_E2E_ROOT", "/mnt/ssd2tb/nightcap-e2e"))
 SLR_SOURCE = Path(os.environ.get("NC_SLR_SOURCE", Path.home() / ".local/share/Steam/steamapps/common" / SLR_NAME))
 SANDBOX_DIR = home_mod.E2E_DIR / "sandbox"
 ALL_SLICE = "nc-e2e.slice"
+# How long a launched Game may take until Nightcap records it. Quiet, it takes a few seconds; with the host
+# busy building, pressure-vessel at idle priority alone takes more than 30 s. Only a guard against a hang:
+# how soon the Recording starts is recording.duration's to judge, in the Game's own time.
+GAME_START_S = 120
 # A '-' in a slice name means nesting, so names are kept to [a-z0-9]
 NAME = re.compile(r"[a-z0-9]{1,32}")
 # The host environment that is let into the sandbox; everything else is cleared
@@ -207,6 +211,10 @@ class Session:
     def steam_launch(self, appid: int, *cmd: str, install=False, runtime=False, env=None, **kw) -> subprocess.Popen:
         argv, steam_env = self.steam_launch_command(appid, *cmd, install=install, runtime=runtime)
         return self.popen(*argv, env={**steam_env, **(env or {})}, **kw)
+
+    def stop_exec(self, unit: str) -> None:
+        """Kill what was started as `unit`, with everything it started; nothing to do if it has ended."""
+        _systemctl("stop", unit)
 
     # --- internals -------------------------------------------------------
 

@@ -1,6 +1,7 @@
 //! The tray icon and its native menu, drawn from [`crate::tray`].
 
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -12,6 +13,8 @@ use crate::hub::{Hub, Section};
 use crate::tray::{Icon, Tray, tray};
 
 const ID: &str = "nightcap";
+/// How long the icon flashes.
+const FLASH: Duration = Duration::from_millis(600);
 /// The menu ids of warning lines: this plus the warning's id.
 const WARNING: &str = "warning:";
 /// The menu id of "Don't record <Game>": this plus the appid.
@@ -81,6 +84,27 @@ fn clicked(app: &AppHandle, id: &str) {
             open_window(app, Some(View { section: Section::Status, warning: Some(warning.into()) }));
         }
     }
+}
+
+/// The icon with a white ring for a moment: a Marker was set.
+pub(super) fn flash(app: &AppHandle) {
+    set_icon(app, Image::from_bytes(include_bytes!("../../icons/tray-flash.png")));
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(FLASH);
+        let icon = tray(&app.state::<Shell>().hub.status()).icon;
+        set_icon(&app, image(icon));
+    });
+}
+
+fn set_icon(app: &AppHandle, image: tauri::Result<Image<'static>>) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(icon) = handle.tray_by_id(ID) else { return };
+        if let Err(e) = image.and_then(|image| icon.set_icon(Some(image))) {
+            log::warn!("can't redraw the tray icon: {e}");
+        }
+    });
 }
 
 /// Redraws what changed.

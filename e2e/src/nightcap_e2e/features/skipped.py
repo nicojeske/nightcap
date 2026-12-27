@@ -18,12 +18,11 @@ import traceback
 from pathlib import Path
 
 from ..checks import Evidence, Result, check, fail, ok, skip
-from ..home import STEAM, FakeGame, acf, localconfig
+from ..home import ACCOUNT, STEAM, FakeGame, acf, localconfig
 from ..recording import probe
 
 SKIPPED = FakeGame(4000003, "Nightcap Skipped Game", "NightcapSkippedGame")
 SKIPPABLE = FakeGame(4000004, "Nightcap Skippable Game", "NightcapSkippableGame")
-ACCOUNT = "123456"
 WARNING = "Steam recording is still on"
 SKIPPED_S = 12
 SKIPPABLE_S = 30

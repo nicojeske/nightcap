@@ -6,8 +6,9 @@ pub mod daemon;
 pub mod devices;
 mod gpu;
 pub mod layer;
+pub mod portal;
 pub mod procs;
-mod routing;
+pub mod routing;
 mod skips;
 pub mod worker;
 

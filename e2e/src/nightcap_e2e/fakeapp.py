@@ -15,6 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .home import cargo_target
+
 CRATE = Path(__file__).resolve().parents[2] / "fakeapp"
 REPO = CRATE.parents[1]
 WINDOWS = "x86_64-pc-windows-gnu"
@@ -35,7 +37,7 @@ def build(target: str | None = None, profile: str = "release", audio: bool = Tru
     if target:
         cmd += ["--target", target]
     subprocess.run(cmd, cwd=REPO, check=True)
-    out = REPO / "target" / (target or "") / ("debug" if profile == "dev" else profile)
+    out = cargo_target() / (target or "") / ("debug" if profile == "dev" else profile)
     return out / ("fakeapp.exe" if target == WINDOWS else "fakeapp")
 
 

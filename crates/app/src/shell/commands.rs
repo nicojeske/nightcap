@@ -4,14 +4,16 @@ use std::path::Path;
 use std::sync::PoisonError;
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager as _, State};
 use tauri_plugin_opener::OpenerExt as _;
 
 use super::{Shell, View};
 use crate::config::{AudioSettings, VideoPrefs};
 use crate::devices::{self, Devices};
 use crate::games;
+use crate::hotkey::Hotkey;
 use crate::ipc::Status;
+use crate::markers::key;
 use crate::settings;
 use crate::video_info::{self, VideoInfo};
 
@@ -27,7 +29,11 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + '
         games,
         set_skipped,
         open_log,
-        open_root
+        open_root,
+        marker,
+        set_marker_hotkey,
+        confirm_marker_hotkey,
+        set_marker_sound
     ]
 }
 
@@ -126,6 +132,54 @@ fn set_skipped(shell: State<Shell>, appid: u32, skipped: bool) -> Result<(), Str
         log::error!("can't save the settings: {e:#}");
         format!("{e:#}")
     })
+}
+
+/// The Marker hotkey section's content.
+#[derive(Serialize)]
+struct Marker {
+    #[serde(flatten)]
+    state: key::State,
+    /// When `nightcap marker` last came in, Unix milliseconds.
+    last_command: Option<u64>,
+}
+
+fn hotkeys(shell: &Shell) -> Result<&key::Hotkeys, String> {
+    shell.hub.hotkeys().map(|h| &**h).ok_or_else(|| "Nightcap is still starting".into())
+}
+
+#[tauri::command]
+fn marker(shell: State<Shell>) -> Result<Marker, String> {
+    Ok(Marker { state: hotkeys(&shell)?.state(), last_command: shell.hub.last_marker_command() })
+}
+
+/// A key pressed in the window (`KeyboardEvent.code` and the modifiers held); no code: no hotkey.
+#[tauri::command]
+fn set_marker_hotkey(
+    shell: State<Shell>,
+    code: Option<String>,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    meta: bool,
+) -> Result<(), String> {
+    let hotkey = match code {
+        None => None,
+        Some(code) => Some(Hotkey::from_code(&code, ctrl, alt, shift, meta).ok_or("that key can't be a hotkey")?),
+    };
+    hotkeys(&shell)?.set(hotkey)
+}
+
+/// Opens the desktop's shortcut dialog and waits for it.
+#[tauri::command]
+async fn confirm_marker_hotkey(app: AppHandle) -> Result<(), String> {
+    let confirm = move || hotkeys(&app.state::<Shell>())?.confirm();
+    tauri::async_runtime::spawn_blocking(confirm).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn set_marker_sound(shell: State<Shell>, sound: bool) -> Result<(), String> {
+    hotkeys(&shell)?.set_sound(sound);
+    Ok(())
 }
 
 #[tauri::command]

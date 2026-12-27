@@ -30,7 +30,10 @@ for platform in "$@"; do
   rm -rf "$tmp"
   # ffmpeg-sys-next generates its bindings from these headers and doesn't watch them: a changed pin
   # under the same FFMPEG_DIR would otherwise keep the old version's bindings.
-  if [ -d "$repo/target" ]; then
-    find "$repo/target" -type d -path '*/.fingerprint/ffmpeg-sys-next-*' -prune -exec rm -rf {} +
-  fi
+  # -H: target/ may be a symlink to another disk. A relative CARGO_TARGET_DIR is relative to the repo here.
+  for target in "$repo/target" "$(cd "$repo" && realpath -m "${CARGO_TARGET_DIR:-target}")"; do
+    if [ -d "$target" ]; then
+      find -H "$target" -type d -path '*/.fingerprint/ffmpeg-sys-next-*' -prune -exec rm -rf {} +
+    fi
+  done
 done

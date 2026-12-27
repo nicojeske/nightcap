@@ -4,6 +4,7 @@ import { dotted, SECTIONS } from "./model";
 import { AudioTracks } from "./sections/AudioTracks";
 import { Buffer } from "./sections/Buffer";
 import { Games } from "./sections/Games";
+import { MarkerHotkey } from "./sections/MarkerHotkey";
 import { Status } from "./sections/Status";
 import { Video } from "./sections/Video";
 
@@ -58,6 +59,8 @@ function section(view: View, state: State, go: (section: SectionId) => void) {
       return <AudioTracks />;
     case "games":
       return <Games />;
+    case "marker":
+      return <MarkerHotkey />;
     case "buffer":
       return <Buffer root={state.root} />;
     default:

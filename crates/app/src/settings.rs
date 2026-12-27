@@ -7,6 +7,9 @@
 //!   Mumble.
 //! - `skipped_games`: appids of the Skipped games. Followed at once: the running main process reads it all
 //!   the time.
+//! - `marker_hotkey`: the Marker hotkey (`Ctrl+F11`, `PAD_MINUS`), or null for none. Absent: not set up yet.
+//! - `marker_sound`: whether a Marker makes a sound. Absent: true.
+//! - `marker_confirmed`: Linux: the hotkey was confirmed in the desktop's portal dialog.
 //! - `mic`: the microphone for the Mic Track, as the sound system names the device (PipeWire's
 //!   `node.name`; on Windows the endpoint's id, or its name). Absent or null: the system's default.
 //! - `quality`: `low`, `standard` (absent) or `high`.
@@ -45,7 +48,7 @@ pub fn load_audio(path: &Path) -> Result<AudioSettings> {
 
 /// The Skipped games in the file at `path`.
 pub fn load_skipped(path: &Path) -> Result<BTreeSet<u32>> {
-    skipped_in(&load(path)?).with_context(|| format!("skipped_games in {}", path.display()))
+    skipped_in(&read(path)?).with_context(|| format!("skipped_games in {}", path.display()))
 }
 
 /// Makes the Game `appid` a Skipped game, or records it again.
@@ -66,10 +69,6 @@ fn skipped_in(settings: &Map<String, Value>) -> serde_json::Result<BTreeSet<u32>
     settings.get("skipped_games").map_or_else(|| Ok(BTreeSet::new()), |listed| serde_json::from_value(listed.clone()))
 }
 
-fn load(path: &Path) -> Result<Map<String, Value>> {
-    serde_json::from_str(&read_or_empty(path)?).with_context(|| format!("the settings file {}", path.display()))
-}
-
 /// Puts `audio` into the file at `path`, keeping its other settings.
 pub fn save_audio(path: &Path, audio: &AudioSettings) -> Result<()> {
     change(path, |settings| {
@@ -82,12 +81,57 @@ pub fn save_audio(path: &Path, audio: &AudioSettings) -> Result<()> {
     })
 }
 
+/// The Marker hotkey's settings.
+#[derive(Debug, PartialEq)]
+pub struct MarkerSettings {
+    /// None: not set up yet. `Some(None)`: no hotkey.
+    pub hotkey: Option<Option<String>>,
+    pub sound: bool,
+    pub confirmed: bool,
+}
+
+pub fn load_marker(path: &Path) -> Result<MarkerSettings> {
+    let settings = read(path)?;
+    let flag = |key: &str, default| settings.get(key).and_then(Value::as_bool).unwrap_or(default);
+    Ok(MarkerSettings {
+        hotkey: settings.get("marker_hotkey").map(|v| v.as_str().map(str::to_owned)),
+        sound: flag("marker_sound", true),
+        confirmed: flag("marker_confirmed", false),
+    })
+}
+
+pub fn save_marker_hotkey(path: &Path, hotkey: Option<&str>) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("marker_hotkey".into(), hotkey.into());
+        Ok(())
+    })
+}
+
+pub fn save_marker_sound(path: &Path, sound: bool) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("marker_sound".into(), sound.into());
+        Ok(())
+    })
+}
+
+pub fn save_marker_confirmed(path: &Path, confirmed: bool) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("marker_confirmed".into(), confirmed.into());
+        Ok(())
+    })
+}
+
+fn read(path: &Path) -> Result<Map<String, Value>> {
+    let text = read_or_empty(path)?;
+    serde_json::from_str(&text).with_context(|| format!("the settings file {}", path.display()))
+}
+
 /// Rewrites the file at `path` with what `edit` does to its settings.
 fn change(path: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> Result<()>) -> Result<()> {
     // the tray, the window and the command line change it each on their own thread
     static CHANGING: Mutex<()> = Mutex::new(());
     let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut settings = load(path)?;
+    let mut settings = read(path)?;
     edit(&mut settings)?;
     let dir = path.parent().context("the settings file has no folder")?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -97,6 +141,23 @@ fn change(path: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> Result<()>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_marker_settings_keep_apart_no_hotkey_and_not_set_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let fresh = load_marker(&path).unwrap();
+        assert_eq!(fresh, MarkerSettings { hotkey: None, sound: true, confirmed: false });
+        std::fs::write(&path, r#"{"root": "/r"}"#).unwrap();
+        save_marker_hotkey(&path, None).unwrap();
+        assert_eq!(load_marker(&path).unwrap().hotkey, Some(None));
+        save_marker_hotkey(&path, Some("F9")).unwrap();
+        save_marker_sound(&path, false).unwrap();
+        save_marker_confirmed(&path, true).unwrap();
+        let saved = load_marker(&path).unwrap();
+        assert_eq!(saved, MarkerSettings { hotkey: Some(Some("F9".into())), sound: false, confirmed: true });
+        assert!(std::fs::read_to_string(&path).unwrap().contains("\"root\""));
+    }
 
     #[test]
     fn without_a_file_the_defaults_apply() {

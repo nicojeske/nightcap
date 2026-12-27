@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter as _, Manager as _, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_notification::NotificationExt as _;
 
+use crate::feedback;
 use crate::hub::{Event, Hub, Section};
 
 /// The files the window reads, changes and opens.
@@ -102,6 +103,15 @@ fn watch(app: AppHandle, hub: &Hub) {
             });
         }
         Event::Open => open_window(&handle, None),
+        Event::Marker(marked) => {
+            let shell = handle.state::<Shell>();
+            if shell.hub.hotkeys().is_none_or(|h| h.sound()) {
+                feedback::play(marked);
+            }
+            if marked {
+                tray_icon::flash(&handle);
+            }
+        }
     });
     // the menu's "how long" moves on by itself
     thread::spawn(move || {

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,12 @@ class FakeGame:
 
 FAKE_GAME = FakeGame(4000001, "Nightcap Fake Game", "NightcapFakeGame")
 FAKE_GAME32 = FakeGame(4000002, "Nightcap Fake Game 32", "NightcapFakeGame32")
+
+
+def cargo_target() -> Path:
+    """Where this checkout's cargo builds write: CARGO_TARGET_DIR if set (relative to the repo, where the
+    builds run), else <repo>/target."""
+    return E2E_DIR.parent / (os.environ.get("CARGO_TARGET_DIR") or "target")
 
 
 def reaper(cache: Path) -> Path:
@@ -87,13 +94,20 @@ def acf(game: FakeGame) -> str:
     )
 
 
+# The one account of the fake Steam. Every check that writes its localconfig.vdf goes through `localconfig`,
+# so one's write keeps what another needs: Nightcap reads the newest.
+ACCOUNT = "1000"
+MARKER_KEY = "KEY_PAD_MINUS"
+
+
 def localconfig(record_mode: str) -> str:
-    """An account's localconfig.vdf, as far as Nightcap reads it. `record_mode` is Steam's
+    """The account's localconfig.vdf, as far as Nightcap reads it. `record_mode` is Steam's
     BackgroundRecordMode: "0" off, "1" record in the background, "2" record manually."""
     return (
         '"UserLocalConfigStore"\n{\n'
         '\t"GameRecording"\n\t{\n'
         f'\t\t"BackgroundRecordMode"\t\t"{record_mode}"\n'
+        f'\t\t"MarkerKey"\t\t"{MARKER_KEY}"\n'
         "\t}\n}\n"
     )
 

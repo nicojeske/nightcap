@@ -46,6 +46,8 @@ pub enum Request {
     Status,
     /// Show the settings window (a second launch).
     Open,
+    /// Set a Marker (`nightcap marker`).
+    Marker,
     Quit,
     /// Make the running Game a Skipped game (the tray's "Don't record <Game>").
     Skip,
@@ -164,7 +166,7 @@ mod tests {
         std::thread::spawn(move || {
             server.serve(move |r| match r {
                 Request::Status => Reply::Status(reply.clone()),
-                Request::Open | Request::Quit | Request::Skip => Reply::Done,
+                Request::Open | Request::Marker | Request::Quit | Request::Skip => Reply::Done,
             });
         });
         assert_eq!(send(&endpoint(&dir), Request::Status).unwrap(), Reply::Status(status));
