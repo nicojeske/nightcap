@@ -1,11 +1,13 @@
 //! The processes running, with what `steam::runs` needs of each.
 
-use windows::Win32::Foundation::{CloseHandle, FILETIME};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE};
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows::core::PWSTR;
 
@@ -26,6 +28,27 @@ pub fn processes() -> Vec<Process> {
         let _ = CloseHandle(snapshot);
     }
     out
+}
+
+/// Whether a process runs with administrator rights. From a process without them, an elevated one's token
+/// can't be opened.
+pub fn elevated(pid: u32) -> bool {
+    // SAFETY: the handles are closed before returning; the out parameters have the sizes given
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token);
+        let _ = CloseHandle(process);
+        if let Err(e) = opened {
+            return e.code() == ERROR_ACCESS_DENIED.to_hresult();
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut length = 0;
+        let size = size_of::<TOKEN_ELEVATION>() as u32;
+        let known = GetTokenInformation(token, TokenElevation, Some((&raw mut elevation).cast()), size, &mut length);
+        let _ = CloseHandle(token);
+        known.is_ok() && elevation.TokenIsElevated != 0
+    }
 }
 
 /// The current time on the clock processes' start times are in: 100 ns ticks since 1601.
