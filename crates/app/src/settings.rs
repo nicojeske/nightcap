@@ -7,6 +7,8 @@
 //! - `steam_root`: the Steam installation.
 //! - `voice_apps`: names of the voice-chat programs, for the Voice Track. Absent: Discord, TeamSpeak,
 //!   Mumble.
+//! - `skipped_games`: appids of the Skipped games. Followed at once: the running main process reads it all
+//!   the time.
 //! - `marker_hotkey`: the Marker hotkey (`Ctrl+F11`, `PAD_MINUS`), or null for none. Absent: not set up yet.
 //! - `marker_sound`: whether a Marker makes a sound. Absent: true.
 //! - `marker_confirmed`: Linux: the hotkey was confirmed in the desktop's portal dialog.
@@ -19,7 +21,9 @@
 //!
 //! A Recording reads the file when it starts, so a change applies from the next one.
 
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context as _, Result};
 use serde_json::{Map, Value};
@@ -44,6 +48,29 @@ pub fn save_video(path: &Path, video: &VideoPrefs) -> Result<()> {
 /// The Audio tracks settings in the file at `path` (the defaults without one), read as a Recording reads them.
 pub fn load_audio(path: &Path) -> Result<AudioSettings> {
     AudioSettings::new(&read_or_empty(path)?).with_context(|| format!("reading {}", path.display()))
+}
+
+/// The Skipped games in the file at `path`.
+pub fn load_skipped(path: &Path) -> Result<BTreeSet<u32>> {
+    skipped_in(&read(path)?).with_context(|| format!("skipped_games in {}", path.display()))
+}
+
+/// Makes the Game `appid` a Skipped game, or records it again.
+pub fn set_skipped(path: &Path, appid: u32, skipped: bool) -> Result<()> {
+    change(path, |settings| {
+        let mut games = skipped_in(settings).with_context(|| format!("skipped_games in {}", path.display()))?;
+        if skipped {
+            games.insert(appid);
+        } else {
+            games.remove(&appid);
+        }
+        settings.insert("skipped_games".into(), games.into_iter().collect::<Vec<_>>().into());
+        Ok(())
+    })
+}
+
+fn skipped_in(settings: &Map<String, Value>) -> serde_json::Result<BTreeSet<u32>> {
+    settings.get("skipped_games").map_or_else(|| Ok(BTreeSet::new()), |listed| serde_json::from_value(listed.clone()))
 }
 
 /// Puts `audio` into the file at `path`, keeping its other settings.
@@ -143,6 +170,9 @@ fn read(path: &Path) -> Result<Map<String, Value>> {
 
 /// Rewrites the file at `path` with what `edit` does to its settings.
 fn change(path: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> Result<()>) -> Result<()> {
+    // the tray, the window and the command line change it each on their own thread
+    static CHANGING: Mutex<()> = Mutex::new(());
+    let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut settings = read(path)?;
     edit(&mut settings)?;
     let dir = path.parent().context("the settings file has no folder")?;
@@ -213,6 +243,21 @@ mod tests {
     }
 
     #[test]
+    fn games_are_skipped_and_recorded_again_keeping_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/settings.json");
+        assert!(load_skipped(&path).unwrap().is_empty());
+        set_skipped(&path, 730, true).unwrap();
+        save_audio(&path, &AudioSettings { voice_apps: vec!["a".into()], mic: None }).unwrap();
+        set_skipped(&path, 3_000_000_000, true).unwrap();
+        set_skipped(&path, 730, true).unwrap();
+        assert_eq!(load_skipped(&path).unwrap(), BTreeSet::from([730, 3_000_000_000]));
+        set_skipped(&path, 730, false).unwrap();
+        assert_eq!(load_skipped(&path).unwrap(), BTreeSet::from([3_000_000_000]));
+        assert_eq!(load_audio(&path).unwrap().voice_apps, ["a"]);
+    }
+
+    #[test]
     fn the_video_settings_are_read_back_beside_the_others() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
@@ -221,6 +266,22 @@ mod tests {
         save_video(&path, &video).unwrap();
         assert_eq!(load_video(&path).unwrap(), video);
         assert!(load_audio(&path).unwrap().voice_apps.is_empty());
+    }
+
+    #[test]
+    fn writers_on_their_own_threads_keep_each_others_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::thread::scope(|threads| {
+            threads.spawn(|| (0..50).for_each(|appid| set_skipped(&path, appid, true).unwrap()));
+            threads.spawn(|| (0..50).for_each(|_| save_buffer(&path, BufferPrefs { hours: 2.0, gb: 3.0 }).unwrap()));
+            threads
+                .spawn(|| (0..50).for_each(|_| save_root(&path, Path::new("/new"), Some(Path::new("/old"))).unwrap()));
+        });
+        assert_eq!(load_skipped(&path).unwrap().len(), 50);
+        assert_eq!(load_buffer(&path).unwrap(), BufferPrefs { hours: 2.0, gb: 3.0 });
+        let file = read(&path).unwrap();
+        assert_eq!((&file["root"], &file["root_move_from"]), (&"/new".into(), &"/old".into()));
     }
 
     #[test]

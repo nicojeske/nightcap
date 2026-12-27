@@ -62,8 +62,14 @@ fn remove_empty(folder: &Path) {
 
 /// The settings, the pointer file and the log, and the folders that are empty afterwards.
 pub fn delete_settings(paths: &Paths, log: &Path) -> Result<()> {
-    for file in [&paths.settings, &paths.pointer, &log.to_path_buf(), &log.with_extension("log.old")] {
+    for file in [&paths.settings, &paths.pointer] {
         remove_file(file)?;
+    }
+    // Windows keeps a log that someone still has open: not a reason to stop here
+    for file in [log.to_path_buf(), log.with_extension("log.old")] {
+        if let Err(e) = remove_file(&file) {
+            log::warn!("{e:#}");
+        }
     }
     for folder in [paths.settings.parent(), log.parent(), Some(paths.default_root.as_path())].into_iter().flatten() {
         remove_empty(folder);

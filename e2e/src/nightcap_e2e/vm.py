@@ -336,9 +336,15 @@ class VM:
     def sync_clock(self) -> None:
         """The guest clock resumes at snapshot time; Recordings are named by UTC time.
 
+        It must also stay that way: the snapshot has Windows Time stopped, and
+        minutes after the resume a trigger starts it, which sets the clock back
+        to the snapshot time (there is no network to ask).
+
         On a busy host an SSH call takes seconds before its script runs, so the
         host sends the time only once the guest script asks for it."""
         script = (
+            "Set-Service w32time -StartupType Disabled\n"
+            "Stop-Service w32time -Force\n"
             "[Console]::Out.WriteLine('NC_READY'); [Console]::Out.Flush()\n"
             "$t = [DateTime]::Parse([Console]::In.ReadLine()).ToUniversalTime()\n"
             "Set-Date -Date $t | Out-Null\n"

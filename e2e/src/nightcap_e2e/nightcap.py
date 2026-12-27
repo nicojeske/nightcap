@@ -41,6 +41,8 @@ class LinuxNightcap:
     appimage: Path | None = None
     name: str = "nightcap"
     unit: str = ""
+    # added to Nightcap's environment at every start
+    env: dict[str, str] = field(default_factory=dict)
     tracks: frozenset[str] = frozenset({"mix", "game", "mic", "voice", "other"})
 
     def provision(self) -> None:
@@ -83,17 +85,23 @@ class LinuxNightcap:
         self.exe = f"{s.inside_home}/{INSTALL}/{'AppRun' if self.appimage else 'nightcap'}"
         # the layers Nightcap installs from, beside its binary
         self.bundled_layer = "usr/bin/layer" if self.appimage else "layer"
-        # the main process's whole command line, for pgrep -f: AppRun execs the binary by its name alone
-        self.main_pattern = "^nightcap$" if self.appimage else f"^{self.exe}$"
+        # What every Nightcap process's command line starts with, for pgrep -f. AppRun execs the binary by its
+        # name alone, and that supervisor starts the main process and the workers by the binary's path.
+        binary = f"{s.inside_home}/{INSTALL}/usr/bin/nightcap"
+        self.process_pattern = f"^(nightcap|{binary})" if self.appimage else f"^{self.exe}"
 
     def start(self, s, log: Path, env: dict[str, str] | None = None) -> None:
         """`env` is added to Nightcap's environment, which its workers inherit."""
         self.s = s
         self.unit = f"nc-rec-{s.name}.scope"
-        env = {
-            "NIGHTCAP_ROOT": f"{s.inside_home}/Videos/nightcap",
-            "NIGHTCAP_STEAM_ROOT": f"{s.inside_home}/.local/share/Steam",
-        } | (env or {})
+        env = (
+            {
+                "NIGHTCAP_ROOT": f"{s.inside_home}/Videos/nightcap",
+                "NIGHTCAP_STEAM_ROOT": f"{s.inside_home}/.local/share/Steam",
+            }
+            | self.env
+            | (env or {})
+        )
         self.log = open(log, "wb")  # noqa: SIM115 - closed in stop()
         self.proc = s.popen(self.exe, env=env, unit=self.unit, stdout=self.log, stderr=subprocess.STDOUT)
 
@@ -104,6 +112,10 @@ class LinuxNightcap:
             return json.loads(r.stdout) if r.returncode == 0 else {}
         except ValueError:
             return {}
+
+    def skip(self) -> str:
+        """`nightcap skip`: the tray's "Don't record <Game>"."""
+        return self.s.run(self.exe, "skip", check=False, capture_output=True, text=True).stdout.strip()
 
     def _wait(self, what: str, done, timeout: float) -> None:
         deadline = time.monotonic() + timeout
@@ -214,6 +226,8 @@ class WindowsNightcap:
     tracks: frozenset[str] = frozenset({"mix", "game", "mic", "voice", "other"})
     fps: int = 60
     files: list[Path] = field(default_factory=list)
+    # every start's console task, for their logs
+    tasks: list = field(default_factory=list)
 
     def provision(self) -> None:
         subprocess.run([REPO / "scripts/fetch-ffmpeg", REPO / ".ffmpeg", "win64"], check=True)
@@ -301,6 +315,7 @@ class WindowsNightcap:
         """`env` is added to Nightcap's environment, which its workers inherit."""
         sets = "".join(f'set "{k}={v}"&& ' for k, v in (env or {}).items())
         self.task = vm.console(f'{sets}"{self.exe}"', wait=False, elevated=False)
+        self.tasks.append(self.task)
 
     def status(self) -> dict:
         """What `nightcap status --json` says; {} while it doesn't answer."""
@@ -310,6 +325,10 @@ class WindowsNightcap:
             return json.loads(r.stdout) if r.returncode == 0 else {}
         except ValueError:
             return {}
+
+    def skip(self) -> str:
+        """`nightcap skip`: the tray's "Don't record <Game>"."""
+        return self.vm.ps(f"& '{self.exe}' skip", check=False).stdout.strip()
 
     def _wait(self, what: str, done, timeout: float) -> None:
         deadline = time.monotonic() + timeout
@@ -356,8 +375,11 @@ class WindowsNightcap:
             self.vm.get(root, dest)
 
     def evidence(self, dest: Path) -> None:
-        """Nightcap's log: its own and its workers' output, which the console task collects."""
+        """Nightcap's log: its own and its workers' output, which the console task collects, for every
+        start."""
         from .vm import GUEST_RUN
 
         dest.mkdir(parents=True, exist_ok=True)
-        self.vm.get(f"{GUEST_RUN}\\{self.task.id}.out", dest / "nightcap.log")
+        for n, task in enumerate(self.tasks):
+            name = "nightcap.log" if n == 0 else f"nightcap-{n + 1}.log"
+            self.vm.get(f"{GUEST_RUN}\\{task.id}.out", dest / name)
