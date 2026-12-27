@@ -4,8 +4,11 @@ with the stand-in as recorder they are skipped."""
 
 from __future__ import annotations
 
+import contextlib
 import shutil
+import time
 import traceback
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -29,6 +32,18 @@ def recordings(r) -> list[str]:
     return sorted(p.name for p in root.glob("video/bg_*")) if root else []
 
 
+@contextlib.contextmanager
+def running_game(s, appid: int, *cmd: str, **kw) -> Iterator:
+    """A fake Steam launch whose Game is gone when the block ends: one left running after a scenario broke
+    down would still be a Game during the next."""
+    unit = f"nc-game-{s.name}-{time.monotonic_ns()}.scope"
+    game = s.steam_launch(appid, *cmd, unit=unit, **kw)
+    try:
+        yield game
+    finally:
+        s.stop_exec(unit)
+
+
 def launch(r, name: str, appid: int, app: str, seconds: int, *args: str, during=None, records: bool = True) -> dict:
     """A fake Steam launch of `app` as `appid`, waited out, and its Recording finished (none is waited for
     with `records=False`). `during(r)` runs once Nightcap records. Logs and the frame log go under `name`."""
@@ -38,13 +53,13 @@ def launch(r, name: str, appid: int, app: str, seconds: int, *args: str, during=
     before = len(recordings(r))
     frames = f"{name}-frames.csv"
     launched = datetime.now(UTC)
-    with open(r.dir / f"logs/{name}.log", "a") as log:
-        game = s.steam_launch(
-            appid, app, *args, "--duration", str(seconds), "--frame-log", f"{s.inside_home}/e2e/{frames}",
-            runtime=True, stderr=log,
-        )  # fmt: skip
+    cmd = (app, *args, "--duration", str(seconds), "--frame-log", f"{s.inside_home}/e2e/{frames}")
+    with (
+        open(r.dir / f"logs/{name}.log", "a") as log,
+        running_game(s, appid, *cmd, runtime=True, stderr=log) as game,
+    ):
         if records:
-            r.recorder.wait_recording(30)
+            r.recorder.wait_recording()
             if during:
                 during(r)
         rc = game.wait(seconds + 120)

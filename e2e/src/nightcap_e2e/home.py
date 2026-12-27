@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -36,6 +37,12 @@ FAKE_GAME32 = FakeGame(4000002, "Nightcap Fake Game 32", "NightcapFakeGame32")
 SCENARIO_GAME = FakeGame(4000003, "Nightcap Window Game", "NightcapWindowGame")
 SECOND_GAME = FakeGame(4000004, "Nightcap Second Game", "NightcapSecondGame")
 FAKE_GAMES = [FAKE_GAME, FAKE_GAME32, SCENARIO_GAME, SECOND_GAME]
+
+
+def cargo_target() -> Path:
+    """Where this checkout's cargo builds write: CARGO_TARGET_DIR if set (relative to the repo, where the
+    builds run), else <repo>/target."""
+    return E2E_DIR.parent / (os.environ.get("CARGO_TARGET_DIR") or "target")
 
 
 def reaper(cache: Path) -> Path:

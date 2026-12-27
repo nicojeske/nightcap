@@ -12,6 +12,7 @@ import numpy as np
 from .. import fakeapp
 from ..checks import Evidence, Result, check, fail, ok, skip
 from ..recording import Recording
+from ..session import GAME_START_S
 from . import again
 
 SIZE = ("--size", "2560x1440", "--fps", "240", "--no-audio")
@@ -78,16 +79,19 @@ def _no_nvenc(r) -> dict:
         for _ in range(2):
             run = {"warned": False}
 
-            def watch(run=run):
-                deadline = time.monotonic() + 8
-                while time.monotonic() < deadline and not run["warned"]:
+            def watch(game, run=run):
+                deadline = time.monotonic() + GAME_START_S
+                while time.monotonic() < deadline and not run["warned"] and game.poll() is None:
                     run["warned"] = NO_NVENC in [w["title"] for w in rec.status().get("warnings", [])]
                     time.sleep(0.2)
 
-            with open(r.dir / "logs/no-nvenc-game.log", "a") as out:
-                game = s.steam_launch(NVENC_APPID, r.app, *SIZE, "--duration", "10", runtime=True, stderr=out)
-                watch()
-                game.wait(130)
+            cmd = (r.app, *SIZE, "--duration", "10")
+            with (
+                open(r.dir / "logs/no-nvenc-game.log", "a") as out,
+                again.running_game(s, NVENC_APPID, *cmd, runtime=True, stderr=out) as game,
+            ):
+                watch(game)
+                game.wait(GAME_START_S + 30)
             run["status"] = rec.status()
             seen["runs"].append(run)
         time.sleep(1)
