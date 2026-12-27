@@ -253,8 +253,8 @@ def av1_codecs(ev: Evidence) -> Result:
         return fail("no Recording with AV1 chosen")
     codecs = rec.representations[0].codecs
     bandwidth = int(rec.mpd.find(".//{*}Representation").get("bandwidth"))
-    if not codecs.startswith("av01.") or bandwidth != int(STANDARD_BPS * 0.7):
-        return fail(f"codecs {codecs!r} at {bandwidth} bit/s, want av01 at {int(STANDARD_BPS * 0.7)}")
+    if not codecs.startswith("av01.") or bandwidth != STANDARD_BPS * 7 // 10:
+        return fail(f"codecs {codecs!r} at {bandwidth} bit/s, want av01 at {STANDARD_BPS * 7 // 10}")
     return ok(f"{codecs} at {bandwidth} bit/s")
 
 
