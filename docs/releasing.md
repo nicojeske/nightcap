@@ -26,6 +26,8 @@ The same with `scripts/tag-release 0.3.0-beta.1`. It is published as a prereleas
 
 The `feeds` release is a prerelease that only carries `beta.json`. Don't delete it or its tag. Its tag must come from Forgejo (`git tag feeds main && git push origin feeds`, once, before the first release): the mirror deletes tags and branches that exist only on GitHub. To withdraw a bad beta, delete its release and upload an older `latest.json` to `feeds` as `beta.json`.
 
+Installed copies check their feed at each start and on "Check now", and install only on a click. To try one against a feed of your own, start Nightcap with `NIGHTCAP_UPDATE_FEEDS` set to the URL of a folder that serves `latest.json` and `beta.json`; what it downloads must still be signed with the key below and be newer than what runs. A release build takes only `https` there.
+
 ## Signing key
 
 Updates are signed with the Tauri updater key: the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, the public key in `crates/app/tauri.conf.json`. **Keep a backup of the private key and its password.** If they are lost, installed copies can never be updated again; everyone would have to reinstall by hand. This is not Windows code signing: the installer is unsigned, so SmartScreen warns on first run.

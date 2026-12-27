@@ -9,6 +9,7 @@ use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{ListenerOptions, Name, Stream};
 use serde::{Deserialize, Serialize};
 
+use crate::update::UpdateStatus;
 use crate::warnings::Warning;
 
 /// Where the main process listens.
@@ -48,6 +49,9 @@ pub enum Request {
     Open,
     /// Set a Marker (`nightcap marker`).
     Marker,
+    /// Install the update that was found, as the tray menu's "Update to" does.
+    #[serde(rename = "install-update")]
+    InstallUpdate,
     Quit,
 }
 
@@ -66,6 +70,8 @@ pub struct Status {
     pub recording: Option<Recording>,
     /// What keeps Nightcap from recording or from keeping what is set.
     pub warnings: Vec<Warning>,
+    #[serde(default)]
+    pub update: UpdateStatus,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -145,12 +151,13 @@ mod tests {
         let status = Status {
             recording: Some(Recording { appid: 7, game: "A \"Game\"\n".into(), seconds: 3 }),
             warnings: vec![],
+            update: UpdateStatus { available: Some("0.3.0".into()), ..UpdateStatus::default() },
         };
         let reply = status.clone();
         std::thread::spawn(move || {
             server.serve(move |r| match r {
                 Request::Status => Reply::Status(reply.clone()),
-                Request::Open | Request::Marker | Request::Quit => Reply::Done,
+                Request::Open | Request::Marker | Request::InstallUpdate | Request::Quit => Reply::Done,
             });
         });
         assert_eq!(send(&endpoint(&dir), Request::Status).unwrap(), Reply::Status(status));

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type BufferInfo, type SectionId, type State, type View } from "./api";
 import { useBuffer } from "./useBuffer";
 import { dotted, SECTIONS } from "./model";
+import { About } from "./sections/About";
 import { AudioTracks } from "./sections/AudioTracks";
 import { Buffer } from "./sections/Buffer";
 import { MarkerHotkey } from "./sections/MarkerHotkey";
@@ -42,7 +43,10 @@ export function App() {
           <button className="link" onClick={api.openLog}>
             Open log
           </button>
-          <span className="muted">Nightcap {state.version}</span>
+          <button className={`version${view.section === "about" ? " active" : ""}`} onClick={() => go("about")}>
+            Nightcap {state.version}
+            {state.status.update.available && <span className="dot" aria-label="update available" />}
+          </button>
         </div>
       </nav>
       <main>{section(view, state, go, buffer)}</main>
@@ -62,6 +66,16 @@ function section(view: View, state: State, go: (section: SectionId) => void, buf
       return <MarkerHotkey />;
     case "buffer":
       return <Buffer info={buffer} />;
+    case "about":
+      return (
+        <About
+          version={state.version}
+          update={state.status.update}
+          onCheck={() => void api.checkUpdate()}
+          onInstall={() => void api.installUpdate()}
+          onBeta={(beta) => void api.setBetaUpdates(beta)}
+        />
+      );
     default:
       return (
         <>

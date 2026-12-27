@@ -13,6 +13,8 @@
 //! - `mic`: the microphone for the Mic Track, as the sound system names the device (PipeWire's
 //!   `node.name`; on Windows the endpoint's id, or its name). Absent or null: the system's default.
 //!
+//! - `beta_updates`: the Beta updates switch. Absent: false.
+//! - `update_notified`: the newest version a notification was shown for.
 //! - `quality`: `low`, `standard` (absent) or `high`.
 //! - `codec`: `hevc` (absent) or `av1`.
 //!
@@ -119,6 +121,35 @@ pub fn save_marker_sound(path: &Path, sound: bool) -> Result<()> {
 pub fn save_marker_confirmed(path: &Path, confirmed: bool) -> Result<()> {
     change(path, |settings| {
         settings.insert("marker_confirmed".into(), confirmed.into());
+        Ok(())
+    })
+}
+
+/// What the updater keeps.
+#[derive(Debug, Default, PartialEq)]
+pub struct UpdateSettings {
+    pub beta: bool,
+    pub notified: Option<String>,
+}
+
+pub fn load_updates(path: &Path) -> Result<UpdateSettings> {
+    let settings = read(path)?;
+    Ok(UpdateSettings {
+        beta: settings.get("beta_updates").and_then(Value::as_bool).unwrap_or(false),
+        notified: settings.get("update_notified").and_then(Value::as_str).map(str::to_owned),
+    })
+}
+
+pub fn save_beta_updates(path: &Path, beta: bool) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("beta_updates".into(), beta.into());
+        Ok(())
+    })
+}
+
+pub fn save_update_notified(path: &Path, version: &str) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("update_notified".into(), version.into());
         Ok(())
     })
 }

@@ -23,6 +23,7 @@ pub mod settings;
 pub mod shell;
 pub mod steam;
 pub mod tray;
+pub mod update;
 pub mod video_info;
 pub mod warnings;
 #[cfg(windows)]

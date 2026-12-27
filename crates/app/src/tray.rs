@@ -1,6 +1,7 @@
 //! What the tray shows for a status. The shell draws it.
 
 use crate::ipc::Status;
+use crate::update::{Install, UpdateStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -20,6 +21,8 @@ pub struct Tray {
     pub status_line: String,
     /// One menu line per active warning: its id and its text.
     pub warnings: Vec<(String, String)>,
+    /// The menu's update line, and whether it can be clicked.
+    pub update: Option<(String, bool)>,
 }
 
 pub fn tray(status: &Status) -> Tray {
@@ -35,7 +38,16 @@ pub fn tray(status: &Status) -> Tray {
         (None, None) => Icon::Idle,
     };
     let tooltip = loud.map_or_else(|| status_line.clone(), |w| w.title.clone());
-    Tray { icon, tooltip, status_line, warnings }
+    Tray { icon, tooltip, status_line, warnings, update: update_line(&status.update) }
+}
+
+fn update_line(update: &UpdateStatus) -> Option<(String, bool)> {
+    let version = update.available.as_ref()?;
+    Some(match &update.install {
+        None => (format!("Update to {version}"), true),
+        Some(Install::Waiting { game }) => (format!("Installs {version} when {game} closes"), false),
+        Some(Install::Downloading | Install::Installing) => (format!("Updating to {version}…"), false),
+    })
 }
 
 /// "12 min", "1 h 12 min".
@@ -67,19 +79,32 @@ mod tests {
 
     #[test]
     fn a_recording_shows_the_dot_the_game_and_how_long() {
-        let t = tray(&Status { recording: recording(72 * 60 + 30), warnings: vec![] });
+        let t = tray(&Status { recording: recording(72 * 60 + 30), warnings: vec![], ..Status::default() });
         assert_eq!(t.icon, Icon::Recording);
         assert_eq!(t.tooltip, "● Recording Portal 2 · 1 h 12 min");
-        let t = tray(&Status { recording: recording(59), warnings: vec![] });
+        let t = tray(&Status { recording: recording(59), warnings: vec![], ..Status::default() });
         assert_eq!(t.status_line, "● Recording Portal 2 · 0 min");
     }
 
     #[test]
     fn a_quiet_warning_is_only_a_menu_line() {
         let warnings = vec![Warning::new("marker", Section::Marker, "Marker hotkey not set", "").quiet()];
-        let t = tray(&Status { recording: None, warnings });
+        let t = tray(&Status { recording: None, warnings, ..Status::default() });
         assert_eq!((t.icon, t.tooltip.as_str()), (Icon::Idle, "Waiting for a game"));
         assert_eq!(t.warnings, [("marker".to_string(), "⚠ Marker hotkey not set".to_string())]);
+    }
+
+    #[test]
+    fn a_found_update_has_a_menu_line_that_says_when_it_installs() {
+        let line = |install| {
+            let update = UpdateStatus { available: Some("0.3.0".into()), install, ..UpdateStatus::default() };
+            tray(&Status { update, ..Status::default() }).update
+        };
+        assert_eq!(tray(&Status::default()).update, None);
+        assert_eq!(line(None), Some(("Update to 0.3.0".into(), true)));
+        let waiting = Some(Install::Waiting { game: "Portal 2".into() });
+        assert_eq!(line(waiting), Some(("Installs 0.3.0 when Portal 2 closes".into(), false)));
+        assert_eq!(line(Some(Install::Downloading)), Some(("Updating to 0.3.0…".into(), false)));
     }
 
     #[test]
@@ -88,7 +113,7 @@ mod tests {
             Warning::new("disk", Section::Buffer, "Disk almost full", ""),
             Warning::new("gpu", Section::Video, "No NVENC", ""),
         ];
-        let t = tray(&Status { recording: recording(120), warnings });
+        let t = tray(&Status { recording: recording(120), warnings, ..Status::default() });
         assert_eq!(t.icon, Icon::Warning);
         assert_eq!(t.tooltip, "Disk almost full");
         assert_eq!(t.status_line, "● Recording Portal 2 · 2 min");

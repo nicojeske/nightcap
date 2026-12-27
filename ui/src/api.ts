@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-export type SectionId = "status" | "video" | "audio" | "marker" | "games" | "buffer";
+export type SectionId = "status" | "video" | "audio" | "marker" | "games" | "buffer" | "about";
 
 export interface Warning {
   id: string;
@@ -14,8 +14,21 @@ export interface Warning {
   quiet?: boolean;
 }
 
+export interface UpdateStatus {
+  /** This build updates itself. */
+  supported: boolean;
+  beta: boolean;
+  checking: boolean;
+  checked: boolean;
+  /** The newer version that was found. */
+  available: string | null;
+  install: { state: "waiting"; game: string } | { state: "downloading" | "installing" } | null;
+  error: string | null;
+}
+
 export interface State {
   status: {
+    update: UpdateStatus;
     recording: { appid: number; game: string; seconds: number } | null;
     warnings: Warning[];
   };
@@ -106,6 +119,9 @@ export interface Preview {
 }
 
 export const api = {
+  checkUpdate: () => invoke<void>("check_update"),
+  installUpdate: () => invoke<void>("install_update"),
+  setBetaUpdates: (beta: boolean) => invoke<void>("set_beta_updates", { beta }),
   buffer: () => invoke<BufferInfo>("buffer"),
   bufferPreview: (prefs: Limits) => invoke<Preview>("buffer_preview", { prefs }),
   setBufferLimits: (prefs: Limits) => invoke<void>("set_buffer_limits", { prefs }),

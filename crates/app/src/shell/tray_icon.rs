@@ -36,6 +36,9 @@ fn menu(app: &AppHandle, view: &Tray) -> tauri::Result<Menu<Wry>> {
     for (id, line) in &view.warnings {
         menu.append(&MenuItem::with_id(app, format!("{WARNING}{id}"), line, true, None::<&str>)?)?;
     }
+    if let Some((line, clickable)) = &view.update {
+        menu.append(&MenuItem::with_id(app, "update", line, *clickable, None::<&str>)?)?;
+    }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "log", "Open log", true, None::<&str>)?)?;
@@ -69,6 +72,11 @@ fn clicked(app: &AppHandle, id: &str) {
     let shell = app.state::<Shell>();
     match id {
         "settings" => open_window(app, None),
+        "update" => {
+            if let Some(updates) = shell.hub.updates() {
+                updates.install();
+            }
+        }
         "log" => super::commands::open(app, &shell.files.log),
         "quit" => shell.hub.quit(),
         _ => {

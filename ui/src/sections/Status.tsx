@@ -3,7 +3,7 @@ import { duration } from "../model";
 import { BufferStrip } from "./BufferStrip";
 
 interface Props {
-  status: State["status"];
+  status: Pick<State["status"], "recording" | "warnings">;
   buffer?: BufferInfo | null;
   /** The warning the tray's line led to. */
   highlight: string | null;

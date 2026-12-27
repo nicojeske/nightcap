@@ -32,6 +32,10 @@ use nightcap::{logfile, shell};
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
+
+    /// Started by the version before an update: waits until it is gone
+    #[arg(long, hide = true)]
+    after_update: bool,
 }
 
 #[derive(Subcommand)]
@@ -46,6 +50,9 @@ enum Command {
     Marker,
     /// Finish the Recording and quit
     Quit,
+    /// Install the update that was found (what the tray menu's "Update to" does)
+    #[command(hide = true)]
+    InstallUpdate,
     /// Exits successfully if `av1_nvenc` opens here (the main process asks this)
     #[command(hide = true)]
     ProbeAv1,
@@ -125,6 +132,9 @@ fn attach_to_the_terminal() {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    if cli.after_update {
+        wait_for_the_old_version()?;
+    }
     match cli.command {
         None => main_process(),
         Some(Command::Status { json }) => {
@@ -152,6 +162,10 @@ fn run(cli: Cli) -> Result<()> {
             ipc::send(&Endpoint::of_this_user()?, Request::Quit)?;
             Ok(())
         }
+        Some(Command::InstallUpdate) => {
+            ipc::send(&Endpoint::of_this_user()?, Request::InstallUpdate)?;
+            Ok(())
+        }
         Some(Command::ProbeAv1) => probe_av1(),
         #[cfg(target_os = "linux")]
         Some(Command::Worker { root, appid, game, gpu, reaper }) => worker(root, appid, game, &gpu, reaper),
@@ -160,6 +174,20 @@ fn run(cli: Cli) -> Result<()> {
             nightcap::windows::worker::run(nightcap::windows::worker::Job { root, appid, game, hwnd, pids })
         }
     }
+}
+
+/// The Nightcap that installed this update quits once it has started us: until then it answers, and a
+/// second launch would only open its window.
+fn wait_for_the_old_version() -> Result<()> {
+    let endpoint = Endpoint::of_this_user()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while ipc::send(&endpoint, Request::Status).is_ok() {
+        if std::time::Instant::now() > deadline {
+            bail!("the version before the update didn't quit");
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

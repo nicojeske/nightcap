@@ -73,6 +73,8 @@ struct Daemon<'a> {
     outdated: HashSet<u32>,
     /// Launches that have been recorded: they can be captured.
     captured: HashSet<(u32, u64)>,
+    /// The newest running Game, as the hub was last told.
+    named: Option<(u32, String)>,
     /// The newest launch, while it isn't recorded.
     watched: Option<Watched>,
     x11: X11,
@@ -123,6 +125,7 @@ impl Recorder {
             failed: HashSet::new(),
             outdated: HashSet::new(),
             captured: HashSet::new(),
+            named: None,
             watched: None,
             x11: X11::default(),
         };
@@ -166,6 +169,14 @@ impl Daemon<'_> {
         steam.and_then(|steam| game_name(steam, appid)).unwrap_or_else(|| format!("App {appid}"))
     }
 
+    /// Tells the hub which Game runs; its name is read once.
+    fn tell_of(&mut self, running: Option<u32>) {
+        if running != self.named.as_ref().map(|(appid, _)| *appid) {
+            self.named = running.map(|appid| (appid, self.name_of(appid)));
+        }
+        self.hub.set_game(self.named.as_ref().map(|(_, name)| name.as_str()));
+    }
+
     fn tick(&mut self) {
         let arrived = self.accept();
         let looked = arrived || self.scanned.elapsed() >= Duration::from_millis(500);
@@ -180,6 +191,7 @@ impl Daemon<'_> {
         // only the newest running Game records
         let newest = self.launches.iter().max_by_key(|l| (l.started, l.pid)).copied();
         if looked {
+            self.tell_of(newest.map(|l| l.appid));
             self.watch(newest);
         }
         if let Some(worker) = &mut self.worker {
