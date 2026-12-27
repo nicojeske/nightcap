@@ -59,6 +59,8 @@ The layout they hold a Recording to is the contract, `docs/format.md`. They judg
 | `install.uninstall` | (Windows) the `Run` entry pointed at the installed binary; the silent uninstall removes it, the program and the entry and keeps the footage and pointer file; with `/DELETEAPPDATA` footage, pointer file and settings go too |
 | `autostart.entry`, `removal.uninstall` | (Linux, Nightcap) at start the XDG autostart entry names the installed program; `nightcap uninstall` removes it, the layer and its manifests, keeps footage and pointer file, and a Game launched afterwards loads no layer |
 | `probe.status` | (Nightcap) `nightcap status` reports the probe's result: a GPU and HEVC |
+| `first_run.checklist` | (Nightcap) nobody pressed Done, so the checklist is still to do; it is screenshot into the run's `screenshots/` with its items fine and left to do (Steam recording on, no Marker hotkey, no voice app, on Linux no NVENC) |
+| `first_run.no_dialog` | (Linux, Nightcap) Nightcap asks the portal for no shortcut session or dialog by itself |
 | `soak.memory` | (`--soak` only) the recorder's RSS grows less than 20 MB after its first 10 minutes |
 
 **SteamReplay compatibility isn't checked** (decided in "How is the validation environment set up?"): no `steamreplay-cli` step. Only the folder-name rule SteamReplay depends on is checked, by `recording.found`.

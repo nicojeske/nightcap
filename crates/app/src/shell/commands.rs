@@ -9,6 +9,7 @@ use tauri_plugin_dialog::DialogExt as _;
 use tauri_plugin_opener::OpenerExt as _;
 
 use super::{Shell, View};
+use crate::audio::voice_apps_among;
 use crate::autostart;
 use crate::buffer::{self, Buffer};
 use crate::config::{AudioSettings, BufferPrefs, Paths, VideoPrefs};
@@ -49,7 +50,9 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + '
         change_root,
         about,
         set_autostart,
-        remove_nightcap
+        remove_nightcap,
+        voice_found,
+        finish_checklist
     ]
 }
 
@@ -64,11 +67,36 @@ pub(super) fn open(app: &AppHandle, path: &Path) {
 struct Window {
     status: Status,
     version: &'static str,
+    /// The first-run checklist isn't done with.
+    checklist: bool,
 }
 
 #[tauri::command]
 fn state(shell: State<Shell>) -> Window {
-    Window { status: shell.hub.status(), version: env!("CARGO_PKG_VERSION") }
+    let done = settings::load_checklist_done(&shell.files.settings).unwrap_or_else(|e| {
+        log::warn!("{e:#}");
+        false
+    });
+    Window { status: shell.hub.status(), version: env!("CARGO_PKG_VERSION"), checklist: !done }
+}
+
+/// Done: the checklist is never shown again.
+#[tauri::command]
+fn finish_checklist(shell: State<Shell>) -> Result<(), String> {
+    settings::save_checklist_done(&shell.files.settings).map_err(|e| {
+        log::error!("can't save the settings: {e:#}");
+        format!("{e:#}")
+    })?;
+    shell.hub.changed();
+    Ok(())
+}
+
+/// The voice-chat apps playing sound now.
+#[tauri::command]
+async fn voice_found(shell: State<'_, Shell>) -> Result<Vec<String>, String> {
+    let audio = settings::load_audio(&shell.files.settings).map_err(|e| format!("{e:#}"))?;
+    let devices = audio_devices().await?;
+    Ok(voice_apps_among(&devices.apps, &audio.voice_apps))
 }
 
 fn updates(shell: &Shell) -> Result<&std::sync::Arc<Updates>, String> {

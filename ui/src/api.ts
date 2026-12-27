@@ -49,6 +49,8 @@ export interface State {
     probe: Probe | null;
   };
   version: string;
+  /** The first-run checklist isn't done with. */
+  checklist: boolean;
 }
 
 export interface View {
@@ -84,6 +86,8 @@ export interface Marker {
   kind: "windows" | "portal" | "command";
   hotkey: string | null;
   active: string | null;
+  /** `hotkey` was copied from Steam. */
+  from_steam: boolean;
   sound: boolean;
   command: string;
   /** When `nightcap marker` last came in, Unix milliseconds. */
@@ -173,6 +177,8 @@ export const api = {
   audio: () => invoke<Audio>("audio"),
   setAudio: (audio: Audio) => invoke<void>("set_audio", { audio }),
   audioDevices: () => invoke<Devices>("audio_devices"),
+  voiceFound: () => invoke<string[]>("voice_found"),
+  finishChecklist: () => invoke<void>("finish_checklist"),
   openLog: () => invoke<void>("open_log"),
   openRoot: () => invoke<void>("open_root"),
   onChanged: (run: () => void) => listen("changed", run),
