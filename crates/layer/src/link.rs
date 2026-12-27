@@ -26,11 +26,13 @@ pub struct Link {
     pub requested: bool,
     /// Nightcap has the current shared image.
     pub texture_sent: bool,
+    /// The window size Nightcap was last told.
+    showing: (u32, u32),
 }
 
 impl Link {
     pub const fn new() -> Link {
-        Link { socket: -1, tried: 0, requested: false, texture_sent: false }
+        Link { socket: -1, tried: 0, requested: false, texture_sent: false, showing: (0, 0) }
     }
 
     /// Connects if it is time to, reads what Nightcap said; true while connected.
@@ -61,6 +63,16 @@ impl Link {
     pub fn send(&mut self, msg: &Msg, fd: Option<i32>) {
         if self.socket >= 0 && !protocol::send(self.socket, msg, fd) {
             self.close();
+        }
+    }
+
+    /// Tells Nightcap the size of the window being captured, if it changed.
+    pub fn show(&mut self, width: u32, height: u32) {
+        if self.socket >= 0 && self.showing != (width, height) {
+            self.showing = (width, height);
+            let mut msg = Msg::new(protocol::SHOWING);
+            (msg.width, msg.height) = (width, height);
+            self.send(&msg, None);
         }
     }
 
@@ -95,6 +107,7 @@ impl Link {
         }
         self.requested = false;
         self.texture_sent = false;
+        self.showing = (0, 0);
         let mut hello = Msg::new(protocol::HELLO);
         // SAFETY: getpid never fails
         hello.pid = unsafe { libc::getpid() } as u32;
