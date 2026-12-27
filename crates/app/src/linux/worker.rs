@@ -15,12 +15,13 @@ use super::audio_capture::Capture;
 use super::gpu::{Gpu, Image};
 use super::now_us;
 use super::protocol::{self, Msg, Received};
-use crate::audio::Timeline;
+use crate::audio::Mixer;
+use crate::config::AudioSettings;
 use crate::encode::{VideoEncoder, VideoSettings};
-use crate::recording::writer::{NewRecording, SAMPLE_RATE, TRACKS, Writer};
+use crate::recording::writer::{NewRecording, SAMPLE_RATE, Writer};
 
 pub const FPS: u32 = 60;
-/// How far the Mix is written behind the video, for the captured audio to arrive.
+/// How far the Tracks are written behind the video, for the captured audio to arrive.
 const AUDIO_LAG: u64 = SAMPLE_RATE as u64 / 5;
 
 /// What the main process hands a worker.
@@ -32,6 +33,8 @@ pub struct Job {
     pub game: String,
     /// The GPU the Game renders on.
     pub gpu: [u8; 16],
+    /// The Game's reaper: its descendants are the Game's processes.
+    pub reaper: u32,
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -84,7 +87,8 @@ pub fn run(job: Job) -> ! {
 
 fn record_game(job: &Job) -> Result<()> {
     let gpu = Gpu::new(&job.gpu)?;
-    let audio = Capture::start().context("capturing what the PC plays")?;
+    let settings = AudioSettings::load()?;
+    let audio = Capture::start(job.reaper, settings).context("capturing the audio")?;
     let socket = job.socket.as_raw_fd();
     let mut texture: Option<Texture> = None;
     request(socket)?;
@@ -139,9 +143,9 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
     // that would have to stand still until the first tick catches up
     fresh_frame(socket, image)?;
     let start = now_us();
-    let mut mix = Timeline::new();
+    let mut mixer = Mixer::new();
     let mut frames: u64 = 0;
-    let mut mixed: u64 = 0;
+    let mut written: u64 = 0;
     let mut asked = false;
     let end = 'recording: loop {
         let due = (now_us() - start) as u64 * u64::from(FPS) / 1_000_000;
@@ -161,7 +165,7 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
             }
         }
         let video = frames * u64::from(SAMPLE_RATE) / u64::from(FPS);
-        write_mix(&mut writer, audio, &mut mix, start, &mut mixed, video.saturating_sub(AUDIO_LAG))?;
+        write_tracks(&mut writer, audio, &mut mixer, start, &mut written, video.saturating_sub(AUDIO_LAG))?;
 
         let next = start + (frames * 1_000_000 / u64::from(FPS)) as i64;
         loop {
@@ -200,7 +204,7 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
     // the last of the sound is still on its way from PipeWire
     thread::sleep(Duration::from_millis(100));
     let video = frames * u64::from(SAMPLE_RATE) / u64::from(FPS);
-    write_mix(&mut writer, audio, &mut mix, start, &mut mixed, video)?;
+    write_tracks(&mut writer, audio, &mut mixer, start, &mut written, video)?;
     let folder = writer.finish()?;
     log::info!("finished {} ({:.1} s)", folder.display(), frames as f64 / f64::from(FPS));
     Ok(end)
@@ -226,26 +230,24 @@ fn fresh_frame(socket: RawFd, image: &mut Image<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Writes the Tracks up to sample `until`: the Mix as captured, the others silent until they are captured.
-fn write_mix(
+/// Writes the Mix and the Tracks up to sample `until`.
+fn write_tracks(
     writer: &mut Writer,
     audio: &Capture,
-    mix: &mut Timeline,
+    mixer: &mut Mixer,
     start: i64,
     written: &mut u64,
     until: u64,
 ) -> Result<()> {
     for piece in audio.pieces.try_iter() {
-        mix.push(piece.at_us - start, &piece.samples);
+        // one source per Track: the graph has already added up what plays into a tap
+        mixer.push(piece.track, 0, piece.at_us - start, &piece.samples);
     }
     if until <= *written {
         return Ok(());
     }
-    let samples = mix.take_until(until);
-    let silence = vec![0.0; samples.len()];
-    let mut tracks: [&[f32]; TRACKS] = [&silence; TRACKS];
-    tracks[0] = &samples;
-    writer.write_audio(tracks)?;
+    let tracks = mixer.take_until(until);
+    writer.write_audio(std::array::from_fn(|k| tracks[k].as_slice()))?;
     *written = until;
     Ok(())
 }

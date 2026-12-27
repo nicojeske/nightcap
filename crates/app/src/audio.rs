@@ -1,9 +1,83 @@
 //! The Tracks as captured: PCM that arrives in pieces with the time it was played, laid onto the Recording's
-//! timeline. Platform-neutral.
+//! timeline and mixed. Also which app's sound belongs on which Track. Platform-neutral.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
-use crate::recording::writer::SAMPLE_RATE;
+use crate::recording::writer::{SAMPLE_RATE, TRACKS};
+
+/// A Track with a source of its own; the Mix is made of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Track {
+    Game,
+    Mic,
+    Voice,
+    Other,
+}
+
+impl Track {
+    pub const ALL: [Track; TRACKS - 1] = [Track::Game, Track::Mic, Track::Voice, Track::Other];
+
+    /// Its place among the writer's Tracks, where 0 is the Mix.
+    fn index(self) -> usize {
+        1 + self as usize
+    }
+}
+
+/// The voice-chat apps recorded on the Voice Track unless the settings say otherwise.
+pub const DEFAULT_VOICE_APPS: [&str; 3] = ["Discord", "TeamSpeak", "Mumble"];
+
+/// Whether an app known by `names` (its names and program, or a Flatpak's app id) is one of the voice-chat
+/// apps: any name, or an app id's last part, starts with an entry, whatever the case ("TeamSpeak" also is
+/// "TeamSpeak3", "Discord" also `com.discordapp.Discord`).
+pub fn is_voice_app<'a>(names: impl IntoIterator<Item = &'a str>, voice_apps: &[String]) -> bool {
+    let apps: Vec<String> = voice_apps.iter().map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty()).collect();
+    names.into_iter().any(|name| {
+        let name = name.to_lowercase();
+        let last = name.rsplit('.').next().unwrap_or(&name);
+        apps.iter().any(|a| name.starts_with(a) || last.starts_with(a))
+    })
+}
+
+/// The four Tracks of one Recording and their Mix. A Track may have several sources (each with its own
+/// timing), which are added up; a Track without any is silent.
+#[derive(Default)]
+pub struct Mixer {
+    sources: HashMap<(Track, u32), Timeline>,
+    taken: u64,
+}
+
+impl Mixer {
+    pub fn new() -> Self {
+        Mixer::default()
+    }
+
+    /// Adds a piece of `source`'s sound to its Track, as [`Timeline::push`] does.
+    pub fn push(&mut self, track: Track, source: u32, at_us: i64, samples: &[f32]) {
+        let taken = self.taken as i64;
+        self.sources.entry((track, source)).or_insert_with(|| Timeline::starting_at(taken)).push(at_us, samples);
+    }
+
+    /// The samples up to sample number `end` not handed out yet: the Mix, then the four Tracks in stream
+    /// order.
+    pub fn take_until(&mut self, end: u64) -> [Vec<f32>; TRACKS] {
+        let count = end.saturating_sub(self.taken) as usize * 2;
+        self.taken = self.taken.max(end);
+        let mut out: [Vec<f32>; TRACKS] = std::array::from_fn(|_| vec![0.0; count]);
+        for ((track, _), timeline) in &mut self.sources {
+            let samples = timeline.take_until(self.taken);
+            for (sum, v) in out[track.index()].iter_mut().zip(samples) {
+                *sum += v;
+            }
+        }
+        let [mix, tracks @ ..] = &mut out;
+        for track in tracks {
+            for (sum, v) in mix.iter_mut().zip(track.iter()) {
+                *sum += v;
+            }
+        }
+        out
+    }
+}
 
 /// How far a piece's time may be from where the last one ended before it counts as a gap (or an overlap)
 /// rather than capture jitter: 100 ms.
@@ -23,6 +97,11 @@ pub struct Timeline {
 impl Timeline {
     pub fn new() -> Self {
         Timeline::default()
+    }
+
+    /// A timeline for a source that shows up when `taken` samples were handed out already.
+    fn starting_at(taken: i64) -> Self {
+        Timeline { taken, ..Timeline::default() }
     }
 
     /// Adds a piece whose first sample was played `at_us` microseconds after the Recording's start (negative:
@@ -145,5 +224,57 @@ mod tests {
         let out = t.take_until(960);
         assert!(out.iter().all(|&v| v == 0.1));
         assert_eq!(out.len(), 960);
+    }
+
+    #[test]
+    fn each_track_is_its_own_source_and_the_mix_holds_all_four() {
+        let mut m = Mixer::new();
+        for (track, v) in Track::ALL.into_iter().zip([0.1, 0.02, 0.003, 0.0004]) {
+            m.push(track, 0, at(0), &block(480, v));
+        }
+        let [mix, game, mic, voice, other] = m.take_until(480);
+        assert_eq!((game[0], mic[0], voice[0], other[0]), (0.1, 0.02, 0.003, 0.0004));
+        assert!((mix[0] - 0.1234).abs() < 1e-6, "{}", mix[0]);
+        assert_eq!(mix.len(), 960);
+    }
+
+    #[test]
+    fn a_track_without_a_source_is_silent() {
+        let mut m = Mixer::new();
+        m.push(Track::Game, 0, at(0), &block(480, 0.5));
+        let [_, _, mic, voice, other] = m.take_until(480);
+        assert!(mic.iter().chain(&voice).chain(&other).all(|&v| v == 0.0));
+        assert_eq!(other.len(), 960);
+    }
+
+    #[test]
+    fn a_tracks_sources_are_added_up() {
+        let mut m = Mixer::new();
+        m.push(Track::Voice, 1, at(0), &block(480, 0.25));
+        m.push(Track::Voice, 2, at(0), &block(480, 0.125));
+        let [mix, _, _, voice, _] = m.take_until(480);
+        assert_eq!((voice[0], mix[0]), (0.375, 0.375));
+    }
+
+    #[test]
+    fn a_source_that_appears_later_lands_where_its_time_says() {
+        let mut m = Mixer::new();
+        m.take_until(48_000);
+        m.push(Track::Voice, 0, at(1010), &block(480, 0.5));
+        let [_, _, _, voice, _] = m.take_until(48_960);
+        assert!(voice[..960].iter().all(|&v| v == 0.0));
+        assert!(voice[960..].iter().all(|&v| v == 0.5));
+    }
+
+    #[test]
+    fn voice_apps_are_known_by_name_program_or_flatpak_id() {
+        let apps: Vec<String> = DEFAULT_VOICE_APPS.iter().map(|a| a.to_string()).collect();
+        for names in
+            [vec!["WEBRTC VoiceEngine", "Discord"], vec!["TeamSpeak3"], vec!["mumble"], vec!["com.discordapp.Discord"]]
+        {
+            assert!(is_voice_app(names.iter().copied(), &apps), "{names:?}");
+        }
+        assert!(!is_voice_app(["Firefox", "firefox", "org.mozilla.firefox"], &apps));
+        assert!(!is_voice_app(["Discord"], &[String::new()]));
     }
 }

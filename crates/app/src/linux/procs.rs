@@ -67,6 +67,24 @@ fn parse_stat(stat: &str) -> Option<(u32, u64)> {
     Some((fields.get(1)?.parse().ok()?, fields.get(19)?.parse().ok()?))
 }
 
+/// A process's name, as the kernel keeps it (15 characters).
+pub fn comm(pid: u32) -> Option<String> {
+    Some(fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end_matches('\n').to_string())
+}
+
+/// The names of `root` and every process below it, by pid: a Game's processes are reaper's tree.
+pub fn tree(root: u32) -> HashMap<u32, String> {
+    let Ok(dir) = fs::read_dir("/proc") else { return HashMap::new() };
+    let pids = dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok());
+    let parents: HashMap<u32, u32> = pids.filter_map(|p| Some((p, stat(p)?.0))).collect();
+    let launch = HashMap::from([(root, Launch { pid: root, appid: 0, started: 0 })]);
+    parents
+        .keys()
+        .filter(|&&p| game_above(p, &launch, |p| parents.get(&p).copied()).is_some())
+        .filter_map(|&p| Some((p, comm(p)?)))
+        .collect()
+}
+
 /// The launch `pid` runs under, if it runs under one.
 pub fn game_of(pid: u32, launches: &[Launch]) -> Option<Launch> {
     let by_pid: HashMap<u32, Launch> = launches.iter().map(|l| (l.pid, *l)).collect();
@@ -110,5 +128,16 @@ mod tests {
         assert_eq!(game_above(30, &launches, parent), Some(launch));
         assert_eq!(game_above(10, &launches, parent), Some(launch));
         assert_eq!(game_above(99, &launches, parent), None);
+    }
+
+    #[test]
+    fn a_tree_is_a_process_and_what_it_started() {
+        let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        let tree = tree(std::process::id());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(tree.get(&child.id()).map(String::as_str), Some("sleep"));
+        assert!(tree.contains_key(&std::process::id()));
+        assert!(!tree.contains_key(&1));
     }
 }

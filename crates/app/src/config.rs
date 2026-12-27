@@ -6,10 +6,40 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
 
+use crate::audio::DEFAULT_VOICE_APPS;
+
 #[derive(Deserialize, Default)]
 struct Settings {
     root: Option<PathBuf>,
     steam_root: Option<PathBuf>,
+    voice_apps: Option<Vec<String>>,
+    mic: Option<String>,
+}
+
+/// What the settings say about the Tracks.
+#[derive(Debug, PartialEq)]
+pub struct AudioSettings {
+    /// The apps whose sound goes on the Voice Track.
+    pub voice_apps: Vec<String>,
+    /// The `node.name` of the source recorded on the Mic Track; None: the system's default, followed when it
+    /// changes.
+    pub mic: Option<String>,
+}
+
+impl AudioSettings {
+    /// From the settings file's text (`{}` if there is none).
+    pub fn new(settings: &str) -> Result<AudioSettings> {
+        let settings: Settings = serde_json::from_str(settings).context("the settings file")?;
+        Ok(AudioSettings {
+            voice_apps: settings.voice_apps.unwrap_or_else(|| DEFAULT_VOICE_APPS.map(String::from).to_vec()),
+            mic: settings.mic.filter(|m| !m.is_empty()),
+        })
+    }
+
+    /// From this user's settings file.
+    pub fn load() -> Result<AudioSettings> {
+        AudioSettings::new(&settings_text()?)
+    }
 }
 
 /// Where Nightcap's files are.
@@ -36,11 +66,8 @@ impl Paths {
 
     /// From this process's environment and settings file.
     pub fn load() -> Result<Paths> {
-        let env = |k: &str| std::env::var(k).ok();
-        let config = dirs(&|k| env(k).map(PathBuf::from))?.config;
-        let settings = read_or_empty(&config.join("settings.json"))?;
         #[allow(unused_mut)]
-        let mut paths = Paths::new(env, &settings)?;
+        let mut paths = Paths::new(|k| std::env::var(k).ok(), &settings_text()?)?;
         #[cfg(windows)]
         if paths.steam_root.is_none() {
             paths.steam_root = crate::windows::registry::steam_path();
@@ -55,6 +82,12 @@ impl Paths {
         let root = std::path::absolute(&self.root)?;
         crate::recording::writer::write_atomically(&self.pointer, &format!("{}\n", root.display()))
     }
+}
+
+/// The settings file's text, `{}` if there is none.
+fn settings_text() -> Result<String> {
+    let config = dirs(&|k| std::env::var(k).ok().map(PathBuf::from))?.config;
+    read_or_empty(&config.join("settings.json"))
 }
 
 fn read_or_empty(path: &Path) -> Result<String> {
@@ -119,5 +152,15 @@ mod tests {
         let e = env(&[("HOME", "/home/a"), ("NIGHTCAP_ROOT", "/tmp/r"), ("NIGHTCAP_STEAM_ROOT", "/tmp/s")]);
         let p = Paths::new(e, settings).unwrap();
         assert_eq!((p.root, p.steam_root), (PathBuf::from("/tmp/r"), Some(PathBuf::from("/tmp/s"))));
+    }
+
+    #[test]
+    fn the_voice_apps_and_the_mic_are_settings() {
+        let a = AudioSettings::new("{}").unwrap();
+        assert_eq!(a.voice_apps, ["Discord", "TeamSpeak", "Mumble"]);
+        assert_eq!(a.mic, None);
+        let a = AudioSettings::new(r#"{"voice_apps": ["Vesktop"], "mic": "alsa_input.usb-desk"}"#).unwrap();
+        assert_eq!(a.voice_apps, ["Vesktop"]);
+        assert_eq!(a.mic.as_deref(), Some("alsa_input.usb-desk"));
     }
 }
