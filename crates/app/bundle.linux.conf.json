@@ -7,6 +7,7 @@
       "appimage": {
         "files": {
           "/usr/bin/layer": "../../target/bundle-stage/layer",
+          "/usr/share/doc/nightcap/LICENSE": "../../LICENSE",
           "/usr/share/doc/nightcap/FFmpeg-LICENSE.txt": "../../.ffmpeg/linux64/LICENSE.txt"
         }
       }

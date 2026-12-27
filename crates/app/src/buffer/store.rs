@@ -89,7 +89,7 @@ pub fn read(root: &Path, name: &str) -> Option<Recording> {
     let (appid, start) = parse_name(name)?;
     let folder = root.join("video").join(name);
     let info: serde_json::Value = serde_json::from_slice(&fs::read(folder.join("nightcap.json")).ok()?).ok()?;
-    let game = info["game"].as_str().map_or_else(|| format!("App {appid}"), str::to_owned);
+    let game = info["game"].as_str().map_or_else(|| format!("Game {appid}"), str::to_owned);
     let mut chunks: BTreeMap<u32, (u8, u64)> = BTreeMap::new();
     for entry in fs::read_dir(&folder).ok()?.flatten() {
         if let Some((stream, number)) = entry.file_name().to_str().and_then(parse_chunk) {
@@ -248,7 +248,7 @@ pub(crate) mod tests {
         let name = folder_name(appid, start);
         let folder = root.join("video").join(&name);
         fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("nightcap.json"), Info::new("0.1.0", appid, "A Game", start).to_json()).unwrap();
+        fs::write(folder.join("nightcap.json"), Info::new("0.1.0", appid, "A Game", start, 1).to_json()).unwrap();
         for k in 0..6 {
             fs::write(folder.join(format!("init-stream{k}.m4s")), "init").unwrap();
             for n in 1..=ms.div_ceil(CHUNK_MS) {

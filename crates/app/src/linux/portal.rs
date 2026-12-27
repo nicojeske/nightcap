@@ -97,6 +97,10 @@ fn register(connection: &Connection, new_file: bool) -> Result<()> {
     Ok(())
 }
 
+/// Where the desktop file's icon goes, under the data folder.
+pub const ICON: &str = "icons/de.nicojeske.nightcap.png";
+const ICON_PNG: &[u8] = include_bytes!("../../icons/icon.png");
+
 /// Writes Nightcap's desktop file, and again when the program has moved, unless the system has one; true if
 /// it did.
 fn write_desktop_file(data_home: &Path, exe: &Path) -> Result<bool> {
@@ -106,7 +110,14 @@ fn write_desktop_file(data_home: &Path, exe: &Path) -> Result<bool> {
         return Ok(false);
     }
     let exec = desktop_exec(exe);
-    let text = format!("[Desktop Entry]\nType=Application\nName=Nightcap\nExec={exec}\nNoDisplay=true\n");
+    // by its path: a theme's lookup would have to notice a new file first
+    let icon = data_home.join(ICON);
+    if !std::fs::read(&icon).is_ok_and(|installed| installed == ICON_PNG) {
+        std::fs::create_dir_all(icon.parent().context("no folder")?)?;
+        std::fs::write(&icon, ICON_PNG).with_context(|| format!("writing {}", icon.display()))?;
+    }
+    let icon = icon.display();
+    let text = format!("[Desktop Entry]\nType=Application\nName=Nightcap\nExec={exec}\nIcon={icon}\nNoDisplay=true\n");
     if std::fs::read_to_string(&file).is_ok_and(|installed| installed == text) {
         return Ok(false);
     }
@@ -305,6 +316,10 @@ mod tests {
         assert!(write_desktop_file(data.path(), Path::new("/a/Nightcap.AppImage")).unwrap());
         assert!(!write_desktop_file(data.path(), Path::new("/a/Nightcap.AppImage")).unwrap());
         assert!(write_desktop_file(data.path(), Path::new("/b/Nightcap.AppImage")).unwrap());
-        assert!(std::fs::read_to_string(file).unwrap().contains("Exec=\"/b/Nightcap.AppImage\""));
+        let text = std::fs::read_to_string(file).unwrap();
+        assert!(text.contains("Exec=\"/b/Nightcap.AppImage\""));
+        // the window's and the notifications' icon
+        let icon = text.lines().find_map(|line| line.strip_prefix("Icon=")).expect("an icon");
+        assert!(std::fs::read(icon).unwrap().starts_with(b"\x89PNG"), "{icon}");
     }
 }

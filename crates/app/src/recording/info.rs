@@ -15,11 +15,13 @@ pub struct Info {
     pub game: String,
     /// The first frame.
     pub start: OffsetDateTime,
+    /// The video's target, in bits per second.
+    pub video_bitrate: u64,
 }
 
 impl Info {
-    pub fn new(version: &str, appid: u32, game: &str, start: OffsetDateTime) -> Self {
-        Info { version: version.into(), appid, game: game.into(), start }
+    pub fn new(version: &str, appid: u32, game: &str, start: OffsetDateTime, video_bitrate: u64) -> Self {
+        Info { version: version.into(), appid, game: game.into(), start, video_bitrate }
     }
 
     pub fn to_json(&self) -> String {
@@ -36,6 +38,7 @@ impl Info {
                 t.year(), u8::from(t.month()), t.day(), t.hour(), t.minute(), t.second(), t.millisecond()
             ),
             "streams": streams,
+            "videoBitrate": self.video_bitrate,
         });
         format!("{json:#}\n")
     }
@@ -62,7 +65,7 @@ mod tests {
     use time::macros::datetime;
 
     fn example_info() -> Info {
-        Info::new("0.1.0", 4_000_001, "Nightcap Fake Game", datetime!(2026-12-27 19:30:05.120 UTC))
+        Info::new("0.1.0", 4_000_001, "Nightcap Fake Game", datetime!(2026-12-27 19:30:05.120 UTC), 6_220_800)
     }
 
     #[test]

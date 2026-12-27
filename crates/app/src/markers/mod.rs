@@ -113,7 +113,12 @@ impl Markers {
                 recording.stats.insert(file, Copy { data, times });
             }
         }
-        self.recordings().push(recording);
+        let mut recordings = self.recordings();
+        // a Recording this one takes over from (the Game window has a new size) ends here
+        if let Some(running) = recordings.last_mut().filter(|r| r.ended.is_none()) {
+            running.ended = Some(now);
+        }
+        recordings.push(recording);
     }
 
     pub fn recording_ended(&self, now: SystemTime) {
@@ -278,7 +283,7 @@ mod tests {
         let start = OffsetDateTime::from(at(start));
         let folder = root.join("video").join(folder_name(APPID, start));
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("nightcap.json"), Info::new("0.1.0", APPID, "G", start).to_json()).unwrap();
+        std::fs::write(folder.join("nightcap.json"), Info::new("0.1.0", APPID, "G", start, 1).to_json()).unwrap();
         folder
     }
 
@@ -363,6 +368,24 @@ mod tests {
         stats(steam.path(), &[(0, START + 40), (1, START + 20), (2, START + 30)]);
         m.poll(at(361.0));
         assert_eq!(entries(root.path(), &folder).len(), 2);
+    }
+
+    #[test]
+    fn a_recording_that_takes_over_ends_the_one_before() {
+        let (root, steam) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        stats(steam.path(), &[]);
+        let m = markers(root.path(), steam.path());
+        m.recording_started(APPID, at(0.0));
+        let first = recording(root.path(), 0.0);
+        m.poll(at(1.0));
+        // the Game window has a new size: the same run goes on in a new Recording
+        let second = recording(root.path(), 30.0);
+        m.recording_started(APPID, at(30.1));
+        stats(steam.path(), &[(1, START + 40)]);
+        m.poll(at(41.0));
+        assert!(entries(root.path(), &first).is_empty(), "unlocked after its end");
+        let times: Vec<_> = entries(root.path(), &second).iter().map(|e| e["time"].clone()).collect();
+        assert_eq!(times, ["10000"]);
     }
 
     #[test]

@@ -22,6 +22,8 @@ pub const FAILURES: u32 = 3;
 pub enum Exit {
     /// It wrote its Recording.
     Finished,
+    /// It ended well, but never got a picture to record: that says nothing about recording working.
+    Nothing,
     /// NVENC won't open: the run isn't recorded.
     NoNvenc,
     /// The disk has no room: the run isn't recorded, and it is no failure of the worker's.
@@ -32,10 +34,12 @@ pub enum Exit {
     Failed,
 }
 
-/// `code` is None for a worker that was killed or is lost; `stopping` says the main process asked it to end.
-pub fn exit_of(code: Option<i32>, stopping: bool, disk_is_full: impl FnOnce() -> bool) -> Exit {
+/// `code` is None for a worker that was killed or is lost; `stopping` says the main process asked it to end,
+/// `recorded` that it started a Recording.
+pub fn exit_of(code: Option<i32>, stopping: bool, recorded: bool, disk_is_full: impl FnOnce() -> bool) -> Exit {
     match code {
-        Some(0) => Exit::Finished,
+        Some(0) if recorded => Exit::Finished,
+        Some(0) => Exit::Nothing,
         Some(code) if code == i32::from(NO_NVENC_EXIT) => Exit::NoNvenc,
         Some(code) if code == i32::from(DISK_FULL_EXIT) => Exit::DiskFull,
         _ if stopping => Exit::Stopped,
@@ -148,16 +152,22 @@ mod tests {
     #[test]
     fn a_full_disk_is_no_failure_of_the_worker() {
         let full = i32::from(DISK_FULL_EXIT);
-        assert_eq!(exit_of(Some(full), false, || false), Exit::DiskFull);
-        assert_eq!(exit_of(Some(full), true, || false), Exit::DiskFull);
+        assert_eq!(exit_of(Some(full), false, true, || false), Exit::DiskFull);
+        assert_eq!(exit_of(Some(full), true, true, || false), Exit::DiskFull);
         // a worker that died some other way, say killed by the watchdog, on a disk without room
-        assert_eq!(exit_of(None, false, || true), Exit::DiskFull);
-        assert_eq!(exit_of(Some(1), false, || true), Exit::DiskFull);
-        assert_eq!(exit_of(Some(1), false, || false), Exit::Failed);
-        assert_eq!(exit_of(None, false, || false), Exit::Failed);
-        assert_eq!(exit_of(None, true, || true), Exit::Stopped);
-        assert_eq!(exit_of(Some(0), false, || true), Exit::Finished);
-        assert_eq!(exit_of(Some(i32::from(NO_NVENC_EXIT)), false, || false), Exit::NoNvenc);
+        assert_eq!(exit_of(None, false, true, || true), Exit::DiskFull);
+        assert_eq!(exit_of(Some(1), false, true, || true), Exit::DiskFull);
+        assert_eq!(exit_of(Some(1), false, true, || false), Exit::Failed);
+        assert_eq!(exit_of(None, false, true, || false), Exit::Failed);
+        assert_eq!(exit_of(None, true, true, || true), Exit::Stopped);
+        assert_eq!(exit_of(Some(0), false, true, || true), Exit::Finished);
+        assert_eq!(exit_of(Some(i32::from(NO_NVENC_EXIT)), false, true, || false), Exit::NoNvenc);
+    }
+
+    #[test]
+    fn a_worker_that_ends_without_having_recorded_says_nothing_about_recording_working() {
+        assert_eq!(exit_of(Some(0), false, false, || false), Exit::Nothing);
+        assert_eq!(exit_of(Some(0), false, true, || false), Exit::Finished);
     }
 
     #[test]

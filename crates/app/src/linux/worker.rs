@@ -1,7 +1,7 @@
-//! The worker: one process per Game run (ADR 0003). It takes the frames the Game's layer offers and what the
-//! PC plays, and writes a Recording from the first frame until the Game is gone or it is told to stop. A new
-//! size of the Game's window starts a new Recording. A window that is gone leaves its last frame standing for
-//! up to two minutes.
+//! The worker: one process per Game window (ADR 0003), a new Recording per size. It takes the frames the
+//! Game's layer offers and what the PC plays, and writes a Recording from the first frame until the Game is
+//! gone or it is told to stop. A new size of the window ends it and starts the next in the same process. A
+//! window that is gone leaves its last frame standing for up to two minutes.
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::PathBuf;
@@ -234,6 +234,11 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
         video: encoder.parameters(),
         bitrate: encoder.bitrate,
     };
+    let mut stats = Stats::default();
+    // Opening the encoder took a while: the Recording starts with what the Game shows now, not with a frame
+    // that would have to stand still until the first tick catches up. Before the folder is made: its name and
+    // nightcap.json's start are the first frame's time, which Markers are counted from
+    let mut resized = fresh_frame(frames, image, &mut stats);
     let writer = Writer::create(&job.root, new, OffsetDateTime::now_utc)?;
     log::info!("recording {} at {}x{} into {}", job.game, image.width, image.height, writer.folder().display());
     let folder = writer.folder().into();
@@ -241,10 +246,6 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
 
     Report::Recording { width: image.width, height: image.height, folder }.send();
 
-    let mut stats = Stats::default();
-    // Opening the encoder took a while: the Recording starts with what the Game shows now, not with a frame
-    // that would have to stand still until the first tick catches up
-    let mut resized = fresh_frame(frames, image, &mut stats);
     frames.there = None;
     let start = now_us();
     let tick = |n: u64| start + (n * 1_000_000 / u64::from(FPS)) as i64;

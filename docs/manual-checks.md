@@ -43,10 +43,22 @@ The Windows VM has no GPU, so it gives no overhead numbers and never touches NVE
 2. Play an evening as usual: several Games, at least one fast-paced one, with Nightcap recording in the background and Steam recording off.
 3. Afterwards check that:
    - **no stutter**: the Games felt as smooth as without Nightcap. If something stuttered, note the Game, when, and whether it went away with Nightcap closed;
-   - **NVENC works**: Nightcap's log names the NVENC encoder, and Task Manager's GPU page shows "Video Encode" load while a Game runs. The footage is H.264 or HEVC from `h264_nvenc` / `hevc_nvenc` (`ffprobe` shows the encoder in the stream's tags, if Nightcap writes it);
+   - **NVENC works**: Nightcap's log names the NVENC encoder, and Task Manager's GPU page shows "Video Encode" load while a Game runs. The footage is HEVC or AV1 from `hevc_nvenc` / `av1_nvenc` (`ffprobe` shows the codec);
    - **every Game got a Recording**: one `bg_<appid>_<time>` folder per Game run, and SteamReplay lists them.
 
 Report the GPU, the driver version, the Games played, and anything that stuttered.
+
+## Windows: nobody is heard twice
+
+Nightcap captures sound per process. On the builds it was written against, a capture hears its process and that one's direct children; Windows' documentation says the whole process tree. Where a build hears the whole tree, a launcher or a browser with helpers several levels deep could be recorded twice. During the Discord call above, listen to the Game, Voice and Other tracks for a doubled (louder, slightly echoing) source, and report the Windows build number if there is one.
+
+## Known limits
+
+Accepted for the MVP; nothing to report unless one behaves differently.
+
+- **Windows, Other track:** sounds of the processes the Game or a voice app was started by (`steam.exe`, Explorer, game launchers) and Windows' system sounds are not on it.
+- **HDR:** SDR games' frames pass through the same GPU pass as HDR ones. On a Windows HDR desktop an SDR game's white comes out slightly dimmed.
+- **Linux, a game with two Vulkan windows:** a launcher window that stays open but stops drawing isn't replaced by a Game window of the same size or smaller. A game that draws with two Vulkan devices at once can have its recording restart between them.
 
 ## Windows: HDR games and the NVENC encoders
 

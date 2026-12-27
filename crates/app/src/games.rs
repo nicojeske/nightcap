@@ -43,7 +43,7 @@ pub fn list(steam: Option<&Path>, skipped: &[u32], search: &str) -> Vec<Game> {
     // a Skipped game stays listed after it was uninstalled: the list is where it is unskipped
     for &appid in skipped {
         known.entry(appid).or_insert_with(|| Known {
-            name: format!("App {appid}"),
+            name: format!("Game {appid}"),
             shortcut: false,
             folder: None,
             last_played: 0,
@@ -195,9 +195,9 @@ mod tests {
         let steam = steam(12);
         let games = list(Some(steam.path()), &[1, 12, 777], "");
         assert_eq!(games.len(), 12);
-        assert_eq!(names(&games)[9..], ["Game 03", "Game 01", "App 777"]);
+        assert_eq!(names(&games)[9..], ["Game 03", "Game 01", "Game 777"]);
         assert_eq!(games.iter().filter(|g| g.skipped).map(|g| g.appid).collect::<Vec<_>>(), [12, 1, 777]);
-        assert_eq!(names(&list(None, &[777], "")), ["App 777"]);
+        assert_eq!(names(&list(None, &[777], "")), ["Game 777"]);
     }
 
     #[test]

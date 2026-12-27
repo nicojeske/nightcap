@@ -9,7 +9,8 @@ export interface Warning {
   section: SectionId;
   title: string;
   body: string;
-  action: { label: string; section: SectionId } | null;
+  /** Where the card's button leads: a section of the window, or else a link. */
+  action: { label: string; section: SectionId | null; url: string | null } | null;
   /** Something left to do: a dot on its section only. */
   quiet?: boolean;
 }
@@ -36,8 +37,10 @@ export interface AboutInfo {
   autostart: boolean;
   /** Nightcap removes itself here (Linux). */
   removable: boolean;
-  /** Bytes of all the footage. */
+  /** Bytes of all the footage that can be reached. */
   footage: number;
+  /** A folder with footage that can't be reached. */
+  unreachable: string | null;
 }
 
 export interface State {
@@ -51,6 +54,9 @@ export interface State {
   version: string;
   /** The first-run checklist isn't done with. */
   checklist: boolean;
+  /** The chosen codec and quality. */
+  video: VideoPrefs | null;
+  marker: Omit<Marker, "last_command"> | null;
 }
 
 export interface View {
@@ -90,6 +96,8 @@ export interface Marker {
   from_steam: boolean;
   sound: boolean;
   command: string;
+  /** `nightcap marker` has come in (a desktop that binds it itself). */
+  command_seen: boolean;
   /** When `nightcap marker` last came in, Unix milliseconds. */
   last_command: number | null;
 }
@@ -181,6 +189,7 @@ export const api = {
   finishChecklist: () => invoke<void>("finish_checklist"),
   openLog: () => invoke<void>("open_log"),
   openRoot: () => invoke<void>("open_root"),
+  followWarning: (id: string) => invoke<void>("follow_warning", { id }),
   onChanged: (run: () => void) => listen("changed", run),
   onNavigate: (run: (view: View) => void) => listen<View>("navigate", (e) => run(e.payload)),
 };

@@ -13,6 +13,7 @@
 //! - `marker_sound`: whether a Marker makes a sound. Absent: true.
 //! - `marker_confirmed`: Linux: the hotkey was confirmed in the desktop's portal dialog.
 //! - `marker_from_steam`: the hotkey is the one copied from Steam at first setup.
+//! - `marker_command_seen`: `nightcap marker` has come in on a desktop that binds it itself.
 //! - `checklist_done`: the first-run checklist was closed with Done. Absent: it is shown.
 //! - `mic`: the microphone for the Mic Track, as the sound system names the device (PipeWire's
 //!   `node.name`; on Windows the endpoint's id, or its name). Absent or null: the system's default.
@@ -148,6 +149,7 @@ pub struct MarkerSettings {
     pub confirmed: bool,
     /// The hotkey is the one copied from Steam at first setup.
     pub from_steam: bool,
+    pub command_seen: bool,
 }
 
 pub fn load_marker(path: &Path) -> Result<MarkerSettings> {
@@ -158,6 +160,7 @@ pub fn load_marker(path: &Path) -> Result<MarkerSettings> {
         sound: flag("marker_sound", true),
         confirmed: flag("marker_confirmed", false),
         from_steam: flag("marker_from_steam", false),
+        command_seen: flag("marker_command_seen", false),
     })
 }
 
@@ -165,6 +168,13 @@ pub fn save_marker_hotkey(path: &Path, hotkey: Option<&str>, from_steam: bool) -
     change(path, |settings| {
         settings.insert("marker_hotkey".into(), hotkey.into());
         settings.insert("marker_from_steam".into(), from_steam.into());
+        Ok(())
+    })
+}
+
+pub fn save_marker_command_seen(path: &Path) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("marker_command_seen".into(), true.into());
         Ok(())
     })
 }
@@ -238,7 +248,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let fresh = load_marker(&path).unwrap();
-        assert_eq!(fresh, MarkerSettings { hotkey: None, sound: true, confirmed: false, from_steam: false });
+        assert_eq!(
+            fresh,
+            MarkerSettings { hotkey: None, sound: true, confirmed: false, from_steam: false, command_seen: false }
+        );
         std::fs::write(&path, r#"{"root": "/r"}"#).unwrap();
         save_marker_hotkey(&path, None, false).unwrap();
         assert_eq!(load_marker(&path).unwrap().hotkey, Some(None));
@@ -248,7 +261,13 @@ mod tests {
         let saved = load_marker(&path).unwrap();
         assert_eq!(
             saved,
-            MarkerSettings { hotkey: Some(Some("F9".into())), sound: false, confirmed: true, from_steam: true }
+            MarkerSettings {
+                hotkey: Some(Some("F9".into())),
+                sound: false,
+                confirmed: true,
+                from_steam: true,
+                command_seen: false
+            }
         );
         assert!(std::fs::read_to_string(&path).unwrap().contains("\"root\""));
     }

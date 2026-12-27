@@ -100,13 +100,21 @@ fn write_manifest(folder: &Path, first: u32, count: u32) -> Result<()> {
     let last = fs::read(folder.join(chunk_name(0, first + count - 1))).context("reading the last chunk")?;
     let (width, height, frames) = probe(folder, &init, &last).context("reading the last chunk")?;
     let old = fs::read_to_string(folder.join("session.mpd")).ok();
-    let bandwidth = old.as_deref().and_then(bandwidth).unwrap_or(last.len() as u64 * 8 * 1000 / CHUNK_MS);
+    let bandwidth = old.as_deref().and_then(bandwidth).or_else(|| target_bitrate(folder));
+    // neither says: what the last chunk weighs
+    let bandwidth = bandwidth.unwrap_or(last.len() as u64 * 8 * 1000 / CHUNK_MS);
     let manifest = Manifest {
         start_number: first,
         duration_ms: u64::from(count - 1) * CHUNK_MS + (frames * 1000 / FPS).min(CHUNK_MS),
         video: VideoRepresentation { codecs, bandwidth, width, height },
     };
     write_atomically(&folder.join("session.mpd"), manifest.render())
+}
+
+/// The video's target bit rate, as `nightcap.json` has it.
+fn target_bitrate(folder: &Path) -> Option<u64> {
+    let text = fs::read_to_string(folder.join("nightcap.json")).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text).ok()?.get("videoBitrate")?.as_u64()
 }
 
 /// The video's target bit rate, as the manifest of the running Recording had it.
@@ -182,9 +190,12 @@ mod tests {
     fn a_missing_manifest_is_written_with_the_last_chunks_real_length() {
         let dir = tempfile::tempdir().unwrap();
         let folder = finished(dir.path());
+        let target = bandwidth(&mpd(&folder));
         fs::remove_file(folder.join("session.mpd")).unwrap();
         repair_unfinished(dir.path(), None);
         assert!(mpd(&folder).contains("mediaPresentationDuration=\"PT9.5S\""), "{}", mpd(&folder));
+        // the target bit rate, not what the last chunk happens to weigh
+        assert_eq!(bandwidth(&mpd(&folder)), target);
     }
 
     #[test]

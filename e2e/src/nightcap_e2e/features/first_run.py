@@ -118,7 +118,10 @@ def _after(r) -> None:
         r.notes["portal_monitor"].terminate()
         seen["monitor"] = (r.dir / "logs/portal-monitor.log").read_text(errors="replace")
 
-    # as the run left it: Steam recording off, Steam's key, a voice chat playing, NVENC there
+    # Steam recording off, Steam's key, a voice chat playing, NVENC there. The run's other checks switch Steam
+    # recording off too, but maybe only after this one
+    _write(r, {LOCALCONFIG: localconfig("0").encode()})
+    _until(lambda: "steam-recording" not in [w["id"] for w in rec.status().get("warnings", [])])
     if r.platform == "linux":
         with open(r.dir / "logs/first-run-voice.log", "w") as log:
             voice = r.session.popen(r.companion, "--role", "voice", "--duration", "60", stderr=log)

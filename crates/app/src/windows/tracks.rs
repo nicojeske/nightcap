@@ -29,7 +29,6 @@ use crate::audio::Track;
 use crate::config::AudioSettings;
 use crate::devices::{Devices, Mic};
 use crate::process_tracks::{Tap, program, taps};
-use crate::steam::runs::Process;
 
 /// How often the processes, the audio sessions and the devices are looked at again.
 const LOOK: Duration = Duration::from_millis(500);
@@ -84,7 +83,8 @@ fn keep(stop: &AtomicBool, game: &Mutex<HashSet<u32>>, settings: &AudioSettings,
     let mut mic: Option<(String, Stream)> = None;
     // the processes that had sound to play, with their start times
     let mut playing: HashMap<u32, u64> = HashMap::new();
-    let mut nightcap = None;
+    // whose own sounds (the Marker's) are on no Track
+    let nightcap = std::env::current_exe().map(|exe| exe.display().to_string()).unwrap_or_default();
     let mut source = 0;
     let mut next_source = || {
         source += 1;
@@ -92,7 +92,6 @@ fn keep(stop: &AtomicBool, game: &Mutex<HashSet<u32>>, settings: &AudioSettings,
     };
     while !stop.load(Ordering::Relaxed) {
         let processes = procs::processes();
-        let nightcap = *nightcap.get_or_insert_with(|| parent_of(&processes, std::process::id()));
 
         let mic_device = mic_device(&devices, settings.mic.as_deref());
         for pid in playing_pids(&devices, mic_device.as_ref()) {
@@ -103,7 +102,7 @@ fn keep(stop: &AtomicBool, game: &Mutex<HashSet<u32>>, settings: &AudioSettings,
         playing.retain(|&pid, &mut created| processes.iter().any(|p| p.pid == pid && p.created == created));
 
         let game = game.lock().map(|g| g.clone()).unwrap_or_default();
-        let wanted = taps(&processes, &game, &playing.keys().copied().collect(), &settings.voice_apps, nightcap);
+        let wanted = taps(&processes, &game, &playing.keys().copied().collect(), &settings.voice_apps, &nightcap);
         let now = super::now_us();
         failed.retain(|tap, &mut since| wanted.contains(tap) && now - since < AGAIN_US);
         running.retain(|tap, stream| {
@@ -179,10 +178,6 @@ pub fn devices() -> Result<Devices> {
     apps.sort_by_key(|a| a.to_lowercase());
     apps.dedup();
     Ok(Devices { mics, apps })
-}
-
-fn parent_of(processes: &[Process], pid: u32) -> u32 {
-    processes.iter().find(|p| p.pid == pid).map_or(pid, |p| p.parent)
 }
 
 /// The capture device the Mic Track records: the chosen one (by endpoint id or name), else the system's

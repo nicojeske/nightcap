@@ -24,13 +24,18 @@ struct Server {
 }
 
 fn serve(latest: &str, beta: &str, file: &'static [u8]) -> Server {
+    serve_feeds(latest, Some(beta), file)
+}
+
+/// `beta` None: there is no `beta.json`, as before the first release is published.
+fn serve_feeds(latest: &str, beta: Option<&str>, file: &'static [u8]) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let feed = |version: &str| {
         let release = serde_json::json!({ "url": format!("{url}/update.AppImage"), "signature": SIGNATURE.trim() });
         serde_json::json!({ "version": version, "platforms": { "linux-x86_64": release } }).to_string().into_bytes()
     };
-    let (latest, beta) = (feed(latest), feed(beta));
+    let (latest, beta) = (feed(latest), beta.map(feed));
     let asked = Arc::new(Mutex::new(vec![]));
     let seen = asked.clone();
     std::thread::spawn(move || {
@@ -40,13 +45,13 @@ fn serve(latest: &str, beta: &str, file: &'static [u8]) -> Server {
             let request = lines.next().unwrap().unwrap();
             while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
             let path = request.split(' ').nth(1).unwrap().to_owned();
-            let body = match path.as_str() {
-                "/latest.json" => &latest[..],
-                "/beta.json" => &beta[..],
-                _ => file,
+            let (status, body) = match path.as_str() {
+                "/latest.json" => ("200 OK", &latest[..]),
+                "/beta.json" => beta.as_deref().map_or(("404 Not Found", &b""[..]), |beta| ("200 OK", beta)),
+                _ => ("200 OK", file),
             };
             seen.lock().unwrap().push(path);
-            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
             stream.write_all(head.as_bytes()).unwrap();
             stream.write_all(body).unwrap();
         }
@@ -83,6 +88,15 @@ fn each_channel_reads_its_own_feed() {
     assert_eq!(found(&source, false).unwrap().version(), "0.3.0");
     assert_eq!(found(&source, true).unwrap().version(), "0.4.0-beta.1");
     assert_eq!(*server.asked.lock().unwrap(), ["/latest.json", "/beta.json"]);
+}
+
+#[test]
+fn without_a_beta_feed_beta_updates_offers_the_release() {
+    let server = serve_feeds("0.3.0", None, APPIMAGE);
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, source) = installed("0.1.0", &server, &dir);
+    assert_eq!(found(&source, true).unwrap().version(), "0.3.0");
+    assert_eq!(*server.asked.lock().unwrap(), ["/beta.json", "/latest.json"]);
 }
 
 #[test]

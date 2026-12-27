@@ -69,15 +69,27 @@ pub(crate) fn remove_file(file: &Path) -> Result<()> {
     }
 }
 
+/// A debug build doesn't start with the system: it would put a developer's build there. It still takes an
+/// entry away.
+fn not_from_this_build(on: bool) -> bool {
+    on && cfg!(debug_assertions)
+}
+
 /// Makes starting with the system what `on` says.
 #[cfg(target_os = "linux")]
 pub fn apply(config_home: &Path, on: bool) -> Result<()> {
+    if not_from_this_build(on) {
+        return Ok(());
+    }
     apply_xdg(config_home, &own_exe()?, on)
 }
 
 /// Makes starting with the system what `on` says.
 #[cfg(windows)]
 pub fn apply(_config_home: &Path, on: bool) -> Result<()> {
+    if not_from_this_build(on) {
+        return Ok(());
+    }
     let command = format!("\"{}\"", own_exe()?.display());
     crate::windows::registry::set_run(on.then_some(command.as_str()))
 }
@@ -99,6 +111,14 @@ mod tests {
         apply_xdg(config.path(), Path::new("/moved/Nightcap.AppImage"), false).unwrap();
         assert!(!file.exists());
         apply_xdg(config.path(), Path::new("/moved/Nightcap.AppImage"), false).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_debug_build_doesnt_put_itself_into_autostart() {
+        let config = tempfile::tempdir().unwrap();
+        apply(config.path(), true).unwrap();
+        assert_eq!(entry(config.path()).exists(), !cfg!(debug_assertions));
     }
 
     #[test]

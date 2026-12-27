@@ -38,6 +38,7 @@ export function About({ version, update }: { version: string; update: UpdateStat
       {info && asking && (
         <RemoveQuestion
           footage={info.footage}
+          unreachable={info.unreachable}
           onRemove={(deleteFootage) => void api.removeNightcap(deleteFootage).catch(fail)}
           onCancel={() => setAsking(false)}
         />
@@ -108,23 +109,26 @@ export function UpdateSettings({ update, onCheck, onInstall, onBeta }: Updating)
   );
 }
 
-function describe({ available, install, checking, checked }: UpdateStatus) {
+function describe({ available, install, checking, checked, error }: UpdateStatus) {
   if (install?.state === "waiting") return `Installs when ${install.game} closes.`;
   if (install?.state === "downloading") return `Downloading Nightcap ${available}…`;
   if (install?.state === "installing") return `Installing Nightcap ${available}…`;
   if (checking) return "Checking for updates…";
   if (available) return `Nightcap ${available} is available. Installing restarts Nightcap.`;
-  return checked ? "Nightcap is up to date." : "";
+  // a check that failed found nothing out
+  return checked && !error ? "Nightcap is up to date." : "";
 }
 
 interface Question {
   /** Bytes of all the footage. */
   footage: number;
+  /** A folder with footage that can't be reached. */
+  unreachable?: string | null;
   onRemove: (deleteFootage: boolean) => void;
   onCancel: () => void;
 }
 
-export function RemoveQuestion({ footage, onRemove, onCancel }: Question) {
+export function RemoveQuestion({ footage, unreachable, onRemove, onCancel }: Question) {
   const [deleteFootage, setDeleteFootage] = useState(false);
   return (
     <div className="confirm">
@@ -138,6 +142,12 @@ export function RemoveQuestion({ footage, onRemove, onCancel }: Question) {
           delete recordings ({gigabytes(footage)}) and settings
         </label>
       </p>
+      {unreachable && (
+        <p className="error">
+          The recordings in {unreachable} can't be reached (is its disk plugged in?). They stay, with the settings that
+          say where they are.
+        </p>
+      )}
       <div className="card-actions">
         <button onClick={onCancel}>Cancel</button>
         <button className="danger" onClick={() => onRemove(deleteFootage)}>

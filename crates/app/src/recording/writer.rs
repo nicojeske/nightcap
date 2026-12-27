@@ -78,7 +78,7 @@ impl Writer {
                 Err(e) => return Err(e).with_context(|| format!("creating {}", folder.display())),
             }
         };
-        let info = Info::new(new.version, new.appid, new.game, start);
+        let info = Info::new(new.version, new.appid, new.game, start, new.bitrate);
         write_atomically(&folder.join("nightcap.json"), info.to_json())?;
 
         let mut output = ffmpeg::format::output_as(&muxer_path(&folder), "dash")?;

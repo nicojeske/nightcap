@@ -193,6 +193,56 @@ impl Hotkey {
         }
     }
 
+    /// Whether a desktop's words for a bound key (Qt's, as KDE's portal gives them, perhaps in German) name
+    /// this one. False for words it can't tell.
+    pub fn described_as(&self, words: &str) -> bool {
+        let key = match self.key.name.strip_prefix("PAD_") {
+            Some(pad) => {
+                let symbol = match pad {
+                    "MINUS" => "-",
+                    "PLUS" => "+",
+                    "MULTIPLY" => "*",
+                    "DIVIDE" => "/",
+                    "DECIMAL" => ".",
+                    other => other,
+                };
+                format!("Num+{symbol}")
+            }
+            None => match self.key.name {
+                "PAGEUP" => "PgUp".into(),
+                "PAGEDOWN" => "PgDown".into(),
+                "INSERT" => "Ins".into(),
+                "DELETE" => "Del".into(),
+                "PRINTSCREEN" => "Print".into(),
+                name => match self.key.keysym {
+                    // punctuation is shown as the character itself
+                    "semicolon" => ";".into(),
+                    "equal" => "=".into(),
+                    "comma" => ",".into(),
+                    "minus" => "-".into(),
+                    "period" => ".".into(),
+                    "slash" => "/".into(),
+                    "grave" => "`".into(),
+                    "bracketleft" => "[".into(),
+                    "bracketright" => "]".into(),
+                    "backslash" => "\\".into(),
+                    "apostrophe" => "'".into(),
+                    _ => name.into(),
+                },
+            },
+        };
+        // Qt's order
+        let on = [self.win, self.ctrl, self.alt, self.shift];
+        let mut expected: Vec<&str> =
+            ["meta", "ctrl", "alt", "shift"].into_iter().zip(on).filter_map(|(n, on)| on.then_some(n)).collect();
+        expected.push(&key);
+        let plain = |text: &str| {
+            let text = text.to_ascii_lowercase().replace([' ', '_'], "");
+            text.replace("strg", "ctrl").replace("umschalt", "shift")
+        };
+        plain(&expected.join("+")) == plain(words)
+    }
+
     fn joined(&self, names: [&str; 4], key: &str) -> String {
         let on = [self.ctrl, self.alt, self.shift, self.win];
         let mut parts: Vec<_> = names.into_iter().zip(on).filter_map(|(n, on)| on.then_some(n)).collect();
@@ -249,6 +299,26 @@ mod tests {
             assert_eq!(key.windows(), Some(*windows), "{value}");
             assert_eq!(key.portal_trigger(), *portal, "{value}");
         }
+    }
+
+    #[test]
+    fn a_desktops_words_for_a_key_are_recognised() {
+        for (ours, words) in [
+            ("F9", "F9"),
+            ("Ctrl+F11", "Strg+F11"),
+            ("Alt+Shift+M", "Alt+Umschalt+M"),
+            ("PAD_MINUS", "Num+-"),
+            ("PAD_PLUS", "Num++"),
+            ("PAGEDOWN", "PgDown"),
+            ("SCROLLLOCK", "ScrollLock"),
+            ("BACKQUOTE", "`"),
+            ("Ctrl+Win+A", "Meta+Ctrl+A"),
+        ] {
+            assert!(ours.parse::<Hotkey>().unwrap().described_as(words), "{ours} as {words}");
+        }
+        assert!(!"F9".parse::<Hotkey>().unwrap().described_as("F8"));
+        assert!(!"F9".parse::<Hotkey>().unwrap().described_as("Ctrl+F9"));
+        assert!(!"PAD_MINUS".parse::<Hotkey>().unwrap().described_as("-"));
     }
 
     #[test]

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { AboutInfo, UpdateStatus } from "../api";
 import { AboutSettings, RemoveQuestion, UpdateSettings } from "./About";
 
-const info: AboutInfo = { autostart: true, removable: true, footage: 12_300_000_000 };
+const info: AboutInfo = { autostart: true, removable: true, footage: 12_300_000_000, unreachable: null };
 const render = (change: Partial<AboutInfo> = {}) =>
   renderToStaticMarkup(<AboutSettings info={{ ...info, ...change }} version="0.1.0" onAutostart={() => {}} onRemove={() => {}} />);
 
@@ -21,6 +21,10 @@ describe("About & updates", () => {
     const html = renderToStaticMarkup(<RemoveQuestion footage={info.footage} onRemove={() => {}} onCancel={() => {}} />);
     expect(html).toMatch(/Also\s+delete recordings \((<!-- -->)?12\.3 GB(<!-- -->)?\) and settings/);
     expect(html).not.toContain('checked=""');
+  });
+  it("says that footage which can't be reached stays", () => {
+    const question = <RemoveQuestion footage={0} unreachable="/mnt/big" onRemove={() => {}} onCancel={() => {}} />;
+    expect(renderToStaticMarkup(question)).toContain("/mnt/big");
   });
 });
 
@@ -62,6 +66,10 @@ describe("Updates", () => {
     expect(renderUpdate({ available: "0.3.0", install: { state: "downloading" } })).toContain("Downloading");
     expect(renderUpdate({ checking: true })).toContain("Checking");
     expect(renderUpdate({ error: "Couldn't check for updates" })).toContain("Couldn");
+  });
+  it("doesn't claim to be up to date after a check that failed", () => {
+    const html = renderUpdate({ error: "Couldn't check for updates. The log says why." });
+    expect(html).not.toContain("up to date");
   });
   it("says so where the build can't update itself", () => {
     const html = renderUpdate({ supported: false, checked: false });

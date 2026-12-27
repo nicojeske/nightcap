@@ -50,7 +50,8 @@ The layout they hold a Recording to is the contract, `docs/format.md`. They judg
 | `video.av1_codecs`, `av1.recording.*`, `av1.video.*`, `hdr.recording.*`, `hdr.video.*` | (Linux, Nightcap) with AV1 chosen, and of an HDR Game, a Recording passes each `recording.*` and `video.*` check; AV1 has an `av01` codecs string (needs an RTX 40 or newer) |
 | `video.no_nvenc` | (Linux, Nightcap) with an NVENC library that can't be loaded, no Recording and one warning; the next Game start tries again, and records once the library loads |
 | `layer.installed` | (Linux, Nightcap) the Game was recorded, and the session delivers no layer: Nightcap installed it |
-| `layer.older_protocol` | (Linux, Nightcap) a Game that loads a layer of an older protocol gives the warning `restart <Game> to record it` and no Recording |
+| `layer.older_protocol` | (Linux, Nightcap) a Game that loads a layer of an older protocol gives the warning `restart <Game> to record it`, not the can't-capture one, and no Recording |
+| `layer.no_frames_warned` | (Linux, Nightcap) a layer that says it shows a window and hands no frame over gives the can't-capture warning, though workers come and go |
 | `layer.replaced_while_running` | (Linux, Nightcap) Nightcap restarting replaces that layer under the running Game, which runs on, exits normally and still warns |
 | `regression.overhead` | (Linux) the regression numbers are within 50 % of the baseline (20 % warns) |
 | `buffer.length`, `buffer.size` | (Nightcap) with tiny limits (env vars), footage goes from the oldest end across Games, a Recording's folder and timeline go with its last segment, Markers go with their footage, a lowered limit applies at once, and every Recording left passes the `recording.layout` and `.codecs` checks |

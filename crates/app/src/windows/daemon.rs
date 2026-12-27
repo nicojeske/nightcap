@@ -214,7 +214,8 @@ impl Daemon<'_> {
         if self.failed.contains(&id) {
             return;
         }
-        let Some(window) = switch_to(None, window::largest(&pids.iter().copied().collect(), None)) else { return };
+        let largest = window::largest(&pids.iter().copied().collect(), None).map(|window| (window, window.1));
+        let Some(window) = switch_to(None, largest) else { return };
         let game = self.name_of(&steam_root, appid);
         if !self.buffer.ready(self.hub, &game) {
             log::warn!("not recording this run of {game}");
@@ -249,7 +250,7 @@ impl Daemon<'_> {
     }
 
     fn name_of(&self, steam_root: &Path, appid: u32) -> String {
-        game_name(steam_root, appid).unwrap_or_else(|| format!("App {appid}"))
+        game_name(steam_root, appid).unwrap_or_else(|| format!("Game {appid}"))
     }
 
     fn hear_the_worker(&mut self) {
@@ -320,12 +321,15 @@ impl Daemon<'_> {
             let why = if self.worker.is_some() { "its window shows nothing but black" } else { "it has no window" };
             let body =
                 format!("Nightcap can't see {game}'s picture: {why}. It starts recording by itself once it can.");
-            Warning::new(&cant_capture(appid), Section::Status, format!("Nightcap can't record {game}"), body)
+            let title = format!("Nightcap can't record {game}");
+            Warning::new(&cant_capture(appid), Section::Status, title, body).leads_to("Games", Section::Games)
         };
         self.hub.raise(warning);
     }
 
-    fn spawn(&self, window: isize, run: u64, appid: u32, game: &str, pids: Vec<u32>) -> Result<Worker> {
+    /// `window` is the Game window and its area: another takes over from it only if it is larger.
+    fn spawn(&self, window: (isize, u64), run: u64, appid: u32, game: &str, pids: Vec<u32>) -> Result<Worker> {
+        let (window, area) = window;
         let exe = std::env::current_exe().context("finding Nightcap's own binary")?;
         let mut command = Command::new(exe);
         command.arg("worker").arg("--root").arg(self.buffer.root());
@@ -350,7 +354,8 @@ impl Daemon<'_> {
             pids,
             stopping: false,
             hwnd: window,
-            area: 0,
+            // also while it shows nothing but black, and so isn't recorded yet
+            area,
             black: false,
             since: None,
             watchdog: Watchdog::new(Instant::now()),
@@ -381,7 +386,7 @@ impl Daemon<'_> {
         if code != Some(0) {
             self.buffer.repair();
         }
-        match exit_of(code, worker.stopping, || self.buffer.disk_is_full()) {
+        match exit_of(code, worker.stopping, worker.since.is_some(), || self.buffer.disk_is_full()) {
             Exit::Finished => {
                 self.hub.clear(WORKER_FAILED);
                 self.hub.clear(NO_NVENC);
@@ -402,7 +407,7 @@ impl Daemon<'_> {
                 log::error!("the worker for {} failed ({status})", worker.game);
                 self.count_failure(worker.run, &worker.game);
             }
-            Exit::Stopped => {}
+            Exit::Stopped | Exit::Nothing => {}
         }
     }
 

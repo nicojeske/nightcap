@@ -8,9 +8,9 @@ Related projects:
 - **SteamReplay** (`~/projects/steamreplay`, GitHub `nicojeske/steamreplay`): finds the good moments in Steam's existing background recordings and exports them as clips.
 - **fireshare-highlights** (`~/projects/fireshare-highlights`): builds Highlight Compilations from the clips in Fireshare.
 
-## Status: planning
+## Status: MVP built
 
-Nothing is built yet. What to build and how is still open.
+The recorder for Windows and Linux (Rust + Tauri, `crates/`, `ui/`) is built; `e2e/README.md` says how it is validated and `docs/manual-checks.md` what the owner checks by hand. `docs/format.md` is the on-disk format readers rely on.
 
 ## Format contract
 

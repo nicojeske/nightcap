@@ -127,6 +127,7 @@ In the Recording folder, written when the Recording starts (before its first `se
 | `game` | string | the Game's name (also a shortcut's) |
 | `start` | string | UTC time of the first frame, `YYYY-MM-DDTHH:MM:SS.sssZ`; to the second it is the folder name's time |
 | `streams` | object | stream number (as a string) to its content: `{"0": "video", "1": "Mix", "2": "Game", "3": "Mic", "4": "Voice", "5": "Other"}` |
+| `videoBitrate` | integer | the video's target bit rate in bits per second, `bandwidth` in `session.mpd`; absent in Recordings of earlier builds |
 
 ### Format version
 
@@ -209,7 +210,8 @@ A 5.5 s Recording of appid 4000001 at 1920x1080, HEVC, started at 19:30:05.120 U
   "appid": 4000001,
   "game": "Nightcap Fake Game",
   "start": "2026-12-27T19:30:05.120Z",
-  "streams": {"0": "video", "1": "Mix", "2": "Game", "3": "Mic", "4": "Voice", "5": "Other"}
+  "streams": {"0": "video", "1": "Mix", "2": "Game", "3": "Mic", "4": "Voice", "5": "Other"},
+  "videoBitrate": 6220800
 }
 ```
 

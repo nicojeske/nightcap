@@ -14,6 +14,8 @@ use crate::config::Paths;
 /// Nightcap's footage: in the root, in the root the pointer file names, and in the one being moved away from.
 pub struct Footage {
     roots: Vec<PathBuf>,
+    /// Roots that should hold footage and aren't there: their disk is unplugged, say.
+    unreachable: Vec<PathBuf>,
     recordings: Vec<Recording>,
 }
 
@@ -29,16 +31,27 @@ impl Footage {
         }
         let recordings = roots.iter().flat_map(|r| store::names(r).into_iter().filter_map(|n| store::read(r, &n)));
         let recordings = recordings.collect();
-        Footage { roots, recordings }
+        // the default root that was never made holds nothing
+        let unreachable = roots.iter().filter(|&r| !r.is_dir() && *r != paths.default_root).cloned().collect();
+        Footage { roots, unreachable, recordings }
     }
 
     pub fn bytes(&self) -> u64 {
         self.recordings.iter().flat_map(|r| r.chunks.values()).map(|c| c.1).sum()
     }
 
+    /// The footage that can't be seen, let alone deleted.
+    pub fn unreachable(&self) -> &[PathBuf] {
+        &self.unreachable
+    }
+
     /// The size as the question says it.
     pub fn size(&self) -> String {
-        format!("{:.1} GB", self.bytes() as f64 / 1e9)
+        let size = human_size(self.bytes());
+        match self.unreachable.first() {
+            Some(root) => format!("{size}, not counting {}, which can't be reached", root.display()),
+            None => size,
+        }
     }
 
     /// Deletes the Recordings with their Markers, then the folders that are empty afterwards.
@@ -83,6 +96,7 @@ pub fn remove_integration(paths: &Paths) -> Result<()> {
     if cfg!(target_os = "linux") {
         remove_layer(&paths.data_home)?;
         remove_file(&paths.data_home.join("applications/de.nicojeske.nightcap.desktop"))?;
+        remove_file(&paths.data_home.join("icons/de.nicojeske.nightcap.png"))?;
     }
     Ok(())
 }
@@ -102,14 +116,25 @@ fn remove_layer(data_home: &Path) -> Result<()> {
     Ok(())
 }
 
+/// "12.3 GB", and below 1 GB "512 MB", as the window says it (`gigabytes` in ui/src/model.ts).
+pub fn human_size(bytes: u64) -> String {
+    if bytes < 999_500_000 { format!("{:.0} MB", bytes as f64 / 1e6) } else { format!("{:.1} GB", bytes as f64 / 1e9) }
+}
+
 /// Removes Nightcap from this PC: always what it put into the desktop, the footage and settings if asked.
-pub fn run(paths: &Paths, log: &Path, delete_footage: bool) -> Result<()> {
+/// Returns the roots whose footage was asked to go and couldn't be reached: with any, the settings and the
+/// pointer file stay, as they say where it is.
+pub fn run(paths: &Paths, log: &Path, delete_footage: bool) -> Result<Vec<PathBuf>> {
     remove_integration(paths)?;
-    if delete_footage {
-        Footage::of(paths).delete()?;
+    if !delete_footage {
+        return Ok(vec![]);
+    }
+    let footage = Footage::of(paths);
+    footage.delete()?;
+    if footage.unreachable.is_empty() {
         delete_settings(paths, log)?;
     }
-    Ok(())
+    Ok(footage.unreachable)
 }
 
 // the layer and the autostart entry under test are Linux's
@@ -145,6 +170,7 @@ mod tests {
             "nightcap/layer/64/libnightcap_layer.so",
             "nightcap/layer/32/libnightcap_layer.so",
             "applications/de.nicojeske.nightcap.desktop",
+            "icons/de.nicojeske.nightcap.png",
         ] {
             write(&paths.data_home.join(file), "x");
         }
@@ -167,6 +193,7 @@ mod tests {
         assert!(data.join("vulkan/implicit_layer.d/other.json").exists());
         assert!(!data.join("nightcap/layer").exists());
         assert!(!data.join("applications/de.nicojeske.nightcap.desktop").exists());
+        assert!(!data.join("icons/de.nicojeske.nightcap.png").exists());
         assert!(!autostart::entry(&i.paths.config_home).exists());
         assert!(i.paths.pointer.exists() && i.paths.settings.exists() && i.log.exists());
         assert!(Footage::of(&i.paths).bytes() > 0);
@@ -191,10 +218,30 @@ mod tests {
     }
 
     #[test]
+    fn footage_on_a_drive_that_isnt_there_is_not_claimed_to_be_removed() {
+        let mut i = installed();
+        let gone = i.dir.path().join("unplugged/Nightcap");
+        i.paths.root = gone.clone();
+        write(&i.paths.pointer, &format!("{}\n", gone.display()));
+        let left = run(&i.paths, &i.log, true).unwrap();
+        assert_eq!(left, [gone]);
+        // the settings and the pointer file say where it is, so they stay
+        assert!(i.paths.pointer.exists() && i.paths.settings.exists());
+    }
+
+    #[test]
+    fn a_default_root_that_was_never_made_holds_no_footage() {
+        let i = installed();
+        fs::remove_dir_all(&i.paths.default_root).unwrap();
+        assert_eq!(run(&i.paths, &i.log, true).unwrap(), Vec::<PathBuf>::new());
+        assert!(!i.paths.pointer.exists());
+    }
+
+    #[test]
     fn the_size_is_that_of_the_chunks() {
         let i = installed();
         // two 3 s chunks in six streams, 100 bytes each
         assert_eq!(Footage::of(&i.paths).bytes(), 1200);
-        assert_eq!(Footage::of(&i.paths).size(), "0.0 GB");
+        assert_eq!(Footage::of(&i.paths).size(), "0 MB");
     }
 }

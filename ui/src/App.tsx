@@ -45,7 +45,7 @@ export function App() {
           <button className="link" onClick={api.openLog}>
             Open log
           </button>
-          <button className="link muted" onClick={() => go("about")}>
+          <button className={`link ${view.section === "about" ? "current" : "muted"}`} onClick={() => go("about")}>
             Nightcap {state.version}
             {state.status.update.available && <span className="dot" aria-label="update available" />}
           </button>
@@ -62,6 +62,9 @@ function section(view: View, state: State, go: (section: SectionId) => void, buf
       return (
         <Status
           status={state.status}
+          video={state.video}
+          marker={state.marker}
+          onFollow={(id) => void api.followWarning(id)}
           buffer={buffer}
           checklist={state.checklist && <Checklist status={state.status} buffer={buffer} onGo={go} />}
           highlight={view.warning}
@@ -81,12 +84,5 @@ function section(view: View, state: State, go: (section: SectionId) => void, buf
       return <Buffer info={buffer} />;
     case "about":
       return <About version={state.version} update={state.status.update} />;
-    default:
-      return (
-        <>
-          <h2>{SECTIONS.find((s) => s.id === view.section)?.name}</h2>
-          <p className="muted">Not built yet.</p>
-        </>
-      );
   }
 }

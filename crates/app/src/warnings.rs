@@ -20,7 +20,9 @@ pub enum Section {
 pub struct Action {
     pub label: String,
     /// The section it leads to.
-    pub section: Section,
+    pub section: Option<Section>,
+    /// Or the page or `steam://` link it opens.
+    pub url: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -44,6 +46,18 @@ impl Warning {
 }
 
 impl Warning {
+    /// With a button that leads to `section`.
+    pub fn leads_to(mut self, label: &str, section: Section) -> Warning {
+        self.action = Some(Action { label: label.into(), section: Some(section), url: None });
+        self
+    }
+
+    /// With a button that opens `url`.
+    pub fn opens(mut self, label: &str, url: &str) -> Warning {
+        self.action = Some(Action { label: label.into(), section: None, url: Some(url.into()) });
+        self
+    }
+
     /// Something left to do rather than something wrong.
     pub fn quiet(mut self) -> Warning {
         self.quiet = true;
@@ -62,15 +76,18 @@ pub fn no_nvenc(game: &str) -> Warning {
          programs use all the encoder's sessions. Nightcap tries again when you next start a game. The log says \
          what went wrong."
     );
-    Warning::new(NO_NVENC, Section::Video, "Nightcap can't record: no NVENC", body)
+    Warning::new(NO_NVENC, Section::Video, "Nightcap can't record: no NVENC", body).opens(DRIVERS.0, DRIVERS.1)
 }
+
+/// Where an NVIDIA driver that is new enough comes from.
+const DRIVERS: (&str, &str) = ("Get the NVIDIA driver", "https://www.nvidia.com/drivers");
 
 /// Said by the probe at start: nothing will be recorded.
 pub fn no_nvenc_at_start() -> Warning {
     let body = "Nightcap records with NVIDIA's video encoder (NVENC), and it didn't open on this PC: there is \
                 no NVIDIA graphics card, its driver is older than version 570, or other programs use all the \
                 encoder's sessions. Games aren't recorded until it opens. The log says what went wrong.";
-    Warning::new(NO_NVENC, Section::Video, "Nightcap can't record: no NVENC", body)
+    Warning::new(NO_NVENC, Section::Video, "Nightcap can't record: no NVENC", body).opens(DRIVERS.0, DRIVERS.1)
 }
 
 /// The id of the warning that a Game run is given up because its worker kept failing.

@@ -48,6 +48,8 @@ pub fn run(hub: Arc<Hub>, files: Files, recorder: impl FnOnce(&Hub) -> Result<()
     let failed = Arc::new(Mutex::new(None));
     let (ended, shown) = (failed.clone(), hub.clone());
     configure_webkit();
+    #[cfg(target_os = "linux")]
+    name_the_windows();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -164,6 +166,8 @@ pub(crate) fn open_window(app: &AppHandle, view: Option<View>) {
             .inner_size(820.0, 580.0)
             .min_inner_size(720.0, 480.0)
             .background_color(tauri::window::Color(0x23, 0x26, 0x29, 0xff))
+            // the title bar and, on Linux, the dropdowns' popups, as dark as the page
+            .theme(Some(tauri::Theme::Dark))
             .build();
         match built {
             // else Windows leaves a new window behind the Game in front
@@ -195,3 +199,14 @@ fn configure_webkit() {
 
 #[cfg(not(target_os = "linux"))]
 fn configure_webkit() {}
+
+/// The window's Wayland app id, which GTK takes from the program's name: with it the desktop finds Nightcap's
+/// desktop file, and so its icon.
+#[cfg(target_os = "linux")]
+fn name_the_windows() {
+    unsafe extern "C" {
+        fn g_set_prgname(name: *const std::ffi::c_char);
+    }
+    // SAFETY: glib's function, linked with GTK; it copies the string
+    unsafe { g_set_prgname(c"de.nicojeske.nightcap".as_ptr()) };
+}

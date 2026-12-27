@@ -1,20 +1,23 @@
 import type { ReactNode } from "react";
 import type { BufferInfo, SectionId, State } from "../api";
-import { duration, encoder } from "../model";
+import { duration, markerKey, recordsWith } from "../model";
 import { BufferStrip } from "./BufferStrip";
 
 interface Props {
   status: Pick<State["status"], "recording" | "warnings" | "probe">;
+  video: State["video"];
+  marker: State["marker"];
   buffer?: BufferInfo | null;
   /** The first-run checklist, until it is done with. */
   checklist?: ReactNode;
   /** The warning the tray's line led to. */
   highlight: string | null;
   onGo: (section: SectionId) => void;
+  onFollow: (warning: string) => void;
   onOpenLog: () => void;
 }
 
-export function Status({ status, buffer, checklist, highlight, onGo, onOpenLog }: Props) {
+export function Status({ status, video, marker, buffer, checklist, highlight, onGo, onFollow, onOpenLog }: Props) {
   const { recording, warnings, probe } = status;
   return (
     <>
@@ -28,9 +31,13 @@ export function Status({ status, buffer, checklist, highlight, onGo, onOpenLog }
           "Waiting for a game"
         )}
       </div>
-      <p className="muted">Encoder: {encoder(probe)}</p>
+      <p className="muted">
+        Encoder: {recordsWith(probe, video)}
+        <br />
+        Marker hotkey: {markerKey(marker)}
+      </p>
       {warnings.map((w) => (
-        <section key={w.id} className={`card${w.id === highlight ? " highlight" : ""}`} ref={w.id === highlight ? scrollTo : undefined}>
+        <section key={w.id} className={`card${w.quiet ? " quiet" : ""}${w.id === highlight ? " highlight" : ""}`} ref={w.id === highlight ? scrollTo : undefined}>
           <h3>{w.title}</h3>
           <p>{w.body}</p>
           <div className="card-actions">
@@ -38,7 +45,7 @@ export function Status({ status, buffer, checklist, highlight, onGo, onOpenLog }
               Open log
             </button>
             {w.action && (
-              <button className="primary" onClick={() => onGo(w.action!.section)}>
+              <button className="primary" onClick={() => (w.action!.section ? onGo(w.action!.section) : onFollow(w.id))}>
                 {w.action.label}
               </button>
             )}

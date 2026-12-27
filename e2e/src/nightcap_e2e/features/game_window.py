@@ -10,6 +10,7 @@ with the stand-in as recorder they are skipped.
 from __future__ import annotations
 
 import itertools
+import json
 import shutil
 import subprocess
 import time
@@ -18,8 +19,9 @@ from datetime import UTC, datetime
 
 from .. import fakeapp
 from ..checks import Evidence, Result, check, fail, ok, skip
-from ..home import SCENARIO_GAME, SECOND_GAME, STEAM, FakeGame
+from ..home import ACCOUNT, SCENARIO_GAME, SECOND_GAME, STEAM, FakeGame
 from ..recording import Recording, probe
+from . import achievement_markers
 
 # Linux: a light game, so that the checks' own runs don't starve each other
 LINUX_SIZE = (1920, 1080)
@@ -34,17 +36,17 @@ def _size(platform: str) -> tuple[int, int]:
 class Game:
     """A fake Game launched through the fake Steam, on either platform."""
 
-    def __init__(self, r, game: FakeGame, args: str, duration: float, name: str, elevated=False):
+    def __init__(self, r, game: FakeGame, args: str, duration: float, name: str, elevated=False, second=""):
+        """`second`: (Windows) the arguments of a second window the Game opens beside its own."""
         self.r, self.appid = r, game.appid
         w, h = _size(r.platform)
         fps = 60 if r.platform == "linux" else 30
         args = f"--size {w}x{h} --fps {fps} --duration {duration:g} {args}".split()
         self.deadline = duration + 180
+        _install(r, game)
         if r.platform == "linux":
             s = r.session
             path = f"{STEAM}/steamapps/common/{game.installdir}/fakeapp"
-            (s.home / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(fakeapp.build(), s.home / path)
             with open(r.dir / "logs" / f"game-{name}.log", "w") as log:
                 self.process = s.steam_launch(
                     game.appid, f"{s.inside_home}/{path}", *args, runtime=True,
@@ -55,10 +57,9 @@ class Game:
 
             folder = f"{STEAM_DIR}\\steamapps\\common\\{game.installdir}"
             exe = f"{folder}\\fakeapp.exe"
-            r.vm.ps(
-                f"New-Item -ItemType Directory -Force '{folder}' | Out-Null\nCopy-Item '{r.companion}' '{exe}' -Force"
-            )
             line = f'"{exe}" {" ".join(args)}'
+            if second:
+                line = f'start /b "" "{exe}" {second} & {line}'
             self.process = r.vm.steam_launch(game.appid, line, elevated=elevated)
         self.launched = time.monotonic()
         self.launched_utc = datetime.now(UTC)
@@ -68,6 +69,27 @@ class Game:
 
     def wait(self) -> None:
         self.process.wait(self.deadline)
+
+
+def _install(r, game: FakeGame) -> None:
+    """Puts fakeapp into the Game's own folder. Once per run: in the VM the copy takes long enough to matter
+    to a check that times its launches."""
+    done = r.notes.setdefault("installed_games", set())
+    if game.appid in done:
+        return
+    if r.platform == "linux":
+        path = r.session.home / STEAM / "steamapps/common" / game.installdir / "fakeapp"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(fakeapp.build(), path)
+    else:
+        from ..vm import STEAM_DIR
+
+        folder = f"{STEAM_DIR}\\steamapps\\common\\{game.installdir}"
+        r.vm.ps(
+            f"New-Item -ItemType Directory -Force '{folder}' | Out-Null\n"
+            f"Copy-Item '{r.companion}' '{folder}\\fakeapp.exe' -Force"
+        )
+    done.add(game.appid)
 
 
 def _folders(r) -> list[str]:
@@ -293,6 +315,7 @@ _register(
 
 
 def _run_two(r) -> dict:
+    _install(r, SECOND_GAME)
     first = Game(r, SCENARIO_GAME, "--no-audio", 45, "first")
     _watch(r, first, at_s=12)
     second = Game(r, SECOND_GAME, "--no-audio", 14, "second")
@@ -341,6 +364,81 @@ def _dropped(ev, seen, made) -> list[str]:
 
 
 _register("window.gone_two_minutes", "dropped", _run_dropped, _dropped)
+
+
+# --- a second window while the first is black (Windows) ------------------------------------------------------
+
+
+def _run_black_pair(r) -> dict:
+    second = "--size 640x360 --fps 30 --duration 30 --no-picture 20 --no-audio"
+    game = Game(r, SCENARIO_GAME, "--no-picture 20 --no-audio", 30, "black-pair", second=second)
+    log = f"{r.recorder.pointer()}\\logs\\nightcap.log"
+    switches = f"(Select-String -Path '{log}' -Pattern 'has another window now').Count"
+    before = r.vm.ps(switches).stdout.strip()
+    status = _watch(r, game)
+    game.wait()
+    _settle(r)
+    return {"status": status, "switches": [before, r.vm.ps(switches).stdout.strip()]}
+
+
+def _black_pair(ev, seen, made) -> list[str]:
+    before, after = seen["switches"]
+    problems = [] if before == after else [f"Nightcap switched windows {int(after or 0) - int(before or 0)} times"]
+    if problems_count := _count(made, 1):
+        return problems + problems_count
+    if made[0]["size"] != WINDOWS_SIZE:
+        problems.append(f"recorded at {made[0]['size']}, not the larger window")
+    return problems
+
+
+_register("window.black_beside_another", "black_pair", _run_black_pair, _black_pair, platforms=("windows",))
+
+
+# --- another size: a new Recording, and each Marker in the Recording it happened in --------------------------
+
+RESIZE_AT = 12
+
+
+def _resized_size(platform: str) -> tuple[int, int]:
+    return (1280, 720) if platform == "linux" else (960, 540)
+
+
+def _run_resized(r) -> dict:
+    appid = SCENARIO_GAME.appid
+    stats = f"appcache/stats/UserGameStats_{ACCOUNT}_{appid}.bin"
+    schema = f"appcache/stats/UserGameStatsSchema_{appid}.bin"
+    achievement_markers._write(r, {schema: achievement_markers.schema(appid), stats: achievement_markers.stats({})})
+    w, h = _resized_size(r.platform)
+    game = Game(r, SCENARIO_GAME, f"--resize-at {RESIZE_AT} --resize-to {w}x{h} --no-audio", 30, "resized")
+    status = _watch(r, game, at_s=RESIZE_AT + 8)
+    achievement_markers._marker(r)
+    unlocked = int(time.time())
+    achievement_markers._write(r, {stats: achievement_markers.stats({1: unlocked})})
+    status += _watch(r, game)
+    game.wait()
+    _settle(r)
+    return {"status": status, "timelines": achievement_markers._timelines(r)}
+
+
+def _resized(ev, seen, made) -> list[str]:
+    if problems := _count(made, 2):
+        return problems
+    first, second = made
+    problems = []
+    want = _size(ev.platform), _resized_size(ev.platform)
+    if (first["size"], second["size"]) != want:
+        problems.append(f"sizes {first['size']} then {second['size']}, want {want[0]} then {want[1]}")
+    marked = {}
+    for name, m in (("first", first), ("second", second)):
+        file = f"timeline_{m['folder'].removeprefix('bg_').replace('_', '', 1)}.json"
+        entries = json.loads(seen["timelines"].get(file, '{"entries": []}'))["entries"]
+        marked[name] = sorted(e["type"] for e in entries)
+    if marked != {"first": [], "second": ["achievement", "usermarker"]}:
+        problems.append(f"Markers {marked}, all are the second Recording's")
+    return problems + _lasting(first, 5, 17) + _lasting(second, 12, 22)
+
+
+_register("window.resized", "resized", _run_resized, _resized)
 
 
 # --- a windowed Game (Windows): its picture without the title bar -------------------------------------------------
