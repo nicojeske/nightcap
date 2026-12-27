@@ -3,7 +3,7 @@
 //! everything those start (its process tree). Platform-neutral: the Windows side brings the registry value
 //! and the process list.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// How long before Nightcap saw a run begin its first process may have started, in 100 ns ticks: 2 s.
 const SLACK: u64 = 20_000_000;
@@ -163,9 +163,9 @@ impl Runs {
         }
     }
 
-    /// The newest run that has a process: the one to record.
-    pub fn newest(&self) -> Option<&Run> {
-        self.runs.iter().rev().find(|r| !r.members.is_empty())
+    /// The newest run that has a process and isn't of a Skipped game: the one to record.
+    pub fn newest(&self, skipped: &BTreeSet<u32>) -> Option<&Run> {
+        self.runs.iter().rev().find(|r| !r.members.is_empty() && !skipped.contains(&r.appid))
     }
 
     /// Whether any run is going on, so the processes need looking at.
@@ -181,6 +181,7 @@ mod tests {
     const STEAM_DIR: &str = r"C:\Program Files (x86)\Steam";
     const GAME_DIR: &str = r"C:\Program Files (x86)\Steam\steamapps\common\Fake Game";
     const STEAM: u32 = 4;
+    const NONE: BTreeSet<u32> = BTreeSet::new();
     /// 100 ns ticks per second.
     const S: u64 = 10_000_000;
 
@@ -220,7 +221,7 @@ mod tests {
 
     #[test]
     fn no_game_while_steam_says_none_runs() {
-        assert!(idle().newest().is_none());
+        assert!(idle().newest(&NONE).is_none());
     }
 
     #[test]
@@ -235,7 +236,7 @@ mod tests {
             process(60, 7, 101 * S, r"C:\Program Files\Browser\browser.exe"),
         ];
         runs.update(10, Some(STEAM), at(103 * S), &procs, folders);
-        let run = runs.newest().unwrap();
+        let run = runs.newest(&NONE).unwrap();
         assert_eq!(run.appid, 10);
         assert_eq!(pids(Some(run)), [50, 51, 52]);
     }
@@ -245,7 +246,7 @@ mod tests {
         let mut runs = idle();
         let procs = [steam(), process(40, 7, 90 * S, &format!(r"{GAME_DIR}\voice.exe"))];
         runs.update(10, Some(STEAM), at(110 * S), &procs, folders);
-        assert_eq!(pids(runs.newest()), [] as [u32; 0]);
+        assert_eq!(pids(runs.newest(&NONE)), [] as [u32; 0]);
     }
 
     #[test]
@@ -253,7 +254,7 @@ mod tests {
         let mut runs = Runs::new(STEAM_DIR);
         let procs = [steam(), process(40, 7, 90 * S, &format!(r"{GAME_DIR}\game.exe"))];
         runs.update(10, Some(STEAM), at(500 * S), &procs, folders);
-        assert_eq!(pids(runs.newest()), [40]);
+        assert_eq!(pids(runs.newest(&NONE)), [40]);
     }
 
     #[test]
@@ -266,7 +267,7 @@ mod tests {
             process(51, 50, 104 * S, r"C:\Temp\unrelated.exe"),
         ];
         runs.update(10, Some(STEAM), at(106 * S), &procs, folders);
-        assert_eq!(pids(runs.newest()), [50]);
+        assert_eq!(pids(runs.newest(&NONE)), [50]);
     }
 
     #[test]
@@ -278,7 +279,7 @@ mod tests {
             process(31, STEAM, 101 * S, r"C:\Elsewhere\game.exe"),
         ];
         runs.update(10, Some(STEAM), at(101 * S), &procs, folders);
-        assert_eq!(pids(runs.newest()), [31]);
+        assert_eq!(pids(runs.newest(&NONE)), [31]);
     }
 
     #[test]
@@ -289,7 +290,7 @@ mod tests {
         // a link clicked in Steam opens the browser
         procs.push(process(60, STEAM, 150 * S, r"C:\Program Files\Browser\browser.exe"));
         runs.update(10, Some(STEAM), at(150 * S), &procs, folders);
-        assert_eq!(pids(runs.newest()), [50]);
+        assert_eq!(pids(runs.newest(&NONE)), [50]);
     }
 
     #[test]
@@ -299,9 +300,9 @@ mod tests {
         runs.update(10, Some(STEAM), at(101 * S), &[steam(), game.clone()], folders);
         // Steam restarts
         runs.update(0, None, at(110 * S), std::slice::from_ref(&game), folders);
-        assert_eq!(pids(runs.newest()), [50]);
+        assert_eq!(pids(runs.newest(&NONE)), [50]);
         runs.update(0, None, at(120 * S), &[], folders);
-        assert!(runs.newest().is_none());
+        assert!(runs.newest(&NONE).is_none());
     }
 
     #[test]
@@ -311,14 +312,14 @@ mod tests {
         let game = process(51, 50, 102 * S, r"C:\Temp\game.exe");
         runs.update(10, Some(STEAM), at(102 * S), &[steam(), launcher, game.clone()], folders);
         runs.update(10, Some(STEAM), at(110 * S), &[steam(), game], folders);
-        assert_eq!(pids(runs.newest()), [51]);
+        assert_eq!(pids(runs.newest(&NONE)), [51]);
     }
 
     #[test]
     fn a_dead_steams_leftover_value_starts_nothing() {
         let mut runs = idle();
         runs.update(10, None, at(101 * S), &[process(50, 7, 101 * S, &format!(r"{GAME_DIR}\game.exe"))], folders);
-        assert!(runs.newest().is_none());
+        assert!(runs.newest(&NONE).is_none());
     }
 
     #[test]
@@ -327,12 +328,23 @@ mod tests {
         let a = process(50, 7, 101 * S, &format!(r"{GAME_DIR}\game.exe"));
         let b = process(70, 7, 120 * S, r"D:\Games\Other Game\b.exe");
         runs.update(10, Some(STEAM), at(101 * S), &[steam(), a.clone()], folders);
-        let first = runs.newest().unwrap().id;
+        let first = runs.newest(&NONE).unwrap().id;
         runs.update(20, Some(STEAM), at(120 * S), &[steam(), a.clone(), b], folders);
-        assert_eq!(runs.newest().unwrap().appid, 20);
+        assert_eq!(runs.newest(&NONE).unwrap().appid, 20);
         // B is gone; Steam's value may still name it
         runs.update(20, Some(STEAM), at(130 * S), &[steam(), a], folders);
-        assert_eq!((runs.newest().unwrap().appid, runs.newest().unwrap().id), (10, first));
+        assert_eq!((runs.newest(&NONE).unwrap().appid, runs.newest(&NONE).unwrap().id), (10, first));
+    }
+
+    #[test]
+    fn a_skipped_game_is_as_if_it_didnt_run() {
+        let mut runs = idle();
+        let a = process(50, 7, 101 * S, &format!(r"{GAME_DIR}\game.exe"));
+        let b = process(70, 7, 120 * S, r"D:\Games\Other Game\b.exe");
+        runs.update(10, Some(STEAM), at(101 * S), &[steam(), a.clone()], folders);
+        runs.update(20, Some(STEAM), at(120 * S), &[steam(), a, b], folders);
+        assert_eq!(runs.newest(&BTreeSet::from([20])).unwrap().appid, 10);
+        assert!(runs.newest(&BTreeSet::from([10, 20])).is_none());
     }
 
     #[test]
@@ -340,10 +352,10 @@ mod tests {
         let mut runs = idle();
         let game = |pid, at| process(pid, 7, at, &format!(r"{GAME_DIR}\game.exe"));
         runs.update(10, Some(STEAM), at(101 * S), &[steam(), game(50, 101 * S)], folders);
-        let first = runs.newest().unwrap().id;
+        let first = runs.newest(&NONE).unwrap().id;
         runs.update(0, Some(STEAM), at(110 * S), &[steam()], folders);
         runs.update(10, Some(STEAM), at(120 * S), &[steam(), game(80, 120 * S)], folders);
-        assert_ne!(runs.newest().unwrap().id, first);
+        assert_ne!(runs.newest(&NONE).unwrap().id, first);
     }
 
     /// A moment at second `steady / S` of a system whose wall clock was since set back by `back`.
@@ -358,7 +370,7 @@ mod tests {
         runs.update(10, Some(STEAM), at(300 * S), &[steam()], folders);
         let game = process(50, 7, 102 * S, &format!(r"{GAME_DIR}\game.exe"));
         runs.update(10, Some(STEAM), stepped(302 * S, 200 * S), &[steam(), game], folders);
-        assert_eq!(pids(runs.newest()), [50]);
+        assert_eq!(pids(runs.newest(&NONE)), [50]);
     }
 
     #[test]
@@ -367,7 +379,7 @@ mod tests {
         let older = process(40, 7, 90 * S, &format!(r"{GAME_DIR}\voice.exe"));
         runs.update(10, Some(STEAM), at(300 * S), &[steam(), older.clone()], folders);
         runs.update(10, Some(STEAM), stepped(302 * S, 250 * S), &[steam(), older], folders);
-        assert_eq!(pids(runs.newest()), [] as [u32; 0]);
+        assert_eq!(pids(runs.newest(&NONE)), [] as [u32; 0]);
     }
 
     #[test]
@@ -377,6 +389,6 @@ mod tests {
         runs.update(10, Some(STEAM), at(301 * S), &[steam(), launcher.clone()], folders);
         let game = process(51, 50, 103 * S, r"C:\Temp\game.exe");
         runs.update(10, Some(STEAM), stepped(303 * S, 200 * S), &[steam(), launcher, game], folders);
-        assert_eq!(pids(runs.newest()), [50, 51]);
+        assert_eq!(pids(runs.newest(&NONE)), [50, 51]);
     }
 }

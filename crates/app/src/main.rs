@@ -25,7 +25,7 @@ use nightcap::markers::key::Binder;
 use nightcap::markers::key::Hotkeys;
 #[cfg(windows)]
 use nightcap::windows::daemon;
-use nightcap::{logfile, shell, supervisor};
+use nightcap::{logfile, shell, steam_recording, supervisor};
 
 /// Records your Steam games in the background.
 #[derive(Parser)]
@@ -54,6 +54,8 @@ enum Command {
     Marker,
     /// Finish the Recording and quit
     Quit,
+    /// Never record the Game that is running (the tray's "Don't record <Game>")
+    Skip,
     /// Exits successfully if `av1_nvenc` opens here (the main process asks this)
     #[command(hide = true)]
     ProbeAv1,
@@ -153,6 +155,14 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Some(Command::Skip) => {
+            let Reply::Skipped { game } = ipc::send(&Endpoint::of_this_user()?, Request::Skip)? else {
+                bail!("Nightcap didn't answer");
+            };
+            let Some(game) = game else { bail!("no Game is running") };
+            println!("{} is now a Skipped game", game.name);
+            Ok(())
+        }
         Some(Command::Marker) => {
             ipc::send(&Endpoint::of_this_user()?, Request::Marker)?;
             Ok(())
@@ -197,19 +207,32 @@ fn main_process(after_a_crash: bool) -> Result<()> {
     }
     let server = Server::bind(&endpoint)?;
     let paths = Paths::load()?;
-    let files = shell::Files { settings: paths.settings.clone(), log: logfile::this_users()? };
+    let files = shell::Files {
+        settings: paths.settings.clone(),
+        steam_root: paths.steam_root.clone(),
+        log: logfile::this_users()?,
+    };
     let hub = Arc::new(Hub::default());
     if after_a_crash {
         hub.raise(restarted());
     }
+    let steam_root = paths.steam_root.clone();
     let buffer = Arc::new(Buffer::open(&paths, BufferPrefs::load()?)?);
     hub.set_buffer(buffer.clone());
     set_up_markers(&hub, &paths, buffer.clone())?;
     // everything a Game needs is in place before `status` is answered
     let recorder = daemon::prepare(paths, buffer.clone())?;
     keep_the_buffer(&hub, buffer)?;
+    steam_recording::watch(hub.clone(), move || {
+        // on Windows Steam may be installed while Nightcap runs
+        let found = steam_root.clone();
+        #[cfg(windows)]
+        let found = found.or_else(nightcap::windows::registry::steam_path);
+        found
+    })?;
     let serving = hub.clone();
-    thread::Builder::new().name("ipc".into()).spawn(move || serving.serve(&server))?;
+    let settings = files.settings.clone();
+    thread::Builder::new().name("ipc".into()).spawn(move || serving.serve(&server, &settings))?;
     shell::run(hub, files, move |hub| recorder.run(hub))
 }
 

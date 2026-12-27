@@ -1,13 +1,15 @@
 //! What the running main process knows and shows: the Recording, the active warnings, and requests to
 //! open the window or to quit. The recorder writes it; the command line, the tray and the window read it.
 
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::buffer::Buffer;
-use crate::ipc::{Recording, Reply, Request, Server, Status};
+use crate::ipc::{Game, Recording, Reply, Request, Server, Status};
 use crate::markers::Markers;
 use crate::markers::key::Hotkeys;
+use crate::settings;
 use crate::warnings::Warnings;
 pub use crate::warnings::{
     Action, NO_NVENC, RESTARTED, Section, WORKER_FAILED, Warning, no_nvenc, restarted, worker_failed,
@@ -28,6 +30,7 @@ pub enum Event {
 
 #[derive(Default)]
 struct State {
+    game: Option<Game>,
     recording: Option<(u32, String, Instant)>,
     warnings: Warnings,
     quitting: bool,
@@ -49,9 +52,13 @@ pub struct Hub {
 }
 
 impl Hub {
-    /// Answers the command line from this hub, for good.
-    pub fn serve(&self, server: &Server) {
+    /// Answers the command line from this hub, for good. `settings` is the settings file.
+    pub fn serve(&self, server: &Server, settings: &Path) {
         server.serve(|request| match request {
+            Request::Skip => {
+                let game = self.status().game;
+                Reply::Skipped { game: game.filter(|g| self.skip(settings, g.appid)) }
+            }
             Request::Status => Reply::Status(self.status()),
             Request::Open => {
                 self.open();
@@ -100,7 +107,26 @@ impl Hub {
             game: game.clone(),
             seconds: since.elapsed().as_secs(),
         });
-        Status { recording, warnings: state.warnings.active().to_vec() }
+        Status { game: state.game.clone(), recording, warnings: state.warnings.active().to_vec() }
+    }
+
+    /// "Don't record <Game>": makes `appid` a Skipped game. The recorder reads the settings file and ends its
+    /// Recording. False (and logged) if the file couldn't be written.
+    pub fn skip(&self, settings: &Path, appid: u32) -> bool {
+        settings::set_skipped(settings, appid, true).inspect_err(|e| log::error!("can't skip the game: {e:#}")).is_ok()
+    }
+
+    /// The running Game Nightcap would record.
+    pub fn game_running(&self, game: Option<&Game>) {
+        let changed = {
+            let mut state = self.state();
+            let changed = state.game.as_ref() != game;
+            state.game = game.cloned();
+            changed
+        };
+        if changed {
+            self.emit(Event::Changed);
+        }
     }
 
     /// Where Markers go: told about every Recording from now on.
@@ -286,9 +312,18 @@ mod tests {
         let hub = Arc::new(hub);
         hub.raise(warning("disk"));
         let serving = hub.clone();
-        std::thread::spawn(move || serving.serve(&server));
+        let settings = dir.path().join("settings.json");
+        let file = settings.clone();
+        std::thread::spawn(move || serving.serve(&server, &file));
+        let skip = || crate::ipc::send(&endpoint, Request::Skip).unwrap();
+        assert_eq!(skip(), Reply::Skipped { game: None }, "nothing runs");
+        let game = Game { appid: 7, name: "Portal 2".into() };
+        hub.game_running(Some(&game));
+        assert_eq!(skip(), Reply::Skipped { game: Some(game.clone()) });
+        assert!(crate::settings::load_skipped(&settings).unwrap().contains(&7));
         let Reply::Status(status) = crate::ipc::send(&endpoint, Request::Status).unwrap() else { panic!() };
         assert_eq!(status.warnings, [warning("disk")]);
+        assert_eq!(status.game, Some(game));
         assert_eq!(crate::ipc::send(&endpoint, Request::Open).unwrap(), Reply::Done);
     }
 

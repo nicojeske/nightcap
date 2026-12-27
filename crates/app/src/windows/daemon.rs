@@ -1,6 +1,6 @@
 //! The main process: finds the Games Steam runs, runs a worker per Game window and tells the hub what it does.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::Write as _;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
@@ -25,8 +25,10 @@ use crate::buffer::{Buffer, DISK_FULL};
 use crate::config::Paths;
 use crate::game_window::{Current, Watch, area, cant_capture, switch_to};
 use crate::hub::{Hub, NO_NVENC, RESTARTED, Section, WORKER_FAILED, Warning, no_nvenc, worker_failed};
+use crate::ipc::Game;
 use crate::power::{Power, SLEEP_LIMIT};
 use crate::report::{self, Report};
+use crate::settings;
 use crate::steam::names::{game_folder, game_name};
 use crate::steam::runs::Runs;
 use crate::workers::{Exit, Failures, Watchdog, exit_of};
@@ -74,6 +76,10 @@ struct Daemon<'a> {
     /// The PC is going to sleep: nothing is recorded until it wakes.
     sleeping: bool,
     running: u32,
+    /// The Skipped games.
+    skipped: BTreeSet<u32>,
+    /// The running Game that would be recorded.
+    game: Option<Game>,
     /// Runs that have been recorded: they can be captured.
     captured: HashSet<u64>,
     /// The newest run, while it isn't recorded.
@@ -113,6 +119,8 @@ impl Recorder {
             failures: Failures::default(),
             sleeping: false,
             running: 0,
+            skipped: BTreeSet::new(),
+            game: None,
             captured: HashSet::new(),
             watched: None,
         };
@@ -144,6 +152,10 @@ impl Recorder {
 impl Daemon<'_> {
     fn tick(&mut self) {
         self.reap();
+        // followed at once; a file that can't be read (being edited by hand) changes nothing
+        if let Ok(skipped) = settings::load_skipped(&self.paths.settings) {
+            self.skipped = skipped;
+        }
         if self.paths.steam_root.is_none() {
             self.paths.steam_root = registry::steam_path();
         }
@@ -163,7 +175,8 @@ impl Daemon<'_> {
         runs.update(running, steam, procs::now(), &processes, folder);
 
         // only the newest running Game records
-        let newest = runs.newest().map(|run| (run.id, run.appid, sorted(run.pids())));
+        let newest = runs.newest(&self.skipped).map(|run| (run.id, run.appid, sorted(run.pids())));
+        self.show_game(newest.as_ref().map(|n| n.1));
         self.hear_the_worker();
         self.watch(&steam_root, newest.as_ref());
         if let Some(worker) = &mut self.worker {
@@ -208,6 +221,16 @@ impl Daemon<'_> {
                 log::error!("can't start a worker for {game}: {e:#}");
                 self.count_failure(id, &game);
             }
+        }
+    }
+
+    /// Tells the hub which running Game would be recorded.
+    fn show_game(&mut self, appid: Option<u32>) {
+        if appid != self.game.as_ref().map(|g| g.appid) {
+            // a Game is only ever found with Steam's folder known
+            let steam_root = self.paths.steam_root.as_deref();
+            self.game = appid.zip(steam_root).map(|(appid, root)| Game { appid, name: self.name_of(root, appid) });
+            self.hub.game_running(self.game.as_ref());
         }
     }
 
@@ -379,6 +402,8 @@ impl Daemon<'_> {
 
     /// Ends the running Recording and waits up to `limit` for it to be written.
     fn stop(&mut self, limit: Duration) {
+        // forgotten here too, so the Game is shown again after the PC wakes
+        self.show_game(None);
         let Some(mut worker) = self.worker.take() else { return };
         worker.stopping = true;
         drop(worker.child.stdin.take());

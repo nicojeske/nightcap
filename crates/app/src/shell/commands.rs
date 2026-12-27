@@ -12,6 +12,7 @@ use super::{Shell, View};
 use crate::buffer::{self, Buffer};
 use crate::config::{AudioSettings, BufferPrefs, VideoPrefs};
 use crate::devices::{self, Devices};
+use crate::games;
 use crate::hotkey::Hotkey;
 use crate::ipc::Status;
 use crate::markers::key;
@@ -27,6 +28,8 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + '
         audio,
         set_audio,
         audio_devices,
+        games,
+        set_skipped,
         open_log,
         open_root,
         marker,
@@ -101,6 +104,38 @@ fn set_audio(shell: State<Shell>, audio: AudioSettings) -> Result<(), String> {
 #[tauri::command]
 async fn audio_devices() -> Result<Devices, String> {
     tauri::async_runtime::spawn_blocking(devices::list).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
+}
+
+#[derive(Serialize)]
+struct Games {
+    games: Vec<games::Game>,
+    /// Whether a Game's row offers to keep Nightcap out of it (the layer is Linux's).
+    anti_cheat_opt_out: bool,
+}
+
+/// The Games list; with a `search`, the whole library's matches.
+#[tauri::command]
+async fn games(shell: State<'_, Shell>, search: String) -> Result<Games, String> {
+    let steam = shell.files.steam_root.clone();
+    #[cfg(windows)]
+    let steam = steam.or_else(crate::windows::registry::steam_path);
+    let settings = shell.files.settings.clone();
+    // off the window's thread: it reads through Steam's files
+    let games = tauri::async_runtime::spawn_blocking(move || {
+        let skipped = settings::load_skipped(&settings)?;
+        let skipped: Vec<u32> = skipped.into_iter().collect();
+        Ok::<_, anyhow::Error>(games::list(steam.as_deref(), &skipped, &search))
+    });
+    let games = games.await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
+    Ok(Games { games, anti_cheat_opt_out: cfg!(target_os = "linux") })
+}
+
+#[tauri::command]
+fn set_skipped(shell: State<Shell>, appid: u32, skipped: bool) -> Result<(), String> {
+    settings::set_skipped(&shell.files.settings, appid, skipped).map_err(|e| {
+        log::error!("can't save the settings: {e:#}");
+        format!("{e:#}")
+    })
 }
 
 /// The Marker hotkey section's content.

@@ -2,6 +2,7 @@
 
 pub mod achievements;
 pub mod launch;
+pub mod localconfig;
 pub mod names;
 pub mod runs;
 pub mod user;

@@ -20,6 +20,8 @@ use crate::hub::{Event, Hub, Section};
 /// The files the window reads, changes and opens.
 pub struct Files {
     pub settings: PathBuf,
+    /// The Steam installation, if one is set or found.
+    pub steam_root: Option<PathBuf>,
     pub log: PathBuf,
 }
 

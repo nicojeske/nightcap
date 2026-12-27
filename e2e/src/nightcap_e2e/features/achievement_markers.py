@@ -20,14 +20,12 @@ import numpy as np
 
 from .. import fakeapp
 from ..checks import Evidence, Result, check, fail, needs_recording, ok, skip
-from ..home import FAKE_GAME, STEAM
+from ..home import ACCOUNT, FAKE_GAME, MARKER_KEY, STEAM, localconfig
 from ..recording import STREAMS
 
 PRESS_AFTER_S = 8  # into the Game's run
 LATE_S = 120
-ACCOUNT = "1000"
 APPID = FAKE_GAME.appid
-MARKER_KEY = "KEY_PAD_MINUS"
 NAMES = {0: ("ACH_EARLIER", "Long Ago"), 1: ("ACH_DURING", "Seen at Once"), 2: ("ACH_LATE", "Seen Late")}
 # The tones of Nightcap's sound for a Marker (crates/app/src/feedback.rs)
 BEEP_HZ = (1200, 1800)
@@ -60,11 +58,6 @@ def stats(unlocked: dict[int, int]) -> bytes:
     return _tree("cache", _tree("1", _tree("AchievementTimes", *times))) + b"\x08"
 
 
-def localconfig() -> bytes:
-    recording = f'\t"GameRecording"\n\t{{\n\t\t"MarkerKey"\t\t"{MARKER_KEY}"\n\t}}\n'
-    return f'"UserLocalConfigStore"\n{{\n{recording}}}\n'.encode()
-
-
 STATS = f"appcache/stats/UserGameStats_{ACCOUNT}_{APPID}.bin"
 SCHEMA = f"appcache/stats/UserGameStatsSchema_{APPID}.bin"
 LOCALCONFIG = f"userdata/{ACCOUNT}/config/localconfig.vdf"
@@ -92,7 +85,7 @@ def _prepare(r) -> None:
     if r.recorder.name != "nightcap":
         return
     earlier = int(time.time()) - 3600
-    _write(r, {LOCALCONFIG: localconfig(), SCHEMA: schema(), STATS: stats({0: earlier})})
+    _write(r, {LOCALCONFIG: localconfig("0").encode(), SCHEMA: schema(), STATS: stats({0: earlier})})
 
 
 def _marker(r) -> tuple[datetime, datetime]:

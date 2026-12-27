@@ -20,6 +20,8 @@ pub struct Tray {
     pub status_line: String,
     /// One menu line per active warning: its id and its text.
     pub warnings: Vec<(String, String)>,
+    /// "Don't record <Game>" while a Game runs: its appid and the menu line.
+    pub skip: Option<(u32, String)>,
 }
 
 pub fn tray(status: &Status) -> Tray {
@@ -35,7 +37,8 @@ pub fn tray(status: &Status) -> Tray {
         (None, None) => Icon::Idle,
     };
     let tooltip = loud.map_or_else(|| status_line.clone(), |w| w.title.clone());
-    Tray { icon, tooltip, status_line, warnings }
+    let skip = status.game.as_ref().map(|g| (g.appid, format!("Don't record {}", g.name)));
+    Tray { icon, tooltip, status_line, warnings, skip }
 }
 
 /// "12 min", "1 h 12 min".
@@ -50,7 +53,7 @@ fn duration(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ipc::Recording;
+    use crate::ipc::{Game, Recording};
     use crate::warnings::{Section, Warning};
 
     fn recording(seconds: u64) -> Option<Recording> {
@@ -67,17 +70,25 @@ mod tests {
 
     #[test]
     fn a_recording_shows_the_dot_the_game_and_how_long() {
-        let t = tray(&Status { recording: recording(72 * 60 + 30), warnings: vec![] });
+        let t = tray(&Status { recording: recording(72 * 60 + 30), ..Status::default() });
         assert_eq!(t.icon, Icon::Recording);
         assert_eq!(t.tooltip, "● Recording Portal 2 · 1 h 12 min");
-        let t = tray(&Status { recording: recording(59), warnings: vec![] });
+        let t = tray(&Status { recording: recording(59), ..Status::default() });
         assert_eq!(t.status_line, "● Recording Portal 2 · 0 min");
+    }
+
+    #[test]
+    fn a_running_game_can_be_left_out_from_the_menu() {
+        let game = Some(Game { appid: 7, name: "Portal 2".into() });
+        let t = tray(&Status { game, ..Status::default() });
+        assert_eq!(t.skip, Some((7, "Don't record Portal 2".into())));
+        assert_eq!(tray(&Status::default()).skip, None);
     }
 
     #[test]
     fn a_quiet_warning_is_only_a_menu_line() {
         let warnings = vec![Warning::new("marker", Section::Marker, "Marker hotkey not set", "").quiet()];
-        let t = tray(&Status { recording: None, warnings });
+        let t = tray(&Status { warnings, ..Status::default() });
         assert_eq!((t.icon, t.tooltip.as_str()), (Icon::Idle, "Waiting for a game"));
         assert_eq!(t.warnings, [("marker".to_string(), "⚠ Marker hotkey not set".to_string())]);
     }
@@ -88,7 +99,7 @@ mod tests {
             Warning::new("disk", Section::Buffer, "Disk almost full", ""),
             Warning::new("gpu", Section::Video, "No NVENC", ""),
         ];
-        let t = tray(&Status { recording: recording(120), warnings });
+        let t = tray(&Status { recording: recording(120), warnings, ..Status::default() });
         assert_eq!(t.icon, Icon::Warning);
         assert_eq!(t.tooltip, "Disk almost full");
         assert_eq!(t.status_line, "● Recording Portal 2 · 2 min");
