@@ -1,7 +1,7 @@
 //! The main process: finds the Games Steam runs, takes their layers' connections, runs a worker per
 //! Recording and tells the hub what it does.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
@@ -13,9 +13,12 @@ use anyhow::{Context as _, Result, bail};
 use super::layer;
 use super::procs::{Launch, Scanner, game_of};
 use super::protocol::{self, Msg, Received};
+use super::skips::Skips;
 use super::worker::{stop_on_signals, stopping};
 use crate::config::Paths;
 use crate::hub::{Hub, Section, Warning};
+use crate::ipc::Game;
+use crate::settings;
 use crate::steam::names::game_name;
 
 /// The fd the worker finds the layer's connection at.
@@ -56,6 +59,11 @@ struct Daemon<'a> {
     failed: HashSet<(u32, u64)>,
     /// The appids warned about for their old layer.
     outdated: HashSet<u32>,
+    /// The Skipped games, and the marks that keep the layers out of them.
+    skipped: BTreeSet<u32>,
+    skips: Skips,
+    /// The running Game that would be recorded.
+    game: Option<Game>,
 }
 
 /// The id of the warning about `appid`'s old layer.
@@ -67,21 +75,31 @@ fn old_layer(appid: u32) -> String {
 pub struct Recorder {
     paths: Paths,
     listener: OwnedFd,
+    skipped: BTreeSet<u32>,
+    skips: Skips,
 }
 
 /// Installs the layer and makes the root.
 pub fn prepare(paths: Paths) -> Result<Recorder> {
+    // the Skipped games are marked before a layer can connect
+    let skipped = settings::load_skipped(&paths.settings).unwrap_or_else(|e| {
+        log::error!("can't read the Skipped games: {e:#}");
+        BTreeSet::new()
+    });
+    // SAFETY: getuid never fails
+    let mut skips = Skips::new(unsafe { libc::getuid() });
+    skips.set(&skipped);
     let listener = listen()?;
     install_layer(&paths);
     std::fs::create_dir_all(&paths.root).with_context(|| format!("creating {}", paths.root.display()))?;
     paths.write_pointer()?;
-    Ok(Recorder { paths, listener })
+    Ok(Recorder { paths, listener, skipped, skips })
 }
 
 impl Recorder {
     /// Records until the hub is told to quit, or a signal.
     pub fn run(self, hub: &Hub) -> Result<()> {
-        let Recorder { paths, listener } = self;
+        let Recorder { paths, listener, skipped, skips } = self;
         stop_on_signals();
         log::info!("waiting for a Game; recording into {}", paths.root.display());
         let mut daemon = Daemon {
@@ -95,6 +113,9 @@ impl Recorder {
             worker: None,
             failed: HashSet::new(),
             outdated: HashSet::new(),
+            skipped,
+            skips,
+            game: None,
         };
         while !stopping() && !hub.quitting() {
             thread::sleep(Duration::from_millis(200));
@@ -115,6 +136,7 @@ impl Daemon<'_> {
             .filter(|c| !c.current)
             .filter_map(|c| game_of(c.pid, &self.launches))
             .map(|l| l.appid)
+            .filter(|appid| !self.skipped.contains(appid))
             .collect();
         for appid in self.outdated.difference(&outdated) {
             self.hub.clear(&old_layer(*appid));
@@ -136,7 +158,32 @@ impl Daemon<'_> {
         steam.and_then(|steam| game_name(steam, appid)).unwrap_or_else(|| format!("App {appid}"))
     }
 
+    /// Follows the settings: a Game may be skipped or unskipped at any time.
+    fn read_skipped(&mut self) {
+        // a file that can't be read (being edited by hand) changes nothing
+        let Ok(skipped) = settings::load_skipped(&self.paths.settings) else { return };
+        if skipped == self.skipped {
+            return;
+        }
+        log::info!("Skipped games: {skipped:?}");
+        self.skips.set(&skipped);
+        self.skipped = skipped;
+        // a layer already connected in such a Game is let go; it looks before it comes back
+        let launches = &self.launches;
+        let skipped = &self.skipped;
+        self.clients.retain(|c| !(c.current && game_of(c.pid, launches).is_some_and(|l| skipped.contains(&l.appid))));
+    }
+
+    /// Tells the hub which running Game would be recorded.
+    fn show_game(&mut self, newest: Option<Launch>) {
+        if newest.map(|l| l.appid) != self.game.as_ref().map(|g| g.appid) {
+            self.game = newest.map(|l| Game { appid: l.appid, name: self.name_of(l.appid) });
+            self.hub.game_running(self.game.as_ref());
+        }
+    }
+
     fn tick(&mut self) {
+        self.read_skipped();
         let arrived = self.accept();
         if arrived || self.scanned.elapsed() >= Duration::from_millis(500) {
             self.launches = self.scanner.scan();
@@ -145,8 +192,10 @@ impl Daemon<'_> {
         self.clients.retain(|c| !gone(c.socket.as_raw_fd()));
         self.reap();
         self.warn_of_old_layers();
-        // only the newest running Game records
-        let newest = self.launches.iter().max_by_key(|l| (l.started, l.pid)).copied();
+        // only the newest running Game records; a Skipped game counts as none
+        let games = self.launches.iter().filter(|l| !self.skipped.contains(&l.appid));
+        let newest = games.max_by_key(|l| (l.started, l.pid)).copied();
+        self.show_game(newest);
         if let Some(worker) = &mut self.worker {
             if worker.since.elapsed() >= WORKING_AFTER {
                 self.hub.clear(WORKER_FAILED);
@@ -165,7 +214,7 @@ impl Daemon<'_> {
         let presenting = |c: &Client| c.current && game_of(c.pid, &self.launches).is_some_and(|l| l.pid == launch.pid);
         let Some(at) = self.clients.iter().position(presenting) else { return };
         let client = self.clients.swap_remove(at);
-        let game = self.name_of(launch.appid);
+        let Some(game) = self.game.as_ref().map(|g| g.name.clone()) else { return };
         match self.spawn(&client, launch, &game) {
             Ok(child) => {
                 self.hub.recording_started(launch.appid, &game);
@@ -267,6 +316,7 @@ impl Daemon<'_> {
 
     /// Ends the running Recording and waits for it to be written.
     fn stop(&mut self) {
+        self.show_game(None);
         let Some(mut worker) = self.worker.take() else { return };
         self.hub.recording_ended();
         terminate(&worker.child);

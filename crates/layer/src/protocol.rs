@@ -75,6 +75,58 @@ pub fn address(uid: u32) -> (libc::sockaddr_un, libc::socklen_t) {
     (addr, len as libc::socklen_t)
 }
 
+/// The appid of the Game a process belongs to, from Steam's environment: `SteamAppId`, which is 0 for a
+/// shortcut, whose appid is in the top half of the 64-bit `SteamGameId`. 0: unknown.
+pub fn game_appid(steam_app_id: &[u8], steam_game_id: &[u8]) -> u32 {
+    let number = |text: &[u8]| core::str::from_utf8(text).ok().and_then(|t| t.parse::<u64>().ok()).unwrap_or(0);
+    match number(steam_app_id) as u32 {
+        0 => {
+            let id = number(steam_game_id);
+            if id > u64::from(u32::MAX) { (id >> 32) as u32 } else { id as u32 }
+        }
+        appid => appid,
+    }
+}
+
+/// The address Nightcap binds, for user `uid`, for as long as `appid` is a Skipped game: an abstract datagram
+/// socket nobody reads, only there so that the layer can see it. Like the main socket it crosses into the
+/// Steam runtime's container, and it is gone when Nightcap is.
+pub fn skip_address(uid: u32, appid: u32) -> (libc::sockaddr_un, libc::socklen_t) {
+    // SAFETY: all zeroes is a sockaddr_un
+    let mut addr: libc::sockaddr_un = unsafe { zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let mut name = *b"nightcap-skip-0000000000-0000000000";
+    let split = name.len() - 11;
+    let (user, game) = name.split_at_mut(split);
+    for (digits, mut n) in [(user, uid), (game, appid)] {
+        for digit in digits.iter_mut().rev().take(10) {
+            *digit = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+    }
+    for (out, &b) in addr.sun_path[1..].iter_mut().zip(&name) {
+        *out = b as libc::c_char;
+    }
+    let len = size_of::<libc::sa_family_t>() + 1 + name.len();
+    (addr, len as libc::socklen_t)
+}
+
+/// Whether Nightcap says `appid` is a Skipped game.
+pub fn is_skipped(uid: u32, appid: u32) -> bool {
+    let (addr, len) = skip_address(uid, appid);
+    // SAFETY: plain socket calls with an address of the given length; connecting a datagram socket only looks
+    // the address up
+    unsafe {
+        let socket = libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
+        if socket < 0 {
+            return false;
+        }
+        let there = libc::connect(socket, (&addr as *const libc::sockaddr_un).cast(), len) == 0;
+        libc::close(socket);
+        there
+    }
+}
+
 /// Room for one fd in a control message, aligned as the kernel wants it.
 #[repr(C, align(8))]
 struct Control([u8; 32]);

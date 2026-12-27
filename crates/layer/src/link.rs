@@ -1,7 +1,22 @@
 //! The layer's side of the socket to Nightcap: it tries once a second while Nightcap isn't there, and never
 //! blocks the game.
 
+use core::ffi::CStr;
+
 use crate::protocol::{self, Msg, Received};
+
+/// Whether this process belongs to a Skipped game.
+fn skipped() -> bool {
+    let var = |name: &CStr| {
+        // SAFETY: getenv with a NUL-terminated name
+        let value = unsafe { libc::getenv(name.as_ptr()) };
+        // SAFETY: a non-null result is a NUL-terminated string
+        if value.is_null() { &b""[..] } else { unsafe { CStr::from_ptr(value) }.to_bytes() }
+    };
+    let appid = protocol::game_appid(var(c"SteamAppId"), var(c"SteamGameId"));
+    // SAFETY: getuid never fails
+    appid != 0 && protocol::is_skipped(unsafe { libc::getuid() }, appid)
+}
 
 pub struct Link {
     socket: i32,
@@ -60,6 +75,10 @@ impl Link {
             return false;
         }
         self.tried = now;
+        // inert in a Skipped game; looked at each second, so a Game unskipped while it runs is taken up
+        if skipped() {
+            return false;
+        }
         // SAFETY: plain socket calls with an address of the given length
         unsafe {
             let flags = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;

@@ -1,6 +1,6 @@
 //! The main process: finds the Games Steam runs, runs a worker per Game window and tells the hub what it does.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -20,6 +20,8 @@ use windows::core::PCWSTR;
 use super::{procs, registry, window};
 use crate::config::Paths;
 use crate::hub::{Hub, Section, Warning};
+use crate::ipc::Game;
+use crate::settings;
 use crate::steam::names::{game_folder, game_name};
 use crate::steam::runs::Runs;
 
@@ -48,6 +50,10 @@ struct Daemon<'a> {
     /// Runs whose recording failed: not tried again.
     failed: HashSet<u64>,
     running: u32,
+    /// The Skipped games.
+    skipped: BTreeSet<u32>,
+    /// The running Game that would be recorded.
+    game: Option<Game>,
 }
 
 /// A recorder that is ready for Games, and doesn't record yet.
@@ -74,6 +80,8 @@ impl Recorder {
             job: kill_on_close_job().context("making the workers' job")?,
             failed: HashSet::new(),
             running: 0,
+            skipped: BTreeSet::new(),
+            game: None,
         };
         // the first look finds a Game that is running already
         daemon.tick();
@@ -98,6 +106,10 @@ impl Recorder {
 impl Daemon<'_> {
     fn tick(&mut self) {
         self.reap();
+        // followed at once; a file that can't be read (being edited by hand) changes nothing
+        if let Ok(skipped) = settings::load_skipped(&self.paths.settings) {
+            self.skipped = skipped;
+        }
         if self.paths.steam_root.is_none() {
             self.paths.steam_root = registry::steam_path();
         }
@@ -117,7 +129,14 @@ impl Daemon<'_> {
         runs.update(running, steam, procs::now(), &processes, folder);
 
         // only the newest running Game records
-        let newest = runs.newest();
+        let newest = runs.newest(&self.skipped);
+        if newest.map(|r| r.appid) != self.game.as_ref().map(|g| g.appid) {
+            self.game = newest.map(|r| {
+                let name = game_name(&steam_root, r.appid).unwrap_or_else(|| format!("App {}", r.appid));
+                Game { appid: r.appid, name }
+            });
+            self.hub.game_running(self.game.as_ref());
+        }
         if let Some(worker) = &mut self.worker {
             if worker.since.elapsed() >= WORKING_AFTER {
                 self.hub.clear(WORKER_FAILED);
@@ -135,7 +154,7 @@ impl Daemon<'_> {
         }
         let Some(hwnd) = window::game_window(&run.pids().collect()) else { return };
         let (id, appid) = (run.id, run.appid);
-        let game = game_name(&steam_root, appid).unwrap_or_else(|| format!("App {appid}"));
+        let Some(game) = self.game.as_ref().map(|g| g.name.clone()) else { return };
         match self.spawn(hwnd, appid, &game) {
             Ok(child) => {
                 self.hub.recording_started(appid, &game);
@@ -199,6 +218,7 @@ impl Daemon<'_> {
 
     /// Ends the running Recording and waits for it to be written.
     fn stop(&mut self) {
+        self.hub.game_running(None);
         let Some(mut worker) = self.worker.take() else { return };
         self.hub.recording_ended();
         drop(worker.child.stdin.take());

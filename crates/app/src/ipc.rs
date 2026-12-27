@@ -47,6 +47,8 @@ pub enum Request {
     /// Show the settings window (a second launch).
     Open,
     Quit,
+    /// Make the running Game a Skipped game (the tray's "Don't record <Game>").
+    Skip,
 }
 
 /// The Game being recorded.
@@ -58,8 +60,17 @@ pub struct Recording {
     pub seconds: u64,
 }
 
+/// A Game.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Game {
+    pub appid: u32,
+    pub name: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Status {
+    /// The running Game Nightcap would record (no Skipped game), whether it records it yet or not.
+    pub game: Option<Game>,
     /// None: idle.
     pub recording: Option<Recording>,
     /// What keeps Nightcap from recording or from keeping what is set.
@@ -71,6 +82,10 @@ pub struct Status {
 pub enum Reply {
     Status(Status),
     Done,
+    /// The Game that was made a Skipped game; None: no Game was running.
+    Skipped {
+        game: Option<Game>,
+    },
 }
 
 /// The longest line either side reads.
@@ -141,6 +156,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let server = Server::bind(&endpoint(&dir)).unwrap();
         let status = Status {
+            game: Some(Game { appid: 7, name: "A".into() }),
             recording: Some(Recording { appid: 7, game: "A \"Game\"\n".into(), seconds: 3 }),
             warnings: vec![],
         };
@@ -148,7 +164,7 @@ mod tests {
         std::thread::spawn(move || {
             server.serve(move |r| match r {
                 Request::Status => Reply::Status(reply.clone()),
-                Request::Open | Request::Quit => Reply::Done,
+                Request::Open | Request::Quit | Request::Skip => Reply::Done,
             });
         });
         assert_eq!(send(&endpoint(&dir), Request::Status).unwrap(), Reply::Status(status));

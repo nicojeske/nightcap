@@ -34,6 +34,8 @@ enum Command {
     },
     /// Finish the Recording and quit
     Quit,
+    /// Never record the Game that is running (the tray's "Don't record <Game>")
+    Skip,
     /// Record one Game run (the main process starts this)
     #[command(hide = true)]
     Worker {
@@ -101,6 +103,14 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Some(Command::Skip) => {
+            let Reply::Skipped { game } = ipc::send(&Endpoint::of_this_user()?, Request::Skip)? else {
+                bail!("Nightcap didn't answer");
+            };
+            let Some(game) = game else { bail!("no Game is running") };
+            println!("{} is now a Skipped game", game.name);
+            Ok(())
+        }
         Some(Command::Quit) => {
             ipc::send(&Endpoint::of_this_user()?, Request::Quit)?;
             Ok(())
@@ -128,7 +138,8 @@ fn main_process() -> Result<()> {
     // everything a Game needs is in place before `status` is answered
     let recorder = daemon::prepare(paths)?;
     let serving = hub.clone();
-    thread::Builder::new().name("ipc".into()).spawn(move || serving.serve(&server))?;
+    let settings = files.settings.clone();
+    thread::Builder::new().name("ipc".into()).spawn(move || serving.serve(&server, &settings))?;
     shell::run(hub, files, move |hub| recorder.run(hub))
 }
 

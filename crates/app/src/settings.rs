@@ -5,12 +5,17 @@
 //! - `steam_root`: the Steam installation.
 //! - `voice_apps`: names of the voice-chat programs, for the Voice Track. Absent: Discord, TeamSpeak,
 //!   Mumble.
+//! - `skipped_games`: appids of the Skipped games. Followed at once: the running main process reads it all
+//!   the time.
 //! - `mic`: the microphone for the Mic Track, as the sound system names the device (PipeWire's
 //!   `node.name`). Absent or null: the system's default.
 //!
 //! A Recording reads the file when it starts, so a change applies from the next one.
 
+use std::collections::BTreeSet;
 use std::path::Path;
+
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context as _, Result};
 use serde_json::{Map, Value};
@@ -23,19 +28,48 @@ pub fn load_audio(path: &Path) -> Result<AudioSettings> {
     AudioSettings::new(&read_or_empty(path)?).with_context(|| format!("reading {}", path.display()))
 }
 
+/// The Skipped games in the file at `path`.
+pub fn load_skipped(path: &Path) -> Result<BTreeSet<u32>> {
+    let settings = load(path)?;
+    let listed = settings.get("skipped_games").cloned().unwrap_or_else(|| Value::Array(vec![]));
+    serde_json::from_value(listed).with_context(|| format!("skipped_games in {}", path.display()))
+}
+
+/// Makes the Game `appid` a Skipped game, or records it again.
+pub fn set_skipped(path: &Path, appid: u32, skipped: bool) -> Result<()> {
+    // the tray, the window and the command line change it each on their own thread
+    static CHANGING: Mutex<()> = Mutex::new(());
+    let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut games = load_skipped(path)?;
+    if skipped {
+        games.insert(appid);
+    } else {
+        games.remove(&appid);
+    }
+    let mut settings = load(path)?;
+    settings.insert("skipped_games".into(), games.into_iter().collect::<Vec<_>>().into());
+    save(path, &settings)
+}
+
+fn load(path: &Path) -> Result<Map<String, Value>> {
+    serde_json::from_str(&read_or_empty(path)?).with_context(|| format!("the settings file {}", path.display()))
+}
+
+fn save(path: &Path, settings: &Map<String, Value>) -> Result<()> {
+    let dir = path.parent().context("the settings file has no folder")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    write_atomically(path, format!("{}\n", serde_json::to_string_pretty(settings)?))
+}
+
 /// Puts `audio` into the file at `path`, keeping its other settings.
 pub fn save_audio(path: &Path, audio: &AudioSettings) -> Result<()> {
-    let text = read_or_empty(path)?;
-    let mut settings: Map<String, Value> =
-        serde_json::from_str(&text).with_context(|| format!("the settings file {}", path.display()))?;
+    let mut settings = load(path)?;
     settings.insert("voice_apps".into(), audio.voice_apps.clone().into());
     match &audio.mic {
         Some(mic) => settings.insert("mic".into(), mic.clone().into()),
         None => settings.remove("mic"),
     };
-    let dir = path.parent().context("the settings file has no folder")?;
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    write_atomically(path, format!("{}\n", serde_json::to_string_pretty(&settings)?))
+    save(path, &settings)
 }
 
 #[cfg(test)]
@@ -72,6 +106,21 @@ mod tests {
         save_audio(&path, &AudioSettings { voice_apps: vec![], mic: None }).unwrap();
         assert_eq!(load_audio(&path).unwrap(), AudioSettings { voice_apps: vec![], mic: None });
         assert!(!std::fs::read_to_string(&path).unwrap().contains("mic"));
+    }
+
+    #[test]
+    fn games_are_skipped_and_recorded_again_keeping_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/settings.json");
+        assert!(load_skipped(&path).unwrap().is_empty());
+        set_skipped(&path, 730, true).unwrap();
+        save_audio(&path, &AudioSettings { voice_apps: vec!["a".into()], mic: None }).unwrap();
+        set_skipped(&path, 3_000_000_000, true).unwrap();
+        set_skipped(&path, 730, true).unwrap();
+        assert_eq!(load_skipped(&path).unwrap(), BTreeSet::from([730, 3_000_000_000]));
+        set_skipped(&path, 730, false).unwrap();
+        assert_eq!(load_skipped(&path).unwrap(), BTreeSet::from([3_000_000_000]));
+        assert_eq!(load_audio(&path).unwrap().voice_apps, ["a"]);
     }
 
     #[test]
