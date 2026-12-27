@@ -44,12 +44,12 @@ def _tree(key: str, *entries: bytes) -> bytes:
     return b"\x00" + key.encode() + b"\0" + b"".join(entries) + b"\x08"
 
 
-def schema() -> bytes:
+def schema(appid: int = APPID) -> bytes:
     bits = [
         _tree(str(bit), _text("name", name), _tree("display", _tree("name", _text("english", title))))
         for bit, (name, title) in NAMES.items()
     ]
-    return _tree(str(APPID), _tree("stats", _tree("1", _tree("bits", *bits)))) + b"\x08"
+    return _tree(str(appid), _tree("stats", _tree("1", _tree("bits", *bits)))) + b"\x08"
 
 
 def stats(unlocked: dict[int, int]) -> bytes:

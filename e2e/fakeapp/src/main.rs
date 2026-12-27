@@ -114,6 +114,12 @@ struct RunArgs {
     /// For how long --minimize-at minimizes.
     #[arg(long, value_name = "S", default_value_t = 10.0)]
     minimize_for: f64,
+    /// Give the game window another size at this time.
+    #[arg(long, value_name = "S", requires = "resize_to")]
+    resize_at: Option<f64>,
+    /// The size --resize-at gives it.
+    #[arg(long, value_parser = parse_size)]
+    resize_to: Option<(u32, u32)>,
     /// Close the game window at this time and go on running.
     #[arg(long, value_name = "S")]
     drop_window_at: Option<f64>,
@@ -256,6 +262,8 @@ fn run(a: RunArgs) -> Result<i32> {
             no_picture_s: a.no_picture,
             minimize_at_s: a.minimize_at,
             minimize_for_s: a.minimize_for,
+            resize_at_s: a.resize_at,
+            resize_to: a.resize_to.unwrap_or_default(),
             drop_window_at_s: a.drop_window_at,
             launch_at_s: a.launcher,
             then: if launcher { game_args(std::env::args_os()) } else { vec![] },

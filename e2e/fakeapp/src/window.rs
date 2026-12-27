@@ -48,6 +48,9 @@ pub struct Script {
     /// Minimized, with nothing drawn, from here for this long.
     pub minimize_at_s: Option<f64>,
     pub minimize_for_s: f64,
+    /// The window takes another size here, as a game whose resolution is changed does.
+    pub resize_at_s: Option<f64>,
+    pub resize_to: (u32, u32),
     /// The window closes here; the process goes on.
     pub drop_window_at_s: Option<f64>,
     /// A launcher: at this time it starts the game (`then`) and stays until that ends.
@@ -267,6 +270,7 @@ struct App {
     bare: Option<Arc<Window>>,
     minimized: bool,
     launched: Option<std::process::Child>,
+    resized: bool,
     error: Option<anyhow::Error>,
     frame: u32,
     next: Instant,
@@ -315,6 +319,17 @@ impl App {
         if !self.opened && !waiting && script.helper_s.is_none_or(|s| elapsed >= s) {
             self.bare = None;
             self.open_game(el)?;
+        }
+        if let (Some(at), Some(gpu)) = (script.resize_at_s, self.gpu.as_mut())
+            && elapsed >= at
+            && !std::mem::replace(&mut self.resized, true)
+        {
+            let (width, height) = script.resize_to;
+            eprintln!("fakeapp: the window is {width}x{height} now");
+            // where the size applies at once, no Resized event comes for it
+            if let Some(size) = gpu.window.request_inner_size(PhysicalSize::new(width, height)) {
+                gpu.resize(size);
+            }
         }
         if script.drop_window_at_s.is_some_and(|at| elapsed >= at) && self.gpu.take().is_some() {
             eprintln!("fakeapp: closed the game window");
@@ -465,6 +480,7 @@ pub fn run(cfg: Config) -> Result<u32> {
         bare: None,
         minimized: false,
         launched: None,
+        resized: false,
         error: None,
         frame: 0,
         next: Instant::now(),

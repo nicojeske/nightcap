@@ -10,6 +10,7 @@ with the stand-in as recorder they are skipped.
 from __future__ import annotations
 
 import itertools
+import json
 import shutil
 import subprocess
 import time
@@ -18,8 +19,9 @@ from datetime import UTC, datetime
 
 from .. import fakeapp
 from ..checks import Evidence, Result, check, fail, ok, skip
-from ..home import SCENARIO_GAME, SECOND_GAME, STEAM, FakeGame
+from ..home import ACCOUNT, SCENARIO_GAME, SECOND_GAME, STEAM, FakeGame
 from ..recording import Recording, probe
+from . import achievement_markers
 
 # Linux: a light game, so that the checks' own runs don't starve each other
 LINUX_SIZE = (1920, 1080)
@@ -341,6 +343,53 @@ def _dropped(ev, seen, made) -> list[str]:
 
 
 _register("window.gone_two_minutes", "dropped", _run_dropped, _dropped)
+
+
+# --- another size: a new Recording, and each Marker in the Recording it happened in --------------------------
+
+RESIZE_AT = 12
+
+
+def _resized_size(platform: str) -> tuple[int, int]:
+    return (1280, 720) if platform == "linux" else (960, 540)
+
+
+def _run_resized(r) -> dict:
+    appid = SCENARIO_GAME.appid
+    stats = f"appcache/stats/UserGameStats_{ACCOUNT}_{appid}.bin"
+    schema = f"appcache/stats/UserGameStatsSchema_{appid}.bin"
+    achievement_markers._write(r, {schema: achievement_markers.schema(appid), stats: achievement_markers.stats({})})
+    w, h = _resized_size(r.platform)
+    game = Game(r, SCENARIO_GAME, f"--resize-at {RESIZE_AT} --resize-to {w}x{h} --no-audio", 30, "resized")
+    status = _watch(r, game, at_s=RESIZE_AT + 8)
+    achievement_markers._marker(r)
+    unlocked = int(time.time())
+    achievement_markers._write(r, {stats: achievement_markers.stats({1: unlocked})})
+    status += _watch(r, game)
+    game.wait()
+    _settle(r)
+    return {"status": status, "timelines": achievement_markers._timelines(r)}
+
+
+def _resized(ev, seen, made) -> list[str]:
+    if problems := _count(made, 2):
+        return problems
+    first, second = made
+    problems = []
+    want = _size(ev.platform), _resized_size(ev.platform)
+    if (first["size"], second["size"]) != want:
+        problems.append(f"sizes {first['size']} then {second['size']}, want {want[0]} then {want[1]}")
+    marked = {}
+    for name, m in (("first", first), ("second", second)):
+        file = f"timeline_{m['folder'].removeprefix('bg_').replace('_', '', 1)}.json"
+        entries = json.loads(seen["timelines"].get(file, '{"entries": []}'))["entries"]
+        marked[name] = sorted(e["type"] for e in entries)
+    if marked != {"first": [], "second": ["achievement", "usermarker"]}:
+        problems.append(f"Markers {marked}, all are the second Recording's")
+    return problems + _lasting(first, 5, 17) + _lasting(second, 12, 22)
+
+
+_register("window.resized", "resized", _run_resized, _resized)
 
 
 # --- a windowed Game (Windows): its picture without the title bar -------------------------------------------------
