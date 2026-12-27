@@ -87,6 +87,31 @@ const DRIFT: i64 = SAMPLE_RATE as i64 / 10;
 /// The shortest hole between two pieces' times that counts as sound lost in between: 2 ms.
 const LOSS: i64 = SAMPLE_RATE as i64 / 500;
 
+/// The most a stamp may be off the sample count and still be jitter: 40 ms.
+const UNSTEADY_US: i64 = 40_000;
+
+/// Steadies the times of a capture whose stamps jitter by milliseconds (a WASAPI mic's do), for the
+/// [`Timeline`] takes a late time as sound lost in between: a piece follows the last one by its length, drawn
+/// slowly towards its stamp, unless the capture says sound is missing or the stamp is far off.
+#[derive(Default)]
+pub struct Steady {
+    /// Where the next piece starts, going by the last one.
+    next_us: Option<i64>,
+}
+
+impl Steady {
+    /// The time of a piece of `length_us` stamped `stamp_us` (None: its stamp is broken); `gap`: the capture
+    /// says sound before it was lost.
+    pub fn time(&mut self, stamp_us: Option<i64>, length_us: i64, gap: bool) -> Option<i64> {
+        let at = match (self.next_us, stamp_us) {
+            (Some(next), Some(stamp)) if !gap && (stamp - next).abs() <= UNSTEADY_US => next + (stamp - next) / 100,
+            (next, stamp) => stamp.or(next)?,
+        };
+        self.next_us = Some(at + length_us);
+        Some(at)
+    }
+}
+
 /// One source's samples on the Recording's timeline (interleaved stereo), silent where nothing arrived.
 #[derive(Default)]
 pub struct Timeline {
@@ -232,6 +257,42 @@ mod tests {
             t.push(i * 10_100, &block(480, 0.5));
         }
         assert!(t.take_until(48_000).iter().all(|&v| v == 0.5));
+    }
+
+    #[test]
+    fn jittering_stamps_put_no_hole_into_the_sound() {
+        let (mut steady, mut t) = (Steady::default(), Timeline::new());
+        // as a mic's: now and then a stamp is several ms late, and the next on time again
+        for i in 0..100 {
+            let late = if i % 7 == 3 { 9_000 } else { 0 };
+            let at = steady.time(Some(i * 10_000 + late), 10_000, false).unwrap();
+            t.push(at, &block(480, 0.5));
+        }
+        assert!(t.take_until(48_000).iter().all(|&v| v == 0.5));
+    }
+
+    #[test]
+    fn a_reported_or_long_gap_keeps_its_place() {
+        let mut steady = Steady::default();
+        steady.time(Some(0), 10_000, false);
+        assert_eq!(steady.time(Some(30_000), 10_000, true), Some(30_000));
+        assert_eq!(steady.time(Some(500_000), 10_000, false), Some(500_000));
+    }
+
+    #[test]
+    fn steadied_times_follow_a_drifting_stamp_clock() {
+        let mut steady = Steady::default();
+        // the stamps run 0.1 % fast against the sample count
+        let last = (0..10_000).map(|i| steady.time(Some(i * 10_010), 10_000, false).unwrap()).last().unwrap();
+        assert!((last - 9_999 * 10_010).abs() < 2_000, "{last}");
+    }
+
+    #[test]
+    fn a_broken_stamp_follows_the_last_piece() {
+        let mut steady = Steady::default();
+        assert_eq!(steady.time(None, 10_000, false), None);
+        steady.time(Some(5_000), 10_000, false);
+        assert_eq!(steady.time(None, 10_000, false), Some(15_000));
     }
 
     #[test]

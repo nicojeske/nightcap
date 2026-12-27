@@ -11,11 +11,11 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Media::Audio::{
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED,
-    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
-    AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, ActivateAudioInterfaceAsync,
-    IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
+    AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR,
+    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
+    AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
+    ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
     IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
     MMDeviceEnumerator, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
     WAVEFORMATEX,
@@ -28,7 +28,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_BLOB;
 use windows::core::{HSTRING, Interface as _, Ref, implement};
 
-use crate::audio::Track;
+use crate::audio::{Steady, Track};
 use crate::recording::writer::SAMPLE_RATE;
 
 const CHANNELS: usize = 2;
@@ -189,9 +189,7 @@ fn capture(from: &Source, stop: &AtomicBool, send: impl Fn(i64, Vec<f32>) -> boo
         client.Start()?;
         (event, client, capture)
     };
-    // where the next packet starts if its own stamp is broken: right after the last one (the Mixer takes a
-    // later time as sound lost in between)
-    let mut next_us = None;
+    let mut steady = Steady::default();
     'capture: while !stop.load(Ordering::Relaxed) {
         // SAFETY: the event is ours; each buffer is read for the frames it says, then released
         unsafe {
@@ -208,12 +206,9 @@ fn capture(from: &Source, stop: &AtomicBool, send: impl Fn(i64, Vec<f32>) -> boo
                 capture.ReleaseBuffer(frames)?;
                 // the packet's stamp is in 100 ns units
                 let duration = i64::from(frames) * 1_000_000 / i64::from(SAMPLE_RATE);
-                let at_us = if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 {
-                    next_us.unwrap_or_else(|| super::now_us() - duration)
-                } else {
-                    (qpc / 10) as i64
-                };
-                next_us = Some(at_us + duration);
+                let stamp = (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0).then_some((qpc / 10) as i64);
+                let gap = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
+                let at_us = steady.time(stamp, duration, gap).unwrap_or_else(|| super::now_us() - duration);
                 if !send(at_us, samples) {
                     break 'capture;
                 }
