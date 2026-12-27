@@ -192,6 +192,9 @@ def run_linux(r: Run) -> Evidence:
             rc = game.wait(a.duration + 120)
             exited = datetime.now(UTC)
             sampler.mark("game_end")
+            # a feature check may end the measured stretch early (it does something that isn't recording's cost)
+            if "measure_until" in r.notes:
+                sampler.marks["game_end"] = r.notes["measure_until"]
             log(f"linux: game exited ({rc}); waiting for the Recording")
             rec.wait_finished(1, timeout=180)
         sampler.mark("finished")

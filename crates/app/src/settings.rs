@@ -1,0 +1,85 @@
+//! The settings the window changes, in the settings file (`settings.json` in Nightcap's config folder).
+//! Keys (all optional):
+//!
+//! - `root`: the folder Recordings go into (the file's other reader is `config`).
+//! - `steam_root`: the Steam installation.
+//! - `voice_apps`: names of the voice-chat programs, for the Voice Track. Absent: Discord, TeamSpeak,
+//!   Mumble.
+//! - `mic`: the microphone for the Mic Track, as the sound system names the device (PipeWire's
+//!   `node.name`). Absent or null: the system's default.
+//!
+//! A Recording reads the file when it starts, so a change applies from the next one.
+
+use std::path::Path;
+
+use anyhow::{Context as _, Result};
+use serde_json::{Map, Value};
+
+use crate::config::{AudioSettings, read_or_empty};
+use crate::recording::writer::write_atomically;
+
+/// The Audio tracks settings in the file at `path` (the defaults without one), read as a Recording reads them.
+pub fn load_audio(path: &Path) -> Result<AudioSettings> {
+    AudioSettings::new(&read_or_empty(path)?).with_context(|| format!("reading {}", path.display()))
+}
+
+/// Puts `audio` into the file at `path`, keeping its other settings.
+pub fn save_audio(path: &Path, audio: &AudioSettings) -> Result<()> {
+    let text = read_or_empty(path)?;
+    let mut settings: Map<String, Value> =
+        serde_json::from_str(&text).with_context(|| format!("the settings file {}", path.display()))?;
+    settings.insert("voice_apps".into(), audio.voice_apps.clone().into());
+    match &audio.mic {
+        Some(mic) => settings.insert("mic".into(), mic.clone().into()),
+        None => settings.remove("mic"),
+    };
+    let dir = path.parent().context("the settings file has no folder")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    write_atomically(path, format!("{}\n", serde_json::to_string_pretty(&settings)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_a_file_the_defaults_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = load_audio(&dir.path().join("settings.json")).unwrap();
+        assert_eq!(audio.voice_apps, ["Discord", "TeamSpeak", "Mumble"]);
+        assert_eq!(audio.mic, None);
+    }
+
+    #[test]
+    fn a_change_is_read_back_and_other_settings_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/settings.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"root": "/mnt/big", "later": {"a": 1}}"#).unwrap();
+        let audio =
+            AudioSettings { voice_apps: vec!["Discord".into(), "vesktop".into()], mic: Some("alsa_input.usb".into()) };
+        save_audio(&path, &audio).unwrap();
+        assert_eq!(load_audio(&path).unwrap(), audio);
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!((&file["root"], &file["later"]["a"]), (&"/mnt/big".into(), &1.into()));
+    }
+
+    #[test]
+    fn no_voice_apps_stays_none_and_the_default_mic_leaves_the_key_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        save_audio(&path, &AudioSettings { voice_apps: vec![], mic: Some("m".into()) }).unwrap();
+        save_audio(&path, &AudioSettings { voice_apps: vec![], mic: None }).unwrap();
+        assert_eq!(load_audio(&path).unwrap(), AudioSettings { voice_apps: vec![], mic: None });
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("mic"));
+    }
+
+    #[test]
+    fn a_broken_file_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "{oops").unwrap();
+        assert!(save_audio(&path, &AudioSettings { voice_apps: vec![], mic: None }).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{oops");
+    }
+}

@@ -23,6 +23,12 @@ LIBRARY = "libnightcap_layer.so"
 I686 = "i686-unknown-linux-gnu"
 
 
+def _build_window() -> None:
+    """The settings window, which the binary embeds."""
+    for step in (["install", "--frozen-lockfile"], ["build"]):
+        subprocess.run(["pnpm", "-C", REPO / "ui", *step], check=True)
+
+
 @dataclass
 class LinuxNightcap:
     cache: Path
@@ -35,6 +41,7 @@ class LinuxNightcap:
         next to it (its rpath), and both layers in layer/64 and layer/32, which it installs itself.
         Also a test build of the 64-bit layer that speaks an older protocol."""
         subprocess.run([REPO / "scripts/fetch-ffmpeg"], check=True)
+        _build_window()
         build = ["cargo", "build", "-q", "--release", "-p"]
         subprocess.run([*build, "nightcap", "-p", "nightcap-layer"], cwd=REPO, check=True)
         subprocess.run([*build, "nightcap-layer", "--target", I686], cwd=REPO, check=True)
@@ -112,6 +119,14 @@ class LinuxNightcap:
                 self.proc.wait(60)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+        # The window's WebKit processes outlive Nightcap by a few seconds and keep its scope: the next
+        # start() takes the same unit name, so wait for it to go.
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            active = ["systemctl", "--user", "is-active", "--quiet", self.unit]
+            if subprocess.run(active, check=False).returncode != 0:
+                break
+            time.sleep(0.2)
         self.log.close()
 
     def pointer(self) -> str | None:
@@ -149,15 +164,18 @@ class WindowsNightcap:
     def provision(self) -> None:
         subprocess.run([REPO / "scripts/fetch-ffmpeg", REPO / ".ffmpeg", "win64"], check=True)
         ffmpeg = REPO / ".ffmpeg/win64"
+        _build_window()
         build = ["cargo", "build", "-q", "--release", "-p", "nightcap", "--target", WINDOWS_TARGET,
                  "--features", "nightcap/e2e-cpu-encoder"]  # fmt: skip
         subprocess.run(build, cwd=REPO, check=True, env=os.environ | {"FFMPEG_DIR": str(ffmpeg)})
         out = self.cache / "nightcap-windows"
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir(parents=True)
+        release = REPO / "target" / WINDOWS_TARGET / "release"
         self.files = [out / "nightcap.exe"]
-        shutil.copy2(REPO / "target" / WINDOWS_TARGET / "release/nightcap.exe", self.files[0])
-        for dll in sorted((ffmpeg / "bin").glob("*.dll")):
+        shutil.copy2(release / "nightcap.exe", self.files[0])
+        # the window's loader, which a gnu build can't link in
+        for dll in [release / "WebView2Loader.dll", *sorted((ffmpeg / "bin").glob("*.dll"))]:
             self.files.append(out / dll.name)
             shutil.copy2(dll, self.files[-1])
 

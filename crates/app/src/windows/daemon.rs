@@ -1,4 +1,4 @@
-//! The main process: finds the Games Steam runs, runs a worker per Game window and answers the command line.
+//! The main process: finds the Games Steam runs, runs a worker per Game window and tells the hub what it does.
 
 use std::collections::HashSet;
 use std::os::windows::io::AsRawHandle;
@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -19,25 +19,26 @@ use windows::core::PCWSTR;
 
 use super::{procs, registry, window};
 use crate::config::Paths;
-use crate::ipc::{Endpoint, Recording, Reply, Request, Server, Status};
+use crate::hub::{Hub, Section, Warning};
 use crate::steam::names::{game_folder, game_name};
 use crate::steam::runs::Runs;
 
-enum Event {
-    Command(Request, mpsc::Sender<Reply>),
-    Steam,
-}
+/// The warning of a Recording that failed.
+const WORKER_FAILED: &str = "worker-failed";
+/// A worker that has run this long records again: the warning is over.
+const WORKING_AFTER: Duration = Duration::from_secs(10);
 
 struct Worker {
     child: Child,
     /// The run it records.
     run: u64,
-    appid: u32,
     game: String,
     stopping: bool,
+    since: Instant,
 }
 
-struct Daemon {
+struct Daemon<'a> {
+    hub: &'a Hub,
     paths: Paths,
     /// Once Steam is found.
     runs: Option<Runs>,
@@ -49,76 +50,52 @@ struct Daemon {
     running: u32,
 }
 
-/// Runs until `nightcap quit`.
-pub fn run(paths: Paths) -> Result<()> {
-    let server = Server::bind(&Endpoint::of_this_user()?)?;
+/// A recorder that is ready for Games, and doesn't record yet.
+pub struct Recorder {
+    paths: Paths,
+}
+
+/// Makes the root.
+pub fn prepare(paths: Paths) -> Result<Recorder> {
     std::fs::create_dir_all(&paths.root).with_context(|| format!("creating {}", paths.root.display()))?;
     paths.write_pointer()?;
+    Ok(Recorder { paths })
+}
 
-    let (events, inbox) = mpsc::channel::<Event>();
-    let (done, finished) = mpsc::channel::<()>();
-    let commands = events.clone();
-    thread::Builder::new().name("ipc".into()).spawn(move || {
-        server.serve(|request| {
-            let (reply, answer) = mpsc::channel();
-            let answer = commands.send(Event::Command(request, reply)).ok().and_then(|()| answer.recv().ok());
-            if request == Request::Quit {
-                let _ = done.send(());
-            }
-            answer.unwrap_or(Reply::Done)
-        })
-    })?;
+impl Recorder {
+    /// Records until the hub is told to quit.
+    pub fn run(self, hub: &Hub) -> Result<()> {
+        log::info!("waiting for a Game; recording into {}", self.paths.root.display());
+        let mut daemon = Daemon {
+            hub,
+            paths: self.paths,
+            runs: None,
+            worker: None,
+            job: kill_on_close_job().context("making the workers' job")?,
+            failed: HashSet::new(),
+            running: 0,
+        };
+        // the first look finds a Game that is running already
+        daemon.tick();
+        let (changed, registry_changes) = mpsc::channel();
+        thread::Builder::new().name("registry".into()).spawn(move || registry::watch(|| changed.send(()).is_ok()))?;
 
-    log::info!("waiting for a Game; recording into {}", paths.root.display());
-    let mut daemon = Daemon {
-        paths,
-        runs: None,
-        worker: None,
-        job: kill_on_close_job().context("making the workers' job")?,
-        failed: HashSet::new(),
-        running: 0,
-    };
-    // the first look finds a Game that is running already
-    daemon.tick();
-    thread::Builder::new()
-        .name("registry".into())
-        .spawn(move || registry::watch(|| events.send(Event::Steam).is_ok()))?;
-
-    let mut looked = Instant::now();
-    loop {
-        match inbox.recv_timeout(Duration::from_millis(500)) {
-            Ok(Event::Command(Request::Status, reply)) => drop(reply.send(Reply::Status(daemon.status()))),
-            Ok(Event::Command(Request::Quit, reply)) => {
-                daemon.stop();
-                let _ = reply.send(Reply::Done);
-                // let the answer leave before the process does
-                let _ = finished.recv_timeout(Duration::from_secs(1));
-                thread::sleep(Duration::from_millis(50));
-                return Ok(());
+        let mut looked = Instant::now();
+        while !hub.quitting() {
+            // wakes early when Steam says a Game started or ended
+            let changed = registry_changes.recv_timeout(Duration::from_millis(200)).is_ok();
+            if changed && registry::running_appid() != daemon.running || looked.elapsed() >= Duration::from_millis(500)
+            {
+                daemon.tick();
+                looked = Instant::now();
             }
-            Ok(Event::Steam) => {
-                if registry::running_appid() != daemon.running {
-                    daemon.tick();
-                    looked = Instant::now();
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("the command listener ended"),
         }
-        // commands can keep the wait from timing out
-        if looked.elapsed() >= Duration::from_millis(500) {
-            daemon.tick();
-            looked = Instant::now();
-        }
+        daemon.stop();
+        Ok(())
     }
 }
 
-impl Daemon {
-    fn status(&self) -> Status {
-        let recording = self.worker.as_ref().map(|w| Recording { appid: w.appid, game: w.game.clone() });
-        Status { recording, warnings: vec![] }
-    }
-
+impl Daemon<'_> {
     fn tick(&mut self) {
         self.reap();
         if self.paths.steam_root.is_none() {
@@ -142,6 +119,9 @@ impl Daemon {
         // only the newest running Game records
         let newest = runs.newest();
         if let Some(worker) = &mut self.worker {
+            if worker.since.elapsed() >= WORKING_AFTER {
+                self.hub.clear(WORKER_FAILED);
+            }
             if newest.is_none_or(|n| n.id != worker.run) && !worker.stopping {
                 log::info!("{} is no longer the Game to record", worker.game);
                 drop(worker.child.stdin.take());
@@ -157,10 +137,13 @@ impl Daemon {
         let (id, appid) = (run.id, run.appid);
         let game = game_name(&steam_root, appid).unwrap_or_else(|| format!("App {appid}"));
         match self.spawn(hwnd, appid, &game) {
-            Ok(child) => self.worker = Some(Worker { child, run: id, appid, game, stopping: false }),
+            Ok(child) => {
+                self.hub.recording_started(appid, &game);
+                self.worker = Some(Worker { child, run: id, game, stopping: false, since: Instant::now() });
+            }
             Err(e) => {
                 log::error!("can't start a worker for {game}: {e:#}");
-                self.failed.insert(id);
+                self.give_up(id, &game);
             }
         }
     }
@@ -184,25 +167,40 @@ impl Daemon {
 
     fn reap(&mut self) {
         let Some(worker) = &mut self.worker else { return };
-        match worker.child.try_wait() {
-            Ok(None) => {}
-            Ok(Some(status)) => {
-                if !status.success() && !worker.stopping {
-                    log::error!("the worker for {} failed ({status}): not recording this run", worker.game);
-                    self.failed.insert(worker.run);
-                }
-                self.worker = None;
-            }
+        let ended = match worker.child.try_wait() {
+            Ok(None) => return,
+            Ok(Some(status)) => Some(status),
             Err(e) => {
                 log::error!("lost the worker: {e}");
-                self.worker = None;
+                None
             }
+        };
+        let Some(worker) = self.worker.take() else { return };
+        self.hub.recording_ended();
+        match ended {
+            Some(status) if status.success() => self.hub.clear(WORKER_FAILED),
+            Some(status) if !worker.stopping => {
+                log::error!("the worker for {} failed ({status})", worker.game);
+                self.give_up(worker.run, &worker.game);
+            }
+            _ => {}
         }
+    }
+
+    /// Doesn't try to record this run of the Game again, and says so.
+    fn give_up(&mut self, run: u64, game: &str) {
+        self.failed.insert(run);
+        let body = format!(
+            "Nightcap's recorder stopped with an error, so this run of {game} isn't being recorded. \
+             Nightcap tries again when you next start a game. The log says what went wrong."
+        );
+        self.hub.raise(Warning::new(WORKER_FAILED, Section::Status, format!("Recording {game} failed"), body));
     }
 
     /// Ends the running Recording and waits for it to be written.
     fn stop(&mut self) {
         let Some(mut worker) = self.worker.take() else { return };
+        self.hub.recording_ended();
         drop(worker.child.stdin.take());
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {

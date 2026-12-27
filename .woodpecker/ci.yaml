@@ -14,12 +14,26 @@ steps:
   # Downloads every crate once, for both targets; the cargo steps after it run --frozen,
   # so parallel steps never write the shared CARGO_HOME at the same time.
   - name: fetch
-    image: &image git.nicojeske.de/nicojeske/nightcap-ci:2026.12.27-t48@sha256:ff7613cd118aa3ca24ba426b2fedcb6c0a2b31186ecdd8eade3db19254275520
+    image: &image git.nicojeske.de/nicojeske/nightcap-ci:2026.12.27-t41-2@sha256:4cb1ca7142a567f307baec1478206127dc2f6938140b4e07b9aba392eeae4d1d
     environment: &cargo
       # On the shared workspace volume, so the crate cache survives between steps.
       CARGO_HOME: /woodpecker/cargo-home
     commands:
       - cargo fetch --locked
+
+  # The window's frontend: checked and built. The app embeds ui/dist, so the cargo steps wait for it.
+  - name: ui
+    image: *image
+    depends_on: []
+    environment:
+      npm_config_store_dir: /woodpecker/pnpm-store
+    commands:
+      - cd ui
+      - pnpm install --frozen-lockfile
+      - pnpm lint
+      - pnpm typecheck
+      - pnpm test
+      - pnpm build
 
   - name: fmt
     image: *image
@@ -30,7 +44,7 @@ steps:
   # The Linux chain runs in sequence: its steps share target/.
   - name: clippy
     image: *image
-    depends_on: [fetch]
+    depends_on: [fetch, ui]
     environment: *cargo
     commands:
       - cargo clippy --workspace --all-targets --frozen -- -D warnings
@@ -65,7 +79,7 @@ steps:
   # clippy. Its own target dir, so it runs alongside the Linux chain.
   - name: windows
     image: *image
-    depends_on: [fetch]
+    depends_on: [fetch, ui]
     environment:
       CARGO_HOME: /woodpecker/cargo-home
       CARGO_TARGET_DIR: target/windows

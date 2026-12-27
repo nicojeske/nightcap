@@ -1,0 +1,102 @@
+//! The tray icon and its native menu, drawn from [`crate::tray`].
+
+use std::sync::{Mutex, PoisonError};
+
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager as _, Wry};
+
+use super::{Shell, View, open_window};
+use crate::hub::{Hub, Section};
+use crate::tray::{Icon, Tray, tray};
+
+const ID: &str = "nightcap";
+/// The menu ids of warning lines: this plus the warning's id.
+const WARNING: &str = "warning:";
+
+/// What the tray shows now, to leave it alone while nothing changes.
+#[derive(Default)]
+struct Shown(Mutex<Option<Tray>>);
+
+fn image(icon: Icon) -> tauri::Result<Image<'static>> {
+    Image::from_bytes(match icon {
+        Icon::Idle => include_bytes!("../../icons/tray-idle.png"),
+        Icon::Recording => include_bytes!("../../icons/tray-recording.png"),
+        Icon::Warning => include_bytes!("../../icons/tray-warning.png"),
+    })
+}
+
+fn menu(app: &AppHandle, view: &Tray) -> tauri::Result<Menu<Wry>> {
+    let menu = Menu::new(app)?;
+    menu.append(&MenuItem::new(app, &view.status_line, false, None::<&str>)?)?;
+    for (id, line) in &view.warnings {
+        menu.append(&MenuItem::with_id(app, format!("{WARNING}{id}"), line, true, None::<&str>)?)?;
+    }
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    menu.append(&MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "log", "Open log", true, None::<&str>)?)?;
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    menu.append(&MenuItem::with_id(app, "quit", "Quit Nightcap", true, None::<&str>)?)?;
+    Ok(menu)
+}
+
+pub(super) fn create(app: &AppHandle, hub: &Hub) -> tauri::Result<()> {
+    let view = tray(&hub.status());
+    TrayIconBuilder::with_id(ID)
+        .icon(image(view.icon)?)
+        // on Linux the tooltip's heading; Windows shows only the tooltip
+        .title("Nightcap")
+        .tooltip(&view.tooltip)
+        .menu(&menu(app, &view)?)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| clicked(app, event.id().as_ref()))
+        .on_tray_icon_event(|icon, event| {
+            // Windows reports the press too
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                open_window(icon.app_handle(), None);
+            }
+        })
+        .build(app)?;
+    app.manage(Shown(Mutex::new(Some(view))));
+    Ok(())
+}
+
+fn clicked(app: &AppHandle, id: &str) {
+    let shell = app.state::<Shell>();
+    match id {
+        "settings" => open_window(app, None),
+        "log" => super::commands::open(app, &shell.files.log),
+        "quit" => shell.hub.quit(),
+        _ => {
+            let Some(warning) = id.strip_prefix(WARNING) else { return };
+            open_window(app, Some(View { section: Section::Status, warning: Some(warning.into()) }));
+        }
+    }
+}
+
+/// Redraws what changed.
+pub(super) fn refresh(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(icon) = handle.tray_by_id(ID) else { return };
+        let view = tray(&handle.state::<Shell>().hub.status());
+        let shown = handle.state::<Shown>();
+        let mut shown = shown.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let old = shown.as_ref();
+        if old == Some(&view) {
+            return;
+        }
+        let drawn = (|| {
+            if old.map(|o| o.icon) != Some(view.icon) {
+                icon.set_icon(Some(image(view.icon)?))?;
+            }
+            icon.set_tooltip(Some(&view.tooltip))?;
+            icon.set_menu(Some(menu(&handle, &view)?))
+        })();
+        match drawn {
+            Ok(()) => *shown = Some(view),
+            Err(e) => log::warn!("can't redraw the tray icon: {e}"),
+        }
+    });
+}
