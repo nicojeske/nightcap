@@ -1,4 +1,5 @@
-//! `nightcap`: one binary for the main process (no arguments), its workers, and the commands to it.
+//! `nightcap`: one binary for the supervisor (no arguments), the main process it runs, the main process's
+//! workers, and the commands to it.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -9,13 +10,13 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use nightcap::config::Paths;
 use nightcap::encode::{NO_NVENC_EXIT, NoNvenc};
-use nightcap::hub::Hub;
+use nightcap::hub::{Hub, restarted};
 use nightcap::ipc::{self, Endpoint, Reply, Request, Server};
 #[cfg(target_os = "linux")]
 use nightcap::linux::daemon;
 #[cfg(windows)]
 use nightcap::windows::daemon;
-use nightcap::{logfile, shell};
+use nightcap::{logfile, shell, supervisor};
 
 /// Records your Steam games in the background.
 #[derive(Parser)]
@@ -27,6 +28,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// The main process (the supervisor runs it)
+    #[command(hide = true)]
+    Main {
+        /// The one before it crashed
+        #[arg(long)]
+        restarted: bool,
+    },
     /// What Nightcap is doing, and what is wrong
     Status {
         /// For scripts
@@ -69,7 +77,7 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let path = logfile::this_users();
-    // only a starting main process moves the log: its workers and the commands append to it
+    // only a starting Nightcap moves the log: its workers and the commands append to it
     if cli.command.is_none()
         && let Ok(path) = &path
     {
@@ -91,7 +99,8 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        None => main_process(),
+        None => supervise(),
+        Some(Command::Main { restarted }) => main_process(restarted),
         Some(Command::Status { json }) => {
             let Reply::Status(status) = ipc::send(&Endpoint::of_this_user()?, Request::Status)? else {
                 bail!("Nightcap didn't answer with its status");
@@ -133,7 +142,15 @@ fn probe_av1() -> Result<()> {
     nightcap::windows::probe_av1()
 }
 
-fn main_process() -> Result<()> {
+fn supervise() -> Result<()> {
+    // a second launch shows the window of the Nightcap that runs
+    if ipc::send(&Endpoint::of_this_user()?, Request::Open).is_ok() {
+        return Ok(());
+    }
+    supervisor::run()
+}
+
+fn main_process(after_a_crash: bool) -> Result<()> {
     let endpoint = Endpoint::of_this_user()?;
     // a second launch shows the window of the Nightcap that runs
     if ipc::send(&endpoint, Request::Open).is_ok() {
@@ -144,6 +161,9 @@ fn main_process() -> Result<()> {
     let files =
         shell::Files { settings: paths.settings.clone(), root: paths.root.clone(), log: logfile::this_users()? };
     let hub = Arc::new(Hub::default());
+    if after_a_crash {
+        hub.raise(restarted());
+    }
     // everything a Game needs is in place before `status` is answered
     let recorder = daemon::prepare(paths)?;
     let serving = hub.clone();

@@ -9,6 +9,7 @@ mod display;
 mod frames;
 mod procs;
 pub mod registry;
+mod session;
 mod tracks;
 mod window;
 pub mod worker;

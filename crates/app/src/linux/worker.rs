@@ -20,6 +20,7 @@ use crate::config::{AudioSettings, VideoPrefs};
 use crate::encode::{self, NO_NVENC_EXIT, NoNvenc, VideoEncoder, VideoSettings};
 use crate::recording::muxer::Muxer;
 use crate::recording::writer::{NewRecording, SAMPLE_RATE, Writer};
+use crate::workers::Report;
 
 pub const FPS: u32 = 60;
 /// How far the Tracks are written behind the video, for the captured audio to arrive.
@@ -94,6 +95,7 @@ fn record_game(job: &Job) -> Result<()> {
     let audio = Capture::start(job.reaper, settings).context("capturing the audio")?;
     let socket = job.socket.as_raw_fd();
     let mut texture: Option<Texture> = None;
+    Report::Waiting.send();
     request(socket)?;
     while !stopping() {
         match receive(socket, 100_000)? {
@@ -110,6 +112,7 @@ fn record_game(job: &Job) -> Result<()> {
                     End::Resized(next) => {
                         log::info!("the window is {}x{} now: a new Recording", next.msg.width, next.msg.height);
                         texture = Some(next);
+                        Report::Waiting.send();
                         request(socket)?;
                     }
                 }
@@ -118,6 +121,8 @@ fn record_game(job: &Job) -> Result<()> {
             None => {}
         }
     }
+    // a hang in the driver's teardown is watched too
+    Report::Busy.send();
     drop(audio);
     gpu.close();
     Ok(())
@@ -125,6 +130,7 @@ fn record_game(job: &Job) -> Result<()> {
 
 /// One Recording, from the frame `image` holds.
 fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shape: &Msg) -> Result<End> {
+    Report::Busy.send();
     // read again for every Recording: a change applies from the next one
     let VideoPrefs { quality, codec } = VideoPrefs::load()?;
     let settings = VideoSettings { width: image.width, height: image.height, fps: FPS, quality, codec };
@@ -142,6 +148,7 @@ fn record(job: &Job, socket: RawFd, audio: &Capture, image: &mut Image<'_>, shap
     };
     let writer = Writer::create(&job.root, new, OffsetDateTime::now_utc)?;
     log::info!("recording {} at {}x{} into {}", job.game, image.width, image.height, writer.folder().display());
+    Report::Recording(writer.folder().into()).send();
     let muxer = Muxer::start(writer)?;
 
     // Opening the encoder took a while: the Recording starts with what the Game shows now, not with a frame

@@ -24,6 +24,7 @@ use crate::config::{AudioSettings, VideoPrefs};
 use crate::encode::VideoSettings;
 use crate::recording::muxer::Muxer;
 use crate::recording::writer::{NewRecording, SAMPLE_RATE, Writer};
+use crate::workers::Report;
 
 pub const FPS: u32 = 60;
 /// How far the Tracks are written behind the video, for the captured audio to arrive.
@@ -49,9 +50,14 @@ pub fn run(job: Job) -> Result<()> {
     let capture = WindowCapture::start(job.hwnd)?;
     let audio = Captures::start(game, AudioSettings::load()?)?;
     let ended = || stop.load(Ordering::Relaxed) || !window::exists(job.hwnd);
+    Report::Waiting.send();
     while let Some(size) = first_size(&capture, &ended) {
+        Report::Busy.send();
         record(&job, &capture, &audio, size, &ended)?;
+        Report::Waiting.send();
     }
+    // a hang while the captures are torn down is watched too
+    Report::Busy.send();
     Ok(())
 }
 
@@ -115,6 +121,7 @@ fn record(
     };
     let writer = Writer::create(&job.root, new, OffsetDateTime::now_utc)?;
     log::info!("recording {} at {}x{} into {}", job.game, size.0, size.1, writer.folder().display());
+    Report::Recording(writer.folder().into()).send();
     let muxer = Muxer::start(writer)?;
 
     let start = now_us();
