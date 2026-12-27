@@ -1,5 +1,8 @@
 //! The processes running, with what `steam::runs` needs of each.
 
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+
 use windows::Win32::Foundation::{CloseHandle, FILETIME};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -9,7 +12,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::PWSTR;
 
-use crate::steam::runs::Process;
+use crate::steam::runs::{Now, Process};
 
 /// The processes this user can ask about (others' and the system's can't be a Game of this user's).
 pub fn processes() -> Vec<Process> {
@@ -28,10 +31,12 @@ pub fn processes() -> Vec<Process> {
     out
 }
 
-/// The current time on the clock processes' start times are in: 100 ns ticks since 1601.
-pub fn now() -> u64 {
+/// The current time: the wall clock is the one processes' start times are in (100 ns ticks since 1601).
+pub fn now() -> Now {
+    static STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
+    let ticks = |d: Duration| (d.as_nanos() / 100) as u64;
     let since_1970 = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
-    116_444_736_000_000_000 + (since_1970.as_nanos() / 100) as u64
+    Now { wall: 116_444_736_000_000_000 + ticks(since_1970), steady: ticks(STARTED.elapsed()) }
 }
 
 fn process(pid: u32, parent: u32) -> Option<Process> {
