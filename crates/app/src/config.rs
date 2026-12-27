@@ -21,6 +21,8 @@ pub struct Paths {
     pub steam_root: Option<PathBuf>,
     /// The file that says where the root is (docs/format.md).
     pub pointer: PathBuf,
+    /// The settings file.
+    pub settings: PathBuf,
 }
 
 impl Paths {
@@ -31,7 +33,8 @@ impl Paths {
         let base = dirs(&var)?;
         let root = var("NIGHTCAP_ROOT").or(settings.root).unwrap_or(base.data);
         let steam_root = var("NIGHTCAP_STEAM_ROOT").or(settings.steam_root).or(base.steam);
-        Ok(Paths { root, steam_root, pointer: base.config.join("root") })
+        let pointer = base.config.join("root");
+        Ok(Paths { root, steam_root, pointer, settings: base.config.join("settings.json") })
     }
 
     /// From this process's environment and settings file.
@@ -51,7 +54,7 @@ impl Paths {
     }
 }
 
-fn read_or_empty(path: &Path) -> Result<String> {
+pub(crate) fn read_or_empty(path: &Path) -> Result<String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok("{}".into()),
@@ -99,6 +102,7 @@ mod tests {
         let p = Paths::new(env(&[("HOME", "/home/a")]), "{}").unwrap();
         assert_eq!(p.root, PathBuf::from("/home/a/.local/share/nightcap"));
         assert_eq!(p.pointer, PathBuf::from("/home/a/.config/nightcap/root"));
+        assert_eq!(p.settings, PathBuf::from("/home/a/.config/nightcap/settings.json"));
         let p =
             Paths::new(env(&[("HOME", "/home/a"), ("XDG_DATA_HOME", "/d"), ("XDG_CONFIG_HOME", "/c")]), "{}").unwrap();
         assert_eq!(p.root, PathBuf::from("/d/nightcap"));

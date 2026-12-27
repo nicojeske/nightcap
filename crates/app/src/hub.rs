@@ -1,0 +1,245 @@
+//! What the running main process knows and shows: the Recording, the active warnings, and requests to
+//! open the window or to quit. The recorder writes it; the command line, the tray and the window read it.
+
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use crate::ipc::{Recording, Reply, Request, Server, Status};
+use crate::warnings::Warnings;
+pub use crate::warnings::{Action, Section, Warning};
+
+/// What the tray and the window react to.
+#[derive(Debug, Clone)]
+pub enum Event {
+    /// The status changed.
+    Changed,
+    /// A cause raised its warning: one desktop notification.
+    Notify(Warning),
+    /// Someone asked for the window.
+    Open,
+}
+
+#[derive(Default)]
+struct State {
+    recording: Option<(u32, String, Instant)>,
+    warnings: Warnings,
+    quitting: bool,
+    stopped: bool,
+}
+
+type Observer = Box<dyn Fn(Event) + Send + Sync>;
+
+#[derive(Default)]
+pub struct Hub {
+    state: Mutex<State>,
+    changed: Condvar,
+    observer: OnceLock<Observer>,
+}
+
+impl Hub {
+    /// Answers the command line from this hub, for good.
+    pub fn serve(&self, server: &Server) {
+        server.serve(|request| match request {
+            Request::Status => Reply::Status(self.status()),
+            Request::Open => {
+                self.open();
+                Reply::Done
+            }
+            Request::Quit => {
+                // the reply says the Recording is written
+                if !self.quit_and_wait(Duration::from_secs(35)) {
+                    log::warn!("the recorder didn't stop in time");
+                }
+                Reply::Done
+            }
+        });
+    }
+
+    /// Calls `observer` for every event from now on (one observer: the shell). Warnings raised before are
+    /// notified now.
+    pub fn observe(&self, observer: impl Fn(Event) + Send + Sync + 'static) {
+        for warning in self.status().warnings {
+            observer(Event::Notify(warning));
+        }
+        let _ = self.observer.set(Box::new(observer));
+        self.emit(Event::Changed);
+    }
+
+    fn emit(&self, event: Event) {
+        if let Some(observer) = self.observer.get() {
+            observer(event);
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn status(&self) -> Status {
+        let state = self.state();
+        let recording = state.recording.as_ref().map(|(appid, game, since)| Recording {
+            appid: *appid,
+            game: game.clone(),
+            seconds: since.elapsed().as_secs(),
+        });
+        Status { recording, warnings: state.warnings.active().to_vec() }
+    }
+
+    pub fn recording_started(&self, appid: u32, game: &str) {
+        self.state().recording = Some((appid, game.into(), Instant::now()));
+        self.emit(Event::Changed);
+    }
+
+    pub fn recording_ended(&self) {
+        if self.state().recording.take().is_some() {
+            self.emit(Event::Changed);
+        }
+    }
+
+    /// Raises the warning of its cause. Only a cause that had none is notified.
+    pub fn raise(&self, warning: Warning) {
+        let new = self.state().warnings.raise(warning.clone());
+        if new {
+            log::warn!("warning: {}. {}", warning.title, warning.body);
+            self.emit(Event::Notify(warning));
+        }
+        self.emit(Event::Changed);
+    }
+
+    /// The cause `id` is gone.
+    pub fn clear(&self, id: &str) {
+        let was = self.state().warnings.clear(id);
+        if was {
+            log::info!("warning cleared: {id}");
+            self.emit(Event::Changed);
+        }
+    }
+
+    pub fn open(&self) {
+        self.emit(Event::Open);
+    }
+
+    pub fn quit(&self) {
+        self.state().quitting = true;
+        self.changed.notify_all();
+    }
+
+    pub fn quitting(&self) -> bool {
+        self.state().quitting
+    }
+
+    /// The recorder has written what it had and ended.
+    pub fn recorder_stopped(&self) {
+        self.state().stopped = true;
+        self.changed.notify_all();
+    }
+
+    /// Asks to quit and waits for the recorder to stop. False if it didn't in `timeout`.
+    pub fn quit_and_wait(&self, timeout: Duration) -> bool {
+        self.quit();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(self.state(), timeout, |s| !s.stopped)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.stopped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    fn warning(id: &str) -> Warning {
+        Warning::new(id, Section::Status, format!("{id} title"), "why")
+    }
+
+    fn watched() -> (Hub, Arc<Mutex<Vec<String>>>) {
+        let hub = Hub::default();
+        let notified = Arc::new(Mutex::new(vec![]));
+        let seen = notified.clone();
+        hub.observe(move |e| {
+            if let Event::Notify(w) = e {
+                seen.lock().unwrap().push(w.id);
+            }
+        });
+        (hub, notified)
+    }
+
+    fn ids(hub: &Hub) -> Vec<String> {
+        hub.status().warnings.into_iter().map(|w| w.id).collect()
+    }
+
+    #[test]
+    fn a_cause_raised_twice_notifies_once() {
+        let (hub, notified) = watched();
+        hub.raise(warning("disk"));
+        hub.raise(warning("disk"));
+        assert_eq!(*notified.lock().unwrap(), ["disk"]);
+        assert_eq!(ids(&hub), ["disk"]);
+    }
+
+    #[test]
+    fn a_cleared_and_raised_again_cause_notifies_again() {
+        let (hub, notified) = watched();
+        hub.raise(warning("disk"));
+        hub.clear("disk");
+        assert!(ids(&hub).is_empty());
+        hub.raise(warning("disk"));
+        assert_eq!(*notified.lock().unwrap(), ["disk", "disk"]);
+    }
+
+    #[test]
+    fn every_cause_has_its_own_warning_and_the_latest_text_wins() {
+        let (hub, notified) = watched();
+        hub.raise(warning("disk"));
+        hub.raise(warning("gpu"));
+        hub.raise(Warning::new("disk", Section::Buffer, "full", "now"));
+        assert_eq!(*notified.lock().unwrap(), ["disk", "gpu"]);
+        assert_eq!(ids(&hub), ["disk", "gpu"]);
+        assert_eq!(hub.status().warnings[0].title, "full");
+    }
+
+    #[test]
+    fn the_recording_is_in_the_status_until_it_ends() {
+        let (hub, _) = watched();
+        assert!(hub.status().recording.is_none());
+        hub.recording_started(7, "Portal 2");
+        let recording = hub.status().recording.unwrap();
+        assert_eq!((recording.appid, recording.game.as_str(), recording.seconds), (7, "Portal 2", 0));
+        hub.recording_ended();
+        assert!(hub.status().recording.is_none());
+    }
+
+    #[test]
+    fn the_command_line_gets_the_status_and_opens_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let endpoint = crate::ipc::Endpoint::Path(dir.path().join("nightcap.sock"));
+        #[cfg(windows)]
+        let endpoint = crate::ipc::Endpoint::Pipe(format!("nightcap-hub-{}", std::process::id()));
+        let server = Server::bind(&endpoint).unwrap();
+        let (hub, _) = watched();
+        let hub = Arc::new(hub);
+        hub.raise(warning("disk"));
+        let serving = hub.clone();
+        std::thread::spawn(move || serving.serve(&server));
+        let Reply::Status(status) = crate::ipc::send(&endpoint, Request::Status).unwrap() else { panic!() };
+        assert_eq!(status.warnings, [warning("disk")]);
+        assert_eq!(crate::ipc::send(&endpoint, Request::Open).unwrap(), Reply::Done);
+    }
+
+    #[test]
+    fn a_quit_is_answered_once_the_recorder_has_stopped() {
+        let hub = Arc::new(Hub::default());
+        assert!(!hub.quitting());
+        let waiting = hub.clone();
+        let quit = std::thread::spawn(move || waiting.quit_and_wait(Duration::from_secs(5)));
+        while !hub.quitting() {
+            std::thread::yield_now();
+        }
+        assert!(!quit.is_finished());
+        hub.recorder_stopped();
+        assert!(quit.join().unwrap());
+    }
+}
