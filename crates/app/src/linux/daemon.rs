@@ -1,5 +1,5 @@
-//! The main process: finds the Games Steam runs, takes their layers' connections, runs a worker per
-//! Recording and tells the hub what it does.
+//! The main process: finds the Games Steam runs, takes their layers' connections, runs a worker per Game
+//! window and tells the hub what it does.
 
 use std::collections::{BTreeSet, HashSet};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};

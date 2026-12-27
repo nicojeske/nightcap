@@ -1,6 +1,7 @@
-//! The worker: one process per Game window (ADR 0003). It takes the window's picture and the Tracks, and
-//! writes a Recording from the first frame that shows something until the main process closes its standard
-//! input, or the window has been gone for two minutes. A new size of the window starts a new Recording. On
+//! The worker: one process per Game window (ADR 0003), a new Recording per size. It takes the window's
+//! picture and the Tracks, and writes a Recording from the first frame that shows something until the main
+//! process closes its standard input, or the window has been gone for two minutes. A new size of the window
+//! ends it and starts the next in the same process. On
 //! that input the main process also says which processes are the Game's, a line of pids each time they
 //! change.
 
