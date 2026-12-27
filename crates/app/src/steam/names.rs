@@ -49,7 +49,8 @@ fn vdf_value(text: &str, key: &str) -> Option<String> {
 /// The appids and names of the shortcuts in a `shortcuts.vdf`; nothing for a file that isn't one.
 pub fn parse_shortcuts(data: &[u8]) -> Vec<(u32, String)> {
     let Some(root) = vdf::parse(data) else { return vec![] };
-    let Some(shortcuts) = root.iter().find_map(|(k, v)| k.eq_ignore_ascii_case("shortcuts").then(|| v.tree()).flatten())
+    let Some(shortcuts) =
+        root.iter().find_map(|(k, v)| k.eq_ignore_ascii_case("shortcuts").then(|| v.tree()).flatten())
     else {
         return vec![];
     };
@@ -111,7 +112,10 @@ mod tests {
 
     #[test]
     fn a_shortcut_without_a_stored_appid_gets_steams_one() {
-        assert_eq!(parse_shortcuts(&shortcuts())[1], (shortcut_appid("\"/games/old\"", "Older Entry"), "Older Entry".to_string()));
+        assert_eq!(
+            parse_shortcuts(&shortcuts())[1],
+            (shortcut_appid("\"/games/old\"", "Older Entry"), "Older Entry".to_string())
+        );
     }
 
     #[test]
@@ -137,11 +141,18 @@ mod tests {
         }
         fs::write(
             steam.join("steamapps/libraryfolders.vdf"),
-            format!("\"libraryfolders\"\n{{\n\"0\"\n{{\n\"path\" \"{}\"\n}}\n\"1\"\n{{\n\"path\" \"{}\"\n}}\n}}\n",
-                steam.display(), other.display()),
+            format!(
+                "\"libraryfolders\"\n{{\n\"0\"\n{{\n\"path\" \"{}\"\n}}\n\"1\"\n{{\n\"path\" \"{}\"\n}}\n}}\n",
+                steam.display(),
+                other.display()
+            ),
         )
         .unwrap();
-        fs::write(other.join("steamapps/appmanifest_42.acf"), "\"AppState\"\n{\n\"appid\" \"42\"\n\"name\" \"The Game: \\\"II\\\"\"\n}\n").unwrap();
+        fs::write(
+            other.join("steamapps/appmanifest_42.acf"),
+            "\"AppState\"\n{\n\"appid\" \"42\"\n\"name\" \"The Game: \\\"II\\\"\"\n}\n",
+        )
+        .unwrap();
         fs::write(steam.join("userdata/123/config/shortcuts.vdf"), shortcuts()).unwrap();
         assert_eq!(game_name(&steam, 42).as_deref(), Some("The Game: \"II\""));
         assert_eq!(game_name(&steam, -1_975_771_390_i32 as u32).as_deref(), Some("My Game"));

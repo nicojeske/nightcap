@@ -46,7 +46,12 @@ pub fn folder_name(appid: u32, start: OffsetDateTime) -> String {
     let t = start.to_offset(UtcOffset::UTC);
     format!(
         "bg_{appid}_{:04}{:02}{:02}_{:02}{:02}{:02}",
-        t.year(), u8::from(t.month()), t.day(), t.hour(), t.minute(), t.second()
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
     )
 }
 

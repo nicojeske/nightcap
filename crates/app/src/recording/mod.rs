@@ -5,3 +5,4 @@ pub mod info;
 pub mod mpd;
 #[cfg(test)]
 mod test_contract;
+pub mod writer;

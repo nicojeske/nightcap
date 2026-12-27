@@ -60,7 +60,10 @@ impl Manifest {
                     s,
                     " maxWidth=\"{w}\" maxHeight=\"{h}\">\n            <Representation id=\"0\" mimeType=\"video/mp4\" \
                      codecs=\"{}\" bandwidth=\"{}\" width=\"{w}\" height=\"{h}\">",
-                    v.codecs, v.bandwidth, w = v.width, h = v.height
+                    v.codecs,
+                    v.bandwidth,
+                    w = v.width,
+                    h = v.height
                 );
             } else {
                 let _ = writeln!(
@@ -111,8 +114,10 @@ mod tests {
         let one = &mpd[mpd.find("<AdaptationSet id=\"1\"").unwrap()..];
         let one = &one[..one.find("</AdaptationSet>").unwrap() + "</AdaptationSet>".len()];
         let rest: String = (2..6)
-            .map(|k| one.replace("AdaptationSet id=\"1\"", &format!("AdaptationSet id=\"{k}\""))
-                .replace("Representation id=\"1\"", &format!("Representation id=\"{k}\"")))
+            .map(|k| {
+                one.replace("AdaptationSet id=\"1\"", &format!("AdaptationSet id=\"{k}\""))
+                    .replace("Representation id=\"1\"", &format!("Representation id=\"{k}\""))
+            })
             .collect();
         let comment = mpd.find("<!--").unwrap();
         let after = mpd[comment..].find("-->").unwrap() + comment + 3;
@@ -123,7 +128,12 @@ mod tests {
         Manifest {
             start_number: 1,
             duration_ms: 5500,
-            video: VideoRepresentation { codecs: "hev1.1.6.L123.B0".into(), bandwidth: 6_220_800, width: 1920, height: 1080 },
+            video: VideoRepresentation {
+                codecs: "hev1.1.6.L123.B0".into(),
+                bandwidth: 6_220_800,
+                width: 1920,
+                height: 1080,
+            },
         }
     }
 
