@@ -189,7 +189,7 @@ def run_linux(r: Run) -> Evidence:
             runtime=True, stderr=logfile("game.log"),
         )  # fmt: skip
         with _salvage(rec, logs / "recorder"):
-            rec.wait_recording(30)
+            rec.wait_recording()
             sampler.mark("game_start")
             for during in hooks("during", "linux"):
                 during(r)

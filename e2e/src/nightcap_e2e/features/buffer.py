@@ -8,6 +8,7 @@ and at the end with what it had before. They are Nightcap's: with the stand-in a
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import time
@@ -55,12 +56,13 @@ class Linux:
         self.r.recorder.start(self.s, log, env=env)
         self.r.recorder.wait_ready()
 
+    @contextlib.contextmanager
     def game(self, appid: int, seconds: int, noise: bool = False):
         args = ("--size", "2560x1440", "--fps", "120", "--no-audio", "--duration", str(seconds))
         with open(self.r.dir / f"logs/buffer-{appid}.log", "a") as log:
-            return self.s.steam_launch(
-                appid, self.r.app, *args, *(("--noise",) if noise else ()), runtime=True, stderr=log
-            )
+            cmd = (self.r.app, *args, *(("--noise",) if noise else ()))
+            with again.running_game(self.s, appid, *cmd, runtime=True, stderr=log) as game:
+                yield game
 
     def done(self, game, seconds: int) -> None:
         rc = game.wait(seconds + 120)
@@ -119,9 +121,10 @@ class Windows:
         self.r.recorder.start(self.vm, env=env)
         self.r.recorder.wait_ready()
 
+    @contextlib.contextmanager
     def game(self, appid: int, seconds: int, noise: bool = False):
         line = f'"{self.r.app}" --size 1280x720 --fps 30 --duration {seconds}{" --noise" if noise else ""}'
-        return self.vm.steam_launch(appid, line, elevated=False)
+        yield self.vm.steam_launch(appid, line, elevated=False)
 
     def done(self, game, seconds: int) -> None:
         res = game.wait(seconds + 300)
@@ -171,26 +174,26 @@ def _wait_idle(r, timeout: float = 120) -> None:
 def _record(side, appid: int, seconds: int, noise: bool = False, during=None, warnings=None) -> None:
     """A Game run that is recorded; `warnings` collects what the status warns of meanwhile."""
     r = side.r
-    game = side.game(appid, seconds, noise)
-    r.recorder.wait_recording(60)
-    if during:
-        during()
-    if warnings is not None:
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline and r.recorder.status().get("recording"):
-            warnings.update(_titles(r))
-            time.sleep(1)
-    side.done(game, seconds)
+    with side.game(appid, seconds, noise) as game:
+        r.recorder.wait_recording()
+        if during:
+            during()
+        if warnings is not None:
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline and r.recorder.status().get("recording"):
+                warnings.update(_titles(r))
+                time.sleep(1)
+        side.done(game, seconds)
     _wait_idle(r)
 
 
 def _refused(side, appid: int, seconds: int = 10) -> dict:
     """A Game run that isn't recorded: what the status said while it ran."""
     r = side.r
-    game = side.game(appid, seconds)
-    time.sleep(seconds - 3)
-    status = r.recorder.status()
-    side.done(game, seconds)
+    with side.game(appid, seconds) as game:
+        time.sleep(seconds - 3)
+        status = r.recorder.status()
+        side.done(game, seconds)
     return {"recording": status.get("recording"), "warnings": [w["title"] for w in status.get("warnings", [])]}
 
 

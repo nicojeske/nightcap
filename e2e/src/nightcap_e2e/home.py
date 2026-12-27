@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,12 @@ FAKE_GAME32 = FakeGame(4000002, "Nightcap Fake Game 32", "NightcapFakeGame32")
 # A disk of its own that is nearly full: just over Nightcap's floor of 10 GB free (features/buffer.py).
 # Only what is written to it takes memory.
 SMALL_DISK = ("smalldisk", 10_000_000_000 + 30_000_000)
+
+
+def cargo_target() -> Path:
+    """Where this checkout's cargo builds write: CARGO_TARGET_DIR if set (relative to the repo, where the
+    builds run), else <repo>/target."""
+    return E2E_DIR.parent / (os.environ.get("CARGO_TARGET_DIR") or "target")
 
 
 def reaper(cache: Path) -> Path:
