@@ -83,7 +83,8 @@ fn dirs(var: &impl Fn(&str) -> Option<PathBuf>) -> Result<Dirs> {
     Ok(Dirs { data, config, steam: None })
 }
 
-#[cfg(test)]
+// the folders under test are the XDG ones
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::collections::HashMap;
@@ -93,7 +94,6 @@ mod tests {
         move |k| map.get(k).cloned()
     }
 
-    #[cfg(unix)]
     #[test]
     fn linux_defaults_follow_xdg() {
         let p = Paths::new(env(&[("HOME", "/home/a")]), "{}").unwrap();
@@ -105,7 +105,6 @@ mod tests {
         assert_eq!(p.pointer, PathBuf::from("/c/nightcap/root"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_setting_names_the_root_and_the_environment_wins() {
         let settings = r#"{"root": "/mnt/big", "steam_root": "/s"}"#;
