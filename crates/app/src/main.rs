@@ -62,6 +62,8 @@ fn main() -> ExitCode {
     if log::set_logger(Box::leak(Box::new(Log(std::time::Instant::now())))).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
+    // FFmpeg's own chatter (every segment it opens) has no place in Nightcap's log
+    ffmpeg_next::log::set_level(ffmpeg_next::log::Level::Warning);
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
