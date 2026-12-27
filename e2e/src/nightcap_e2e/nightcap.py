@@ -332,7 +332,8 @@ class WindowsNightcap:
 
     def skip(self) -> str:
         """`nightcap skip`: the tray's "Don't record <Game>"."""
-        return self.vm.ps(f"& '{self.exe}' skip", check=False).stdout.strip()
+        # piped, as in status()
+        return self.vm.ps(f"& '{self.exe}' skip | Out-String", check=False).stdout.strip()
 
     def _wait(self, what: str, done, timeout: float) -> None:
         deadline = time.monotonic() + timeout
