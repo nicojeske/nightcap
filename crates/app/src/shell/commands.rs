@@ -9,13 +9,15 @@ use tauri_plugin_dialog::DialogExt as _;
 use tauri_plugin_opener::OpenerExt as _;
 
 use super::{Shell, View};
+use crate::autostart;
 use crate::buffer::{self, Buffer};
-use crate::config::{AudioSettings, BufferPrefs, VideoPrefs};
+use crate::config::{AudioSettings, BufferPrefs, Paths, VideoPrefs};
 use crate::devices::{self, Devices};
 use crate::games;
 use crate::hotkey::Hotkey;
 use crate::ipc::Status;
 use crate::markers::key;
+use crate::removal::Footage;
 use crate::settings;
 use crate::video_info::{self, VideoInfo};
 
@@ -40,7 +42,10 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + '
         buffer_preview,
         set_buffer_limits,
         pick_folder,
-        change_root
+        change_root,
+        about,
+        set_autostart,
+        remove_nightcap
     ]
 }
 
@@ -62,6 +67,56 @@ fn state(shell: State<Shell>) -> Window {
     Window { status: shell.hub.status(), version: env!("CARGO_PKG_VERSION") }
 }
 
+/// What the About & updates section shows.
+#[derive(Serialize)]
+struct About {
+    autostart: bool,
+    /// Nightcap removes itself here: on Linux. Windows has its uninstaller.
+    removable: bool,
+    /// Bytes of all the footage.
+    footage: u64,
+}
+
+#[tauri::command]
+async fn about(app: AppHandle) -> Result<About, String> {
+    with_paths(app, |paths, shell| {
+        let autostart = settings::load_autostart(&shell.files.settings)?;
+        Ok(About { autostart, removable: cfg!(target_os = "linux"), footage: Footage::of(paths).bytes() })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_autostart(app: AppHandle, on: bool) -> Result<(), String> {
+    with_paths(app, move |paths, shell| {
+        settings::save_autostart(&shell.files.settings, on)?;
+        autostart::apply(&paths.config_home, on)
+    })
+    .await
+}
+
+/// Linux: finishes the Recording, removes Nightcap from the desktop and quits.
+#[tauri::command]
+fn remove_nightcap(shell: State<Shell>, delete_footage: bool) {
+    shell.hub.request_removal(delete_footage);
+}
+
+/// Runs `work` with where Nightcap's files are, off the window's thread.
+async fn with_paths<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&Paths, &Shell) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let paths = Paths::load().map_err(|e| format!("{e:#}"))?;
+        work(&paths, &app.state::<Shell>()).map_err(|e| {
+            log::error!("{e:#}");
+            format!("{e:#}")
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Where this new window should start.
 #[tauri::command]
 fn take_view(shell: State<Shell>) -> Option<View> {
@@ -72,9 +127,10 @@ fn take_view(shell: State<Shell>) -> Option<View> {
 async fn video(shell: State<'_, Shell>) -> Result<VideoInfo, String> {
     let prefs = settings::load_video(&shell.files.settings).map_err(|e| format!("{e:#}"))?;
     let (root, recording) = (the_buffer(&shell)?.root(), shell.hub.status().recording);
+    let av1 = shell.hub.status().probe.is_some_and(|p| p.av1);
     tauri::async_runtime::spawn_blocking(move || {
         let window = recording.and_then(|r| video_info::recorded_size(&root, r.appid));
-        VideoInfo::new(prefs, video_info::av1_opens(), window)
+        VideoInfo::new(prefs, av1, window)
     })
     .await
     .map_err(|e| e.to_string())

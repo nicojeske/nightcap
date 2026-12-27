@@ -12,7 +12,8 @@ use ffmpeg_next::ffi;
 
 use super::protocol::{Msg, SLOTS};
 use crate::colour::{self, Source};
-use crate::encode::{VideoEncoder, VideoSettings};
+use crate::encode::{self, Codec, VideoEncoder, VideoSettings};
+use crate::probe::Probe;
 
 type EglDisplay = *mut c_void;
 type EglDevice = *mut c_void;
@@ -257,16 +258,35 @@ fn program(gl: &Gl, main: &str) -> Result<Program> {
     }
 }
 
-/// Whether `av1_nvenc` opens on the first NVIDIA GPU. Leaves the process: see `worker::run`.
-pub fn probe_av1() -> ! {
-    let opened = open_av1().map_err(|e| log::info!("no AV1 here: {e:#}")).is_ok();
-    // SAFETY: nothing to flush but the log, which isn't buffered
-    unsafe { libc::_exit(i32::from(!opened)) }
+/// What the first NVIDIA GPU encodes. A few frames go through each of NVENC's encoders.
+pub fn probe() -> Probe {
+    let gpu = gpu_name().map_err(|e| log::info!("no NVIDIA GPU: {e:#}")).ok();
+    let encodes = |codec, name| try_codec(codec).map_err(|e| log::info!("no {name} here: {e:#}")).is_ok();
+    Probe { gpu, hevc: encodes(Codec::Hevc, "HEVC"), av1: encodes(Codec::Av1, "AV1") }
 }
 
-fn open_av1() -> Result<()> {
+functions!(CudaDevices {
+    init: c"cuInit" fn(u32) -> i32;
+    device: c"cuDeviceGet" fn(*mut i32, i32) -> i32;
+    name: c"cuDeviceGetName" fn(*mut c_char, i32, i32) -> i32;
+});
+
+/// The name of the GPU that FFmpeg's CUDA device is on: the first one.
+fn gpu_name() -> Result<String> {
+    let cuda = CudaDevices::load(library(c"libcuda.so.1")?)?;
+    let (mut device, mut name) = (0, [0 as c_char; 256]);
+    // SAFETY: out parameters; the name is NUL-terminated within its length
+    unsafe {
+        cu((cuda.init)(0), "to start")?;
+        cu((cuda.device)(&mut device, 0), "to find a GPU")?;
+        cu((cuda.name)(name.as_mut_ptr(), name.len() as i32, device), "to name the GPU")?;
+        Ok(CStr::from_ptr(name.as_ptr()).to_string_lossy().into_owned())
+    }
+}
+
+fn try_codec(codec: Codec) -> Result<()> {
     ffmpeg::init()?;
-    let (mut device, settings) = (null_mut(), VideoSettings::probe());
+    let (mut device, settings) = (null_mut(), VideoSettings::probe(codec));
     // SAFETY: FFmpeg fills in the device and the frames, which live until the process ends
     unsafe {
         let kind = ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA;
@@ -285,9 +305,15 @@ fn open_av1() -> Result<()> {
         if ffi::av_hwframe_ctx_init(frames) < 0 {
             bail!("can't make CUDA frames");
         }
-        VideoEncoder::open_nvenc(settings, ffmpeg::format::Pixel::CUDA, frames)?;
+        let mut encoder = VideoEncoder::open_nvenc(settings, ffmpeg::format::Pixel::CUDA, frames)?;
+        encode::encode_a_few(&mut encoder, || {
+            let mut frame = ffmpeg::frame::Video::empty();
+            if ffi::av_hwframe_get_buffer(frames, frame.as_mut_ptr(), 0) < 0 {
+                bail!("no free CUDA frame");
+            }
+            Ok(frame)
+        })
     }
-    Ok(())
 }
 
 /// A GL context on the game's GPU and FFmpeg's CUDA device on it.

@@ -2,14 +2,39 @@
 
 use std::path::PathBuf;
 
+use anyhow::Context as _;
+use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, RRF_RT_REG_DWORD,
-    RRF_RT_REG_SZ, RegCloseKey, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW,
+    HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, REG_SZ, RRF_RT_REG_DWORD,
+    RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW,
+    RegSetKeyValueW,
 };
 use windows::core::{PCWSTR, w};
 
 const STEAM: PCWSTR = w!(r"Software\Valve\Steam");
 const ACTIVE_PROCESS: PCWSTR = w!(r"Software\Valve\Steam\ActiveProcess");
+
+const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+/// The value's name is the installer's product name: its uninstaller deletes that value.
+const RUN_VALUE: PCWSTR = w!("Nightcap");
+
+/// Makes `command` run at every login of this user, or with None no longer.
+pub fn set_run(command: Option<&str>) -> anyhow::Result<()> {
+    let result = match command {
+        Some(command) => {
+            let text: Vec<u16> = command.encode_utf16().chain([0]).collect();
+            let bytes = size_of_val(text.as_slice()) as u32;
+            // SAFETY: the NUL-terminated text and its size in bytes
+            unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, RUN_VALUE, REG_SZ.0, Some(text.as_ptr().cast()), bytes) }
+        }
+        // SAFETY: constant names
+        None => unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, RUN_VALUE) },
+    };
+    if command.is_none() && result == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    result.ok().context("writing the Run key")
+}
 
 /// The appid of the Game Steam says is running; 0: none.
 pub fn running_appid() -> u32 {

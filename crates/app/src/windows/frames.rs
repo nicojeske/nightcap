@@ -4,9 +4,12 @@
 use anyhow::{Context as _, Result};
 use ffmpeg_next as ffmpeg;
 
-use super::capture::{Latest, WindowCapture};
+use super::capture::{Latest, WindowCapture, d3d_device};
 use super::convert::Converter;
-use crate::encode::{self, VideoEncoder, VideoSettings};
+use crate::encode::{self, Codec, VideoEncoder, VideoSettings};
+use crate::probe::Probe;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::core::Interface as _;
 
 fn converter(capture: &WindowCapture, settings: VideoSettings) -> Result<Converter> {
     let size = (settings.width, settings.height);
@@ -14,9 +17,30 @@ fn converter(capture: &WindowCapture, settings: VideoSettings) -> Result<Convert
 }
 
 #[cfg(not(feature = "e2e-cpu-encoder"))]
-pub use nvenc::{Frames, probe_av1};
+pub use nvenc::Frames;
+#[cfg(not(feature = "e2e-cpu-encoder"))]
+use nvenc::try_codec;
 #[cfg(feature = "e2e-cpu-encoder")]
-pub use x264::{Frames, probe_av1};
+pub use x264::Frames;
+#[cfg(feature = "e2e-cpu-encoder")]
+use x264::try_codec;
+
+/// The graphics adapter and what it encodes: a few frames go through each encoder.
+pub fn probe() -> Probe {
+    let gpu = adapter_name().map_err(|e| log::info!("no graphics adapter: {e:#}")).ok();
+    let encodes = |codec, name| try_codec(codec).map_err(|e| log::info!("no {name} here: {e:#}")).is_ok();
+    Probe { gpu, hevc: encodes(Codec::Hevc, "HEVC"), av1: encodes(Codec::Av1, "AV1") }
+}
+
+/// Of the adapter the capture's device is on.
+fn adapter_name() -> Result<String> {
+    let (device, _) = d3d_device()?;
+    // SAFETY: a live device; the adapter describes itself into the returned value
+    let description = unsafe { device.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()? };
+    let name = description.Description;
+    let length = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    Ok(String::from_utf16_lossy(&name[..length]))
+}
 
 #[cfg(not(feature = "e2e-cpu-encoder"))]
 mod nvenc {
@@ -25,9 +49,7 @@ mod nvenc {
     use anyhow::bail;
     use ffmpeg::ffi;
     use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, ID3D11Device, ID3D11Texture2D};
-    use windows::core::Interface;
 
-    use super::super::capture::d3d_device;
     use super::*;
 
     /// `AVD3D11VADeviceContext` of `libavutil/hwcontext_d3d11va.h`, which the bindings leave out.
@@ -46,14 +68,22 @@ mod nvenc {
         texture_infos: *mut c_void,
     }
 
-    /// Ok if `av1_nvenc` opens on the graphics device.
-    pub fn probe_av1() -> Result<()> {
+    /// Ok if `codec`'s NVENC encoder on the graphics device takes frames and gives packets.
+    pub fn try_codec(codec: Codec) -> Result<()> {
+        ffmpeg::init()?;
         let (device, _) = d3d_device()?;
-        let settings = VideoSettings::probe();
+        let settings = VideoSettings::probe(codec);
         let pool = Pool::new(&device, settings)?;
         // SAFETY: the frames context was just initialised and lives as long as `pool`
-        unsafe { VideoEncoder::open_nvenc(settings, ffmpeg::format::Pixel::D3D11, pool.frames) }?;
-        Ok(())
+        let mut encoder = unsafe { VideoEncoder::open_nvenc(settings, ffmpeg::format::Pixel::D3D11, pool.frames) }?;
+        encode::encode_a_few(&mut encoder, || {
+            let mut frame = ffmpeg::frame::Video::empty();
+            // SAFETY: an empty frame to fill from the pool
+            if unsafe { ffi::av_hwframe_get_buffer(pool.frames, frame.as_mut_ptr(), 0) } < 0 {
+                bail!("no free Direct3D 11 frame");
+            }
+            Ok(frame)
+        })
     }
 
     /// FFmpeg's pool of NV12 textures on a Direct3D 11 device.
@@ -150,9 +180,14 @@ mod x264 {
 
     use super::*;
 
-    /// The CPU build has no AV1 to offer.
-    pub fn probe_av1() -> Result<()> {
-        anyhow::bail!("no NVENC in this build")
+    /// libx264 stands in for NVENC's HEVC; the CPU build has no AV1 to offer.
+    pub fn try_codec(codec: Codec) -> Result<()> {
+        anyhow::ensure!(codec == Codec::Hevc, "no NVENC in this build");
+        let settings = VideoSettings::probe(codec);
+        let mut encoder = VideoEncoder::open_software("libx264", settings, ffmpeg::format::Pixel::NV12)?;
+        encode::encode_a_few(&mut encoder, || {
+            Ok(ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, settings.width, settings.height))
+        })
     }
 
     /// The converted picture read back into memory.

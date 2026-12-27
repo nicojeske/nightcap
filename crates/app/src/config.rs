@@ -122,6 +122,8 @@ pub struct Paths {
     pub steam_root: Option<PathBuf>,
     /// The user's data folder (`$XDG_DATA_HOME`), where the Vulkan loader looks for layers.
     pub data_home: PathBuf,
+    /// The user's config folder (`$XDG_CONFIG_HOME`), where the desktop looks for autostart entries.
+    pub config_home: PathBuf,
     /// The file that says where the root is (docs/format.md).
     pub pointer: PathBuf,
     /// The settings file.
@@ -142,7 +144,17 @@ impl Paths {
         let steam_root = var("NIGHTCAP_STEAM_ROOT").or(settings.steam_root).or(base.steam);
         let pointer = base.config.join("root");
         let settings = base.config.join("settings.json");
-        Ok(Paths { root, default_root, move_from, steam_root, data_home: base.data_home, pointer, settings })
+        let config_home = base.config.parent().context("the config folder has no parent")?.to_path_buf();
+        Ok(Paths {
+            root,
+            default_root,
+            move_from,
+            steam_root,
+            data_home: base.data_home,
+            config_home,
+            pointer,
+            settings,
+        })
     }
 
     /// From this process's environment and settings file.
@@ -218,7 +230,7 @@ mod tests {
             Paths::new(env(&[("HOME", "/home/a"), ("XDG_DATA_HOME", "/d"), ("XDG_CONFIG_HOME", "/c")]), "{}").unwrap();
         assert_eq!(p.root, PathBuf::from("/d/nightcap"));
         assert_eq!(p.pointer, PathBuf::from("/c/nightcap/root"));
-        assert_eq!(p.data_home, PathBuf::from("/d"));
+        assert_eq!((p.data_home, p.config_home), (PathBuf::from("/d"), PathBuf::from("/c")));
     }
 
     #[test]

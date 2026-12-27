@@ -2,6 +2,7 @@
 //! what only one platform does is in its own module.
 
 pub mod audio;
+pub mod autostart;
 pub mod buffer;
 pub mod colour;
 pub mod config;
@@ -18,8 +19,10 @@ pub mod linux;
 pub mod logfile;
 pub mod markers;
 pub mod power;
+pub mod probe;
 pub mod process_tracks;
 pub mod recording;
+pub mod removal;
 pub mod report;
 pub mod settings;
 pub mod shell;

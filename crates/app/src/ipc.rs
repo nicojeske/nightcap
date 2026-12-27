@@ -9,6 +9,7 @@ use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{ListenerOptions, Name, Stream};
 use serde::{Deserialize, Serialize};
 
+use crate::probe::Probe;
 use crate::warnings::Warning;
 
 /// Where the main process listens.
@@ -77,6 +78,9 @@ pub struct Status {
     pub recording: Option<Recording>,
     /// What keeps Nightcap from recording or from keeping what is set.
     pub warnings: Vec<Warning>,
+    /// What this PC records with; None until the probe at start has answered.
+    #[serde(default)]
+    pub probe: Option<Probe>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -161,6 +165,7 @@ mod tests {
             game: Some(Game { appid: 7, name: "A".into() }),
             recording: Some(Recording { appid: 7, game: "A \"Game\"\n".into(), seconds: 3 }),
             warnings: vec![],
+            probe: Some(Probe { gpu: Some("RTX 4080".into()), hevc: true, av1: false }),
         };
         let reply = status.clone();
         std::thread::spawn(move || {

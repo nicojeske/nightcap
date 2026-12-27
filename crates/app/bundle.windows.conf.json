@@ -12,7 +12,9 @@
       "nsis": {
         "installMode": "currentUser",
         "startMenuFolder": "Nightcap",
-        "installerIcon": "icons/icon.ico"
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "windows/hooks.nsh",
+        "customLanguageFiles": { "English": "windows/English.nsh" }
       }
     }
   }

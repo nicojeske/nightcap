@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type BufferInfo, type SectionId, type State, type View } from "./api";
 import { useBuffer } from "./useBuffer";
 import { dotted, SECTIONS } from "./model";
+import { About } from "./sections/About";
 import { AudioTracks } from "./sections/AudioTracks";
 import { Buffer } from "./sections/Buffer";
 import { Games } from "./sections/Games";
@@ -43,7 +44,9 @@ export function App() {
           <button className="link" onClick={api.openLog}>
             Open log
           </button>
-          <span className="muted">Nightcap {state.version}</span>
+          <button className="link muted" onClick={() => go("about")}>
+            Nightcap {state.version}
+          </button>
         </div>
       </nav>
       <main>{section(view, state, go, buffer)}</main>
@@ -65,6 +68,8 @@ function section(view: View, state: State, go: (section: SectionId) => void, buf
       return <MarkerHotkey />;
     case "buffer":
       return <Buffer info={buffer} />;
+    case "about":
+      return <About version={state.version} />;
     default:
       return (
         <>
