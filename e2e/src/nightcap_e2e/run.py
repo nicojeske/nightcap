@@ -9,9 +9,9 @@ the Recording, pull Nightcap's root back and judge it (`checks.py`). Each run wr
 footage (`root/`), the logs and the analysis. Only the newest runs are kept (20 by default). Exits 1 if any
 check fails, 2 if the run couldn't start (another run holds the lock, bad arguments).
 
-Today the recorder is the stand-in (`nightcap-standin`); Nightcap replaces it once it exists (see
-e2e/README.md, "Adding a recorder"). `--break drop-track:voice` or `--break drop-frames` breaks the stand-in on
-purpose, to see the checks catch it.
+The recorder is Nightcap on Linux and the stand-in (`nightcap-standin`) on Windows, where Nightcap doesn't
+exist yet (e2e/README.md, "Adding a recorder"); `--recorder standin` picks the stand-in on Linux too.
+`--break drop-track:voice` or `--break drop-frames` breaks the stand-in on purpose, to see the checks catch it.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import checks, fakeapp, metrics, standin
+from . import checks, fakeapp, metrics, nightcap, standin
 from .checks import EXPECT, Evidence, Result
 from .home import FAKE_GAME
 from .session import ROOT, Session
@@ -109,13 +109,27 @@ def prune(keep: int) -> None:
         shutil.rmtree(d, ignore_errors=True)
 
 
+def recorder_name(platform: str, asked: str | None, breaks: str | None) -> str:
+    """Which recorder a platform's run tests."""
+    name = asked or ("nightcap" if platform == "linux" and not breaks else "standin")
+    if name == "nightcap" and platform != "linux":
+        raise ValueError(f"Nightcap for {platform} doesn't exist yet")
+    if name == "nightcap" and breaks:
+        raise ValueError("--break breaks the stand-in, not Nightcap")
+    return name
+
+
 # --- Linux ------------------------------------------------------------------------------------------
 
 
 def run_linux(r: Run) -> Evidence:
     a = r.args
-    rec = standin.LinuxStandin(CACHE, fps=EXPECT["linux"].fps, breaks=a.breaks or "", expect_seconds=a.duration)
+    if recorder_name("linux", a.recorder, a.breaks) == "nightcap":
+        rec = nightcap.LinuxNightcap(CACHE)
+    else:
+        rec = standin.LinuxStandin(CACHE, fps=EXPECT["linux"].fps, breaks=a.breaks or "", expect_seconds=a.duration)
     r.recorder = rec
+    r.notes["tracks"] = sorted(rec.tracks)
     log("linux: building fakeapp and the recorder")
     exe = fakeapp.build()
     rec.provision()
@@ -367,6 +381,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("platform", choices=["linux", "windows", "all"])
     p.add_argument("--duration", type=int, default=60, help="seconds the fake game runs (default 60)")
     p.add_argument("--fast", action="store_true", help="Windows: copy the bare binary instead of installing")
+    p.add_argument("--recorder", choices=["nightcap", "standin"], help="default: nightcap on Linux")
     p.add_argument("--break", dest="breaks", metavar="B",
                    help="break the stand-in on purpose: drop-track:<game|mic|voice|other> and/or drop-frames")  # fmt: skip
     p.add_argument("--soak", action="store_true", help="Linux: a 2 h run (unless --duration) checking RSS growth")
@@ -379,6 +394,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.duration < 15:
         p.error("--duration: at least 15 s")
     platforms = ["linux", "windows"] if args.platform == "all" else [args.platform]
+    try:
+        recorders = {plat: recorder_name(plat, args.recorder, args.breaks) for plat in platforms}
+    except ValueError as e:
+        p.error(str(e))
     load_features()
 
     try:
@@ -396,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
         dir.mkdir(parents=True)
         log(f"run {dir}")
         report = {"started": started.isoformat(timespec="seconds"), "argv": sys.argv[1:] if argv is None else argv,
-                  "recorder": "standin", "platforms": {}}  # fmt: skip
+                  "recorders": recorders, "platforms": {}}  # fmt: skip
         for plat in platforms:
             report["platforms"][plat] = run_platform(plat, dir / plat, args)
         report["finished"] = datetime.now(UTC).isoformat(timespec="seconds")
