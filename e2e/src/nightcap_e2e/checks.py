@@ -6,9 +6,10 @@ Result: `pass`, `fail` (the run fails), `warn` (reported, doesn't fail) or `skip
 
 **Adding a feature check** (a PRD build issue does this): write a function taking the run's `Evidence` and
 returning a `Result`, register it with `@check("area.name")`, and if the feature needs something done during
-the run, give the check `prepare` (before the recorder starts: e.g. write files into the fake Steam) and/or
-`during` (while the game runs and the recorder records: e.g. call `nightcap marker` at a known frame) hooks.
-Both get the live `Run` (see run.py) and may stash what they need on `run.notes`. Put feature checks in
+the run, give the check `prepare` (before the recorder starts: e.g. write files into the fake Steam),
+`during` (while the game runs and the recorder records: e.g. call `nightcap marker` at a known frame) and/or
+`after` (the Recording is finished, the recorder still runs: e.g. launch another Game) hooks. They only run
+on the check's platforms and get the live `Run` (see run.py) and may stash what they need on `run.notes`. Put feature checks in
 their own module under `nightcap_e2e/features/`; run.py imports every module there. See e2e/README.md.
 """
 
@@ -68,19 +69,20 @@ class Check:
     judge: Callable[[Evidence], Result]
     platforms: tuple[str, ...] = ("linux", "windows")
     # Optional hooks into the run, for feature checks: prepare(run) before the recorder starts,
-    # during(run) while the game runs and is being recorded
+    # during(run) while the game runs and is being recorded, after(run) once that Recording is finished
     prepare: Callable | None = None
     during: Callable | None = None
+    after: Callable | None = None
 
 
 CHECKS: list[Check] = []
 
 
-def check(name: str, platforms: tuple[str, ...] = ("linux", "windows"), prepare=None, during=None):
+def check(name: str, platforms: tuple[str, ...] = ("linux", "windows"), prepare=None, during=None, after=None):
     def register(fn: Callable[[Evidence], Result]) -> Callable[[Evidence], Result]:
         if any(c.name == name for c in CHECKS):
             raise ValueError(f"check {name!r} registered twice")
-        CHECKS.append(Check(name, fn, platforms, prepare, during))
+        CHECKS.append(Check(name, fn, platforms, prepare, during, after))
         return fn
 
     return register
