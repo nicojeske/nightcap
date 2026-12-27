@@ -1,6 +1,7 @@
 """The VM runner's pure parts, without a VM."""
 
 import base64
+import io
 import re
 import shutil
 
@@ -56,6 +57,38 @@ def test_start_gives_an_image_without_a_recorded_machine_type_the_one_it_was_bui
     if golden_json:
         (tmp_path / "golden.json").write_text(golden_json)
     assert machine_of(qemu_command(monkeypatch, V.VM(tmp_path))) == "pc-q35-11.1,accel=kvm"
+
+
+class FakeGuest:
+    """The ssh process of `sync_clock`: it asks for the time and takes it."""
+
+    def __init__(self, cmd, **kw):
+        FakeGuest.script = base64.b64decode(re.search(r"FromBase64String\('([^']+)'\)", cmd[-1])[1]).decode()
+        self.stdout = io.StringIO("NC_READY\n")
+        self.stdin, self.stderr = io.StringIO(), io.StringIO()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def wait(self, timeout):
+        return 0
+
+    def kill(self):
+        pass
+
+
+def test_nothing_in_the_guest_may_set_the_clock_back_to_snapshot_time(monkeypatch, tmp_path):
+    monkeypatch.setattr(V.subprocess, "Popen", FakeGuest)
+    V.VM(tmp_path).sync_clock()
+    script = FakeGuest.script
+    # Windows Time is stopped at snapshot time, but a trigger starts it minutes after the resume: only a
+    # disabled service stays off. Before the host sends its time, which the call must not delay.
+    disable = script.index("Set-Service w32time -StartupType Disabled")
+    stop = script.index("Stop-Service w32time -Force")
+    assert disable < stop < script.index("NC_READY") < script.index("Set-Date")
 
 
 # `qemu-system-x86_64 -machine help` of QEMU 11.2, shortened

@@ -38,6 +38,11 @@ def test_clock_is_the_hosts(vm):
     assert abs((guest.replace(tzinfo=UTC) - datetime.now(UTC)).total_seconds()) < 5
 
 
+def test_nothing_starts_windows_time_later(vm):
+    # a trigger would start it minutes after the resume, and it would set the clock back
+    assert vm.ps("(Get-Service w32time).StartType").stdout.strip() == "Disabled"
+
+
 def test_console_runs_in_session_1_elevated(vm):
     r = vm.console('powershell -NoProfile -c "(Get-Process -Id $PID).SessionId; whoami /groups" & exit /b 7')
     assert r.rc == 7
