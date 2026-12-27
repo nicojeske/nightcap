@@ -35,7 +35,7 @@ pub fn save_audio(path: &Path, audio: &AudioSettings) -> Result<()> {
     };
     let dir = path.parent().context("the settings file has no folder")?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    write_atomically(path, &format!("{}\n", serde_json::to_string_pretty(&settings)?))
+    write_atomically(path, format!("{}\n", serde_json::to_string_pretty(&settings)?))
 }
 
 #[cfg(test)]

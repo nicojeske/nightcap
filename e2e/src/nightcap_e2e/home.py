@@ -31,6 +31,7 @@ class FakeGame:
 
 
 FAKE_GAME = FakeGame(4000001, "Nightcap Fake Game", "NightcapFakeGame")
+FAKE_GAME32 = FakeGame(4000002, "Nightcap Fake Game 32", "NightcapFakeGame32")
 
 
 def reaper(cache: Path) -> Path:

@@ -11,6 +11,10 @@ publish = false
 name = "nightcap_layer"
 crate-type = ["cdylib"]
 
+[features]
+# A layer that says it speaks an older protocol than Nightcap, for e2e
+test-old-protocol = []
+
 [target.'cfg(target_os = "linux")'.dependencies]
 vulkanalia-sys = { version = "0.35", default-features = false }
 libc = { version = "0.2", default-features = false }

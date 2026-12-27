@@ -71,7 +71,7 @@ impl Writer {
             }
         };
         let info = Info::new(new.version, new.appid, new.game, start);
-        write_atomically(&folder.join("nightcap.json"), &info.to_json())?;
+        write_atomically(&folder.join("nightcap.json"), info.to_json())?;
 
         let mut output = ffmpeg::format::output_as(&folder.join(MUXER_MPD), "dash")?;
         // SAFETY: the parameters are owned by `new`
@@ -229,7 +229,7 @@ impl Writer {
                 height: self.height,
             },
         };
-        write_atomically(&self.folder.join("session.mpd"), &manifest.render())
+        write_atomically(&self.folder.join("session.mpd"), manifest.render())
     }
 
     /// Ends the Recording: the last chunk of every stream and the final `session.mpd`.
@@ -268,10 +268,10 @@ impl Writer {
 }
 
 /// Writes `text` to `path` through `<path>.tmp` and a rename, so no reader sees half a file.
-pub fn write_atomically(path: &Path, text: &str) -> Result<()> {
+pub fn write_atomically(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
-    fs::write(&tmp, text).with_context(|| format!("writing {}", path.display()))?;
+    fs::write(&tmp, contents).with_context(|| format!("writing {}", path.display()))?;
     fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
 }
 

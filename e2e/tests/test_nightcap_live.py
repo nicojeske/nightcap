@@ -21,7 +21,7 @@ def test_killing_the_main_process_leaves_no_worker(tmp_path):
     rec = nightcap.LinuxNightcap(R.CACHE)
     rec.provision()
     exe = fakeapp.build()
-    with Session("nckill", layer=rec.layer()) as s:
+    with Session("nckill") as s:
         game_dir = s.home / R.LINUX_GAME_DIR
         game_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(exe, game_dir / "fakeapp")
