@@ -1,7 +1,8 @@
 //! The worker: one process per Game window (ADR 0003). It takes the window's picture and the Tracks, and
-//! writes a Recording from the first frame until the window is gone or the main process closes its standard
-//! input. A new size of the window starts a new Recording. On that input the main process also says which
-//! processes are the Game's, a line of pids each time they change.
+//! writes a Recording from the first frame that shows something until the main process closes its standard
+//! input, or the window has been gone for two minutes. A new size of the window starts a new Recording. On
+//! that input the main process also says which processes are the Game's, a line of pids each time they
+//! change.
 
 use std::collections::HashSet;
 use std::io::BufRead;
@@ -9,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use time::OffsetDateTime;
@@ -22,8 +23,10 @@ use super::{now_us, window};
 use crate::audio::Mixer;
 use crate::config::AudioSettings;
 use crate::encode::VideoSettings;
+use crate::game_window::{Picture, Presence};
 use crate::recording::muxer::Muxer;
 use crate::recording::writer::{NewRecording, SAMPLE_RATE, Writer};
+use crate::report::Report;
 
 pub const FPS: u32 = 60;
 /// How far the Tracks are written behind the video, for the captured audio to arrive.
@@ -40,7 +43,7 @@ pub struct Job {
     pub pids: Vec<u32>,
 }
 
-/// Records the window until it is gone or standard input closes.
+/// Records the window until standard input closes or the window has been gone for too long.
 pub fn run(job: Job) -> Result<()> {
     // SAFETY: once, on the thread that does the capturing
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -48,11 +51,16 @@ pub fn run(job: Job) -> Result<()> {
     let stop = listen(game.clone())?;
     let capture = WindowCapture::start(job.hwnd)?;
     let audio = Captures::start(game, AudioSettings::load()?)?;
-    let ended = || stop.load(Ordering::Relaxed) || !window::exists(job.hwnd);
-    while let Some(size) = first_size(&capture, &ended) {
-        record(&job, &capture, &audio, size, &ended)?;
+    let stopped = || stop.load(Ordering::Relaxed);
+    // the window's first picture that shows something; later black ones are the Game's own
+    let gone = || stopped() || !window::there(job.hwnd);
+    let Some(mut size) = first_size(&capture, &gone) else { return Ok(()) };
+    loop {
+        match record(&job, &capture, &audio, size, &stopped)? {
+            Some(resized) => size = resized,
+            None => return Ok(()),
+        }
     }
-    Ok(())
 }
 
 /// Takes the Game's processes from standard input. The main process closes it to end the Recording (and so
@@ -84,23 +92,33 @@ fn size_of(capture: &WindowCapture) -> Option<(u32, u32)> {
 }
 
 fn first_size(capture: &WindowCapture, ended: &impl Fn() -> bool) -> Option<(u32, u32)> {
+    let mut black = false;
     while !ended() {
         if let Some(size) = size_of(capture) {
-            return Some(size);
+            // a picture that can't be judged is recorded
+            if !capture.black().unwrap_or(false) {
+                return Some(size);
+            }
+            if !std::mem::replace(&mut black, true) {
+                log::info!("the window is black so far");
+                Report::Black.send();
+            }
+            thread::sleep(Duration::from_millis(100));
+        } else {
+            thread::sleep(Duration::from_millis(5));
         }
-        thread::sleep(Duration::from_millis(5));
     }
     None
 }
 
-/// One Recording of the window at `size`.
+/// One Recording of the window at `size`. Returns the window's new size, if that is why it ended.
 fn record(
     job: &Job,
     capture: &WindowCapture,
     audio: &Captures,
     size: (u32, u32),
-    ended: &impl Fn() -> bool,
-) -> Result<()> {
+    stopped: &impl Fn() -> bool,
+) -> Result<Option<(u32, u32)>> {
     let settings = VideoSettings { width: size.0, height: size.1, fps: FPS };
     let (mut frames_of, mut encoder) = Frames::open(capture, settings)?;
     let new = NewRecording {
@@ -114,14 +132,31 @@ fn record(
     let writer = Writer::create(&job.root, new, OffsetDateTime::now_utc)?;
     log::info!("recording {} at {}x{} into {}", job.game, size.0, size.1, writer.folder().display());
     let muxer = Muxer::start(writer)?;
+    Report::Recording(size.0, size.1).send();
 
     let start = now_us();
     let mut mixer = Mixer::new();
     let mut frames: u64 = 0;
     let mut written: u64 = 0;
+    let mut presence = Presence::default();
+    let mut resized = None;
     'recording: loop {
+        if window::there(job.hwnd) {
+            if presence.found() {
+                log::info!("the Game window is back");
+                Report::Found.send();
+            }
+        } else if presence.lost(Instant::now()) {
+            log::info!("the Game window is gone: holding its last frame");
+            Report::Lost.send();
+        }
+        let state = presence.at(Instant::now());
+        if state == Picture::Over {
+            log::info!("the Game window has been gone too long: the Recording ends");
+            break;
+        }
         let due = (now_us() - start) as u64 * u64::from(FPS) / 1_000_000;
-        while frames <= due {
+        while state != Picture::Settling && frames <= due {
             let mut frame = frames_of.frame(capture, &capture.latest())?;
             frame.set_pts(Some(frames as i64));
             for packet in encoder.encode(&frame)? {
@@ -134,10 +169,20 @@ fn record(
         let video = frames * u64::from(SAMPLE_RATE) / u64::from(FPS);
         write_tracks(&muxer, audio, &mut mixer, start, &mut written, video.saturating_sub(AUDIO_LAG));
 
-        if ended() || size_of(capture).is_some_and(|now| now != size) {
+        if stopped() {
             break;
         }
-        let next = start + (frames * 1_000_000 / u64::from(FPS)) as i64;
+        // a minimized window keeps its size, whatever Windows says it is now
+        if state == Picture::Shown && !window::minimized(job.hwnd) {
+            resized = size_of(capture).filter(|&now| now != size);
+            if resized.is_some() {
+                break;
+            }
+        }
+        let mut next = start + (frames * 1_000_000 / u64::from(FPS)) as i64;
+        if state == Picture::Settling {
+            next = now_us() + 1_000_000 / i64::from(FPS);
+        }
         thread::sleep(Duration::from_micros((next - now_us()).max(0) as u64));
     }
     for packet in encoder.finish()? {
@@ -150,7 +195,7 @@ fn record(
     // says why, if the writing failed along the way
     let folder = muxer.finish()?;
     log::info!("finished {} ({:.1} s)", folder.display(), frames as f64 / f64::from(FPS));
-    Ok(())
+    Ok(resized)
 }
 
 /// Hands the muxer the Mix and the Tracks up to sample `until`, as captured.

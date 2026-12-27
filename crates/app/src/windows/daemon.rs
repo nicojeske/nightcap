@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::io::Write as _;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -20,7 +21,9 @@ use windows::core::PCWSTR;
 
 use super::{procs, registry, window};
 use crate::config::Paths;
+use crate::game_window::{Current, Watch, area, cant_capture, switch_to};
 use crate::hub::{Hub, Section, Warning};
+use crate::report::{self, Report};
 use crate::steam::names::{game_folder, game_name};
 use crate::steam::runs::Runs;
 
@@ -33,11 +36,19 @@ struct Worker {
     child: Child,
     /// The run it records.
     run: u64,
+    appid: u32,
     game: String,
     /// The Game's processes, as last told.
     pids: Vec<u32>,
     stopping: bool,
-    since: Instant,
+    reports: mpsc::Receiver<Report>,
+    hwnd: isize,
+    /// Of the window it records.
+    area: u64,
+    /// The window shows nothing but black yet.
+    black: bool,
+    /// When its Recording started.
+    since: Option<Instant>,
 }
 
 struct Daemon<'a> {
@@ -51,6 +62,18 @@ struct Daemon<'a> {
     /// Runs whose recording failed: not tried again.
     failed: HashSet<u64>,
     running: u32,
+    /// Runs that have been recorded: they can be captured.
+    captured: HashSet<u64>,
+    /// The newest run, while it isn't recorded.
+    watched: Option<Watched>,
+}
+
+/// A run Nightcap has no picture of yet.
+struct Watched {
+    run: u64,
+    appid: u32,
+    watch: Watch,
+    warned: bool,
 }
 
 /// A recorder that is ready for Games, and doesn't record yet.
@@ -77,6 +100,8 @@ impl Recorder {
             job: kill_on_close_job().context("making the workers' job")?,
             failed: HashSet::new(),
             running: 0,
+            captured: HashSet::new(),
+            watched: None,
         };
         // the first look finds a Game that is running already
         daemon.tick();
@@ -120,35 +145,36 @@ impl Daemon<'_> {
         runs.update(running, steam, procs::now(), &processes, folder);
 
         // only the newest running Game records
-        let newest = runs.newest();
+        let newest = runs.newest().map(|run| (run.id, run.appid, sorted(run.pids())));
+        self.hear_the_worker();
+        self.watch(&steam_root, newest.as_ref());
         if let Some(worker) = &mut self.worker {
-            if worker.since.elapsed() >= WORKING_AFTER {
-                self.hub.clear(WORKER_FAILED);
+            if worker.stopping {
+                return;
             }
-            match newest.filter(|n| n.id == worker.run) {
-                Some(run) if !worker.stopping => worker.tell(sorted(run.pids())),
-                None if !worker.stopping => {
-                    log::info!("{} is no longer the Game to record", worker.game);
-                    drop(worker.child.stdin.take());
-                    worker.stopping = true;
-                }
-                _ => {}
+            let Some((_, _, pids)) = newest.filter(|n| n.0 == worker.run) else {
+                log::info!("{} is no longer the Game to record", worker.game);
+                worker.stop();
+                return;
+            };
+            let current = Current { area: worker.area, there: window::there(worker.hwnd) };
+            let others = window::largest(&pids.iter().copied().collect(), Some(worker.hwnd));
+            if switch_to(Some(current), others).is_some() {
+                log::info!("{} has another window now", worker.game);
+                worker.stop();
+                return;
             }
+            worker.tell(pids);
             return;
         }
-        let Some(run) = newest else { return };
-        if self.failed.contains(&run.id) {
+        let Some((id, appid, pids)) = newest else { return };
+        if self.failed.contains(&id) {
             return;
         }
-        let Some(hwnd) = window::game_window(&run.pids().collect()) else { return };
-        let (id, appid) = (run.id, run.appid);
-        let game = game_name(&steam_root, appid).unwrap_or_else(|| format!("App {appid}"));
-        let pids = sorted(run.pids());
-        match self.spawn(hwnd, appid, &game, &pids) {
-            Ok(child) => {
-                self.hub.recording_started(appid, &game);
-                self.worker = Some(Worker { child, run: id, game, pids, stopping: false, since: Instant::now() });
-            }
+        let Some(window) = switch_to(None, window::largest(&pids.iter().copied().collect(), None)) else { return };
+        let game = self.name_of(&steam_root, appid);
+        match self.spawn(window, id, appid, &game, pids) {
+            Ok(worker) => self.worker = Some(worker),
             Err(e) => {
                 log::error!("can't start a worker for {game}: {e:#}");
                 self.give_up(id, &game);
@@ -156,13 +182,76 @@ impl Daemon<'_> {
         }
     }
 
-    fn spawn(&self, hwnd: isize, appid: u32, game: &str, pids: &[u32]) -> Result<Child> {
+    fn name_of(&self, steam_root: &Path, appid: u32) -> String {
+        game_name(steam_root, appid).unwrap_or_else(|| format!("App {appid}"))
+    }
+
+    fn hear_the_worker(&mut self) {
+        let Some(worker) = &mut self.worker else { return };
+        while let Ok(report) = worker.reports.try_recv() {
+            match report {
+                Report::Recording(width, height) => {
+                    worker.area = area(width, height);
+                    worker.black = false;
+                    worker.since = Some(Instant::now());
+                    self.captured.insert(worker.run);
+                    self.hub.recording_started(worker.appid, &worker.game);
+                }
+                Report::Black => worker.black = true,
+                Report::Lost | Report::Found => {}
+            }
+        }
+        if worker.since.is_some_and(|since| since.elapsed() >= WORKING_AFTER) {
+            self.hub.clear(WORKER_FAILED);
+        }
+    }
+
+    /// Says so when the newest Game has run for a while without a picture Nightcap can record.
+    fn watch(&mut self, steam_root: &Path, newest: Option<&(u64, u32, Vec<u32>)>) {
+        let waiting = newest.filter(|(run, ..)| !self.captured.contains(run));
+        if let Some(old) = self.watched.take_if(|w| waiting.is_none_or(|n| n.0 != w.run)) {
+            self.hub.clear(&cant_capture(old.appid));
+        }
+        let Some(&(run, appid, ref pids)) = waiting else { return };
+        let new = || Watched { run, appid, watch: Watch::new(Instant::now()), warned: false };
+        let watched = self.watched.get_or_insert_with(new);
+        // black counts only while the player looks at it
+        if self.worker.as_ref().is_some_and(|w| w.black && !window::in_foreground(w.hwnd)) {
+            watched.watch = Watch::new(Instant::now());
+        }
+        if watched.warned || !watched.watch.due(Instant::now(), None) {
+            return;
+        }
+        watched.warned = true;
+        let elevated = pids.iter().any(|&pid| procs::elevated(pid));
+        let game = self.name_of(steam_root, appid);
+        let warning = if elevated {
+            let body = format!(
+                "{game} runs with administrator rights, which Nightcap never asks for. Start it without them to \
+                 record it."
+            );
+            Warning::new(
+                &cant_capture(appid),
+                Section::Status,
+                format!("{game} runs as administrator; Nightcap can't record it"),
+                body,
+            )
+        } else {
+            let why = if self.worker.is_some() { "its window shows nothing but black" } else { "it has no window" };
+            let body =
+                format!("Nightcap can't see {game}'s picture: {why}. It starts recording by itself once it can.");
+            Warning::new(&cant_capture(appid), Section::Status, format!("Nightcap can't record {game}"), body)
+        };
+        self.hub.raise(warning);
+    }
+
+    fn spawn(&self, window: isize, run: u64, appid: u32, game: &str, pids: Vec<u32>) -> Result<Worker> {
         let exe = std::env::current_exe().context("finding Nightcap's own binary")?;
         let mut command = Command::new(exe);
         command.arg("worker").arg("--root").arg(&self.paths.root);
-        command.args(["--appid", &appid.to_string(), "--game", game, "--hwnd", &hwnd.to_string()]);
+        command.args(["--appid", &appid.to_string(), "--game", game, "--hwnd", &window.to_string()]);
         command.args(["--pids", &pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")]);
-        command.stdin(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
         let mut child = command.spawn().context("starting the worker")?;
         // nothing records unsupervised
         // SAFETY: our job and the child's handle, open while `child` is
@@ -171,7 +260,20 @@ impl Daemon<'_> {
             let _ = child.wait();
             return Err(e).context("tying the worker to Nightcap");
         }
-        Ok(child)
+        let reports = child.stdout.take().context("the worker's reports")?;
+        Ok(Worker {
+            reports: report::listen(reports).context("reading the worker's reports")?,
+            child,
+            run,
+            appid,
+            game: game.into(),
+            pids,
+            stopping: false,
+            hwnd: window,
+            area: 0,
+            black: false,
+            since: None,
+        })
     }
 
     fn reap(&mut self) {
@@ -225,6 +327,12 @@ impl Daemon<'_> {
 }
 
 impl Worker {
+    /// Ends the Recording: closing its standard input says so.
+    fn stop(&mut self) {
+        drop(self.child.stdin.take());
+        self.stopping = true;
+    }
+
     /// Tells the worker the Game's processes, if they changed.
     fn tell(&mut self, pids: Vec<u32>) {
         if pids == self.pids {
