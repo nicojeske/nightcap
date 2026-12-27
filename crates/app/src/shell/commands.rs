@@ -129,15 +129,19 @@ struct About {
     autostart: bool,
     /// Nightcap removes itself here: on Linux. Windows has its uninstaller.
     removable: bool,
-    /// Bytes of all the footage.
+    /// Bytes of all the footage that can be reached.
     footage: u64,
+    /// A folder with footage that can't be reached: removing it can't delete that.
+    unreachable: Option<String>,
 }
 
 #[tauri::command]
 async fn about(app: AppHandle) -> Result<About, String> {
     with_paths(app, |paths, shell| {
         let autostart = settings::load_autostart(&shell.files.settings)?;
-        Ok(About { autostart, removable: cfg!(target_os = "linux"), footage: Footage::of(paths).bytes() })
+        let footage = Footage::of(paths);
+        let unreachable = footage.unreachable().first().map(|root| root.display().to_string());
+        Ok(About { autostart, removable: cfg!(target_os = "linux"), footage: footage.bytes(), unreachable })
     })
     .await
 }

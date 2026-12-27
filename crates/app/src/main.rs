@@ -263,8 +263,16 @@ fn uninstall(delete_footage: bool, keep_footage: bool) -> Result<()> {
     }
     let paths = Paths::load()?;
     let delete = delete_footage || (!keep_footage && asks_to_delete(&Footage::of(&paths))?);
-    removal::run(&paths, &logfile::this_users()?, delete)?;
-    println!("{}", if delete { "Removed, with the recordings and settings." } else { "Removed." });
+    let left = removal::run(&paths, &logfile::this_users()?, delete)?;
+    match (delete, left.first()) {
+        (true, None) => println!("Removed, with the recordings and settings."),
+        (true, Some(root)) => println!(
+            "Removed. The recordings in {} couldn't be reached (is its disk plugged in?): they are still there, and \
+             so are the settings.",
+            root.display()
+        ),
+        (false, _) => println!("Removed."),
+    }
     if cfg!(target_os = "linux") {
         println!("Delete the AppImage to finish.");
     }
@@ -331,7 +339,10 @@ fn main_process(after_a_crash: bool) -> Result<()> {
     if let Some(delete_footage) = hub.removal() {
         // not an error to end with: the supervisor would take it for a crash and start Nightcap again
         match Paths::load().and_then(|paths| removal::run(&paths, &log, delete_footage)) {
-            Ok(()) => log::info!("removed Nightcap from this PC"),
+            Ok(left) => {
+                left.iter().for_each(|root| log::warn!("can't reach {}: its recordings stay", root.display()));
+                log::info!("removed Nightcap from this PC");
+            }
             Err(e) => log::error!("can't remove Nightcap: {e:#}"),
         }
     }

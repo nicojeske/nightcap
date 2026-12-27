@@ -36,8 +36,10 @@ export interface AboutInfo {
   autostart: boolean;
   /** Nightcap removes itself here (Linux). */
   removable: boolean;
-  /** Bytes of all the footage. */
+  /** Bytes of all the footage that can be reached. */
   footage: number;
+  /** A folder with footage that can't be reached. */
+  unreachable: string | null;
 }
 
 export interface State {
