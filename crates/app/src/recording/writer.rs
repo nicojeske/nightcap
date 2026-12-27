@@ -73,7 +73,7 @@ impl Writer {
         let info = Info::new(new.version, new.appid, new.game, start);
         write_atomically(&folder.join("nightcap.json"), info.to_json())?;
 
-        let mut output = ffmpeg::format::output_as(&folder.join(MUXER_MPD), "dash")?;
+        let mut output = ffmpeg::format::output_as(&muxer_path(&folder), "dash")?;
         // SAFETY: the parameters are owned by `new`
         let (width, height) = unsafe { ((*new.video.as_ptr()).width as u32, (*new.video.as_ptr()).height as u32) };
         {
@@ -265,6 +265,12 @@ impl Writer {
         }
         Ok(self.folder)
     }
+}
+
+/// The dash muxer finds the folder for its segments by the last `/` only, also on Windows.
+fn muxer_path(folder: &Path) -> PathBuf {
+    let path = folder.join(MUXER_MPD);
+    if cfg!(windows) { path.to_string_lossy().replace('\\', "/").into() } else { path }
 }
 
 /// Writes `text` to `path` through `<path>.tmp` and a rename, so no reader sees half a file.

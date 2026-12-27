@@ -35,9 +35,15 @@ enum Command {
         #[arg(long)]
         game: String,
         /// The UUID of the GPU the Game renders on, in hex
+        #[cfg(target_os = "linux")]
         #[arg(long)]
         gpu: String,
-        /// The Game's reaper process (Linux)
+        /// The Game window's handle
+        #[cfg(windows)]
+        #[arg(long)]
+        hwnd: isize,
+        /// The Game's reaper process
+        #[cfg(target_os = "linux")]
         #[arg(long, default_value_t = 0)]
         reaper: u32,
     },
@@ -100,7 +106,12 @@ fn run(cli: Cli) -> Result<()> {
             ipc::send(&Endpoint::of_this_user()?, Request::Quit)?;
             Ok(())
         }
+        #[cfg(target_os = "linux")]
         Some(Command::Worker { root, appid, game, gpu, reaper }) => worker(root, appid, game, &gpu, reaper),
+        #[cfg(windows)]
+        Some(Command::Worker { root, appid, game, hwnd }) => {
+            nightcap::windows::worker::run(nightcap::windows::worker::Job { root, appid, game, hwnd })
+        }
     }
 }
 
@@ -131,12 +142,7 @@ fn worker(root: PathBuf, appid: u32, game: String, gpu: &str, reaper: u32) -> Re
     worker::run(worker::Job { socket, root, appid, game, gpu: uuid, reaper })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 fn main_process() -> Result<()> {
-    bail!("recording on this system isn't built yet")
-}
-
-#[cfg(not(target_os = "linux"))]
-fn worker(_: PathBuf, _: u32, _: String, _: &str, _: u32) -> Result<()> {
-    main_process()
+    nightcap::windows::daemon::run(nightcap::config::Paths::load()?)
 }

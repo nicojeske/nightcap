@@ -9,3 +9,5 @@ pub mod ipc;
 pub mod linux;
 pub mod recording;
 pub mod steam;
+#[cfg(windows)]
+pub mod windows;
