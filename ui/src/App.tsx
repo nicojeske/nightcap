@@ -5,6 +5,7 @@ import { dotted, SECTIONS } from "./model";
 import { About } from "./sections/About";
 import { AudioTracks } from "./sections/AudioTracks";
 import { Buffer } from "./sections/Buffer";
+import { Checklist } from "./sections/Checklist";
 import { Games } from "./sections/Games";
 import { MarkerHotkey } from "./sections/MarkerHotkey";
 import { Status } from "./sections/Status";
@@ -57,7 +58,16 @@ export function App() {
 function section(view: View, state: State, go: (section: SectionId) => void, buffer: BufferInfo | null) {
   switch (view.section) {
     case "status":
-      return <Status status={state.status} buffer={buffer} highlight={view.warning} onGo={go} onOpenLog={api.openLog} />;
+      return (
+        <Status
+          status={state.status}
+          buffer={buffer}
+          checklist={state.checklist && <Checklist status={state.status} buffer={buffer} onGo={go} />}
+          highlight={view.warning}
+          onGo={go}
+          onOpenLog={api.openLog}
+        />
+      );
     case "video":
       return <Video />;
     case "audio":

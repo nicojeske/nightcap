@@ -12,6 +12,8 @@
 //! - `marker_hotkey`: the Marker hotkey (`Ctrl+F11`, `PAD_MINUS`), or null for none. Absent: not set up yet.
 //! - `marker_sound`: whether a Marker makes a sound. Absent: true.
 //! - `marker_confirmed`: Linux: the hotkey was confirmed in the desktop's portal dialog.
+//! - `marker_from_steam`: the hotkey is the one copied from Steam at first setup.
+//! - `checklist_done`: the first-run checklist was closed with Done. Absent: it is shown.
 //! - `mic`: the microphone for the Mic Track, as the sound system names the device (PipeWire's
 //!   `node.name`; on Windows the endpoint's id, or its name). Absent or null: the system's default.
 //!
@@ -123,6 +125,18 @@ pub fn save_autostart(path: &Path, on: bool) -> Result<()> {
     })
 }
 
+/// Whether the first-run checklist was closed with Done.
+pub fn load_checklist_done(path: &Path) -> Result<bool> {
+    Ok(read(path)?.get("checklist_done").and_then(Value::as_bool).unwrap_or(false))
+}
+
+pub fn save_checklist_done(path: &Path) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("checklist_done".into(), true.into());
+        Ok(())
+    })
+}
+
 /// The Marker hotkey's settings.
 #[derive(Debug, PartialEq)]
 pub struct MarkerSettings {
@@ -130,6 +144,8 @@ pub struct MarkerSettings {
     pub hotkey: Option<Option<String>>,
     pub sound: bool,
     pub confirmed: bool,
+    /// The hotkey is the one copied from Steam at first setup.
+    pub from_steam: bool,
 }
 
 pub fn load_marker(path: &Path) -> Result<MarkerSettings> {
@@ -139,12 +155,14 @@ pub fn load_marker(path: &Path) -> Result<MarkerSettings> {
         hotkey: settings.get("marker_hotkey").map(|v| v.as_str().map(str::to_owned)),
         sound: flag("marker_sound", true),
         confirmed: flag("marker_confirmed", false),
+        from_steam: flag("marker_from_steam", false),
     })
 }
 
-pub fn save_marker_hotkey(path: &Path, hotkey: Option<&str>) -> Result<()> {
+pub fn save_marker_hotkey(path: &Path, hotkey: Option<&str>, from_steam: bool) -> Result<()> {
     change(path, |settings| {
         settings.insert("marker_hotkey".into(), hotkey.into());
+        settings.insert("marker_from_steam".into(), from_steam.into());
         Ok(())
     })
 }
@@ -189,15 +207,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let fresh = load_marker(&path).unwrap();
-        assert_eq!(fresh, MarkerSettings { hotkey: None, sound: true, confirmed: false });
+        assert_eq!(fresh, MarkerSettings { hotkey: None, sound: true, confirmed: false, from_steam: false });
         std::fs::write(&path, r#"{"root": "/r"}"#).unwrap();
-        save_marker_hotkey(&path, None).unwrap();
+        save_marker_hotkey(&path, None, false).unwrap();
         assert_eq!(load_marker(&path).unwrap().hotkey, Some(None));
-        save_marker_hotkey(&path, Some("F9")).unwrap();
+        save_marker_hotkey(&path, Some("F9"), true).unwrap();
         save_marker_sound(&path, false).unwrap();
         save_marker_confirmed(&path, true).unwrap();
         let saved = load_marker(&path).unwrap();
-        assert_eq!(saved, MarkerSettings { hotkey: Some(Some("F9".into())), sound: false, confirmed: true });
+        assert_eq!(saved, MarkerSettings { hotkey: Some(Some("F9".into())), sound: false, confirmed: true, from_steam: true });
         assert!(std::fs::read_to_string(&path).unwrap().contains("\"root\""));
     }
 
@@ -208,6 +226,16 @@ mod tests {
         assert!(load_autostart(&path).unwrap());
         save_autostart(&path, false).unwrap();
         assert!(!load_autostart(&path).unwrap());
+    }
+
+    #[test]
+    fn the_checklist_stays_gone_once_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert!(!load_checklist_done(&path).unwrap());
+        save_checklist_done(&path).unwrap();
+        save_audio(&path, &AudioSettings { voice_apps: vec![], mic: None }).unwrap();
+        assert!(load_checklist_done(&path).unwrap());
     }
 
     #[test]

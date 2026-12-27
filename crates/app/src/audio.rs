@@ -40,6 +40,11 @@ pub fn is_voice_app<'a>(names: impl IntoIterator<Item = &'a str>, voice_apps: &[
     })
 }
 
+/// The voice-chat apps among the programs playing now.
+pub fn voice_apps_among(playing: &[String], voice_apps: &[String]) -> Vec<String> {
+    playing.iter().filter(|p| is_voice_app([p.as_str()], voice_apps)).cloned().collect()
+}
+
 /// The four Tracks of one Recording and their Mix. A Track may have several sources (each with its own
 /// timing), which are added up; a Track without any is silent.
 #[derive(Default)]
@@ -406,6 +411,13 @@ mod tests {
         let [_, _, _, voice, _] = m.take_until(48_960);
         assert!(voice[..960].iter().all(|&v| v == 0.0));
         assert!(voice[960..].iter().all(|&v| v == 0.5));
+    }
+
+    #[test]
+    fn the_voice_apps_found_are_the_playing_ones_that_match() {
+        let playing = ["Firefox", "Discord", "TeamSpeak3"].map(String::from);
+        let apps = ["discord", "TeamSpeak", "Mumble"].map(String::from);
+        assert_eq!(voice_apps_among(&playing, &apps), ["Discord", "TeamSpeak3"]);
     }
 
     #[test]

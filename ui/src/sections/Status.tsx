@@ -1,17 +1,20 @@
-import type { BufferInfo, Probe, SectionId, State } from "../api";
-import { duration } from "../model";
+import type { ReactNode } from "react";
+import type { BufferInfo, SectionId, State } from "../api";
+import { duration, encoder } from "../model";
 import { BufferStrip } from "./BufferStrip";
 
 interface Props {
   status: State["status"];
   buffer?: BufferInfo | null;
+  /** The first-run checklist, until it is done with. */
+  checklist?: ReactNode;
   /** The warning the tray's line led to. */
   highlight: string | null;
   onGo: (section: SectionId) => void;
   onOpenLog: () => void;
 }
 
-export function Status({ status, buffer, highlight, onGo, onOpenLog }: Props) {
+export function Status({ status, buffer, checklist, highlight, onGo, onOpenLog }: Props) {
   const { recording, warnings, probe } = status;
   return (
     <>
@@ -42,6 +45,7 @@ export function Status({ status, buffer, highlight, onGo, onOpenLog }: Props) {
           </div>
         </section>
       ))}
+      {checklist}
       {buffer && (
         <>
           <h3>Buffer</h3>
@@ -50,12 +54,6 @@ export function Status({ status, buffer, highlight, onGo, onOpenLog }: Props) {
       )}
     </>
   );
-}
-
-function encoder(probe: Probe | null): string {
-  if (!probe) return "checking…";
-  const codecs = [probe.hevc && "HEVC", probe.av1 && "AV1"].filter(Boolean).join(" and ") || "no NVENC";
-  return probe.gpu ? `${probe.gpu}, ${codecs}` : codecs;
 }
 
 const scrollTo = (element: HTMLElement | null) => element?.scrollIntoView({ block: "nearest" });

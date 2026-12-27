@@ -79,3 +79,10 @@ button.danger { background: #c8393f; border-color: #c8393f; color: #fff; }
 .confirm p { margin: 0 0 8px; }
 .progress { height: 8px; border-radius: 4px; background: #1d1d22; overflow: hidden; margin: 6px 0; }
 .progress > div { height: 100%; background: #3d6fe0; }
+
+.checklist { border: 1px solid #4a4a55; border-radius: 6px; padding: 10px 12px; margin: 0 0 14px; background: #2a2d31; }
+.checklist ul { list-style: none; margin: 6px 0 10px; padding: 0; }
+.checklist li { display: flex; gap: 8px; padding: 5px 0; }
+.checklist li.done .tick { color: #2fb47c; }
+.checklist li.todo .tick { color: #f5a524; }
+.checklist code { word-break: break-all; }

@@ -1,5 +1,5 @@
 // What the window works out for itself.
-import type { Combination, SectionId, Warning } from "./api";
+import type { Combination, Probe, SectionId, Warning } from "./api";
 
 export const SECTIONS: { id: SectionId; name: string }[] = [
   { id: "status", name: "Status" },
@@ -71,4 +71,11 @@ const COLOURS = ["#3d6fe0", "#2a9d6f", "#8e59c9", "#c97a2b", "#c0507a", "#2c8fa8
 /** Each Game's own colour in the Buffer strip, the same every time. */
 export function gameColour(appid: number): string {
   return COLOURS[((appid % COLOURS.length) + COLOURS.length) % COLOURS.length];
+}
+
+/** What this PC records with, as the probe found it. */
+export function encoder(probe: Probe | null): string {
+  if (!probe) return "checking…";
+  const codecs = [probe.hevc && "HEVC", probe.av1 && "AV1"].filter(Boolean).join(" and ") || "no NVENC";
+  return probe.gpu ? `${probe.gpu}, ${codecs}` : codecs;
 }

@@ -74,6 +74,8 @@ pub struct State {
     pub hotkey: Option<String>,
     /// What is bound, in words. None: not set.
     pub active: Option<String>,
+    /// `hotkey` was copied from Steam.
+    pub from_steam: bool,
     pub sound: bool,
     /// The command a desktop shortcut can run.
     pub command: String,
@@ -94,7 +96,7 @@ impl Hotkeys {
     fn load(&self) -> settings::MarkerSettings {
         settings::load_marker(&self.settings).unwrap_or_else(|e| {
             log::warn!("{e:#}");
-            settings::MarkerSettings { hotkey: None, sound: true, confirmed: false }
+            settings::MarkerSettings { hotkey: None, sound: true, confirmed: false, from_steam: false }
         })
     }
 
@@ -136,7 +138,7 @@ impl Hotkeys {
         }
         let name = hotkey.map(|h| h.to_string());
         log::info!("Steam's Marker key is {value}: the Marker hotkey is {}", name.as_deref().unwrap_or("not set"));
-        self.save(settings::save_marker_hotkey(&self.settings, name.as_deref()));
+        self.save(settings::save_marker_hotkey(&self.settings, name.as_deref(), name.is_some()));
     }
 
     fn save(&self, result: anyhow::Result<()>) {
@@ -156,7 +158,7 @@ impl Hotkeys {
             return Err(e);
         }
         let name = hotkey.map(|h| h.to_string());
-        self.save(settings::save_marker_hotkey(&self.settings, name.as_deref()));
+        self.save(settings::save_marker_hotkey(&self.settings, name.as_deref(), false));
         self.look();
         Ok(())
     }
@@ -180,9 +182,11 @@ impl Hotkeys {
 
     pub fn state(&self) -> State {
         let saved = self.load();
+        let hotkey = saved.hotkey.flatten();
         State {
             kind: self.binder.kind(),
-            hotkey: saved.hotkey.flatten(),
+            from_steam: saved.from_steam && hotkey.is_some(),
+            hotkey,
             active: self.binder.bound(),
             sound: saved.sound,
             command: self.command.clone(),
@@ -278,10 +282,12 @@ mod tests {
         let hotkeys = setup.start(Fake::default());
         assert_eq!(hotkeys.state().hotkey.as_deref(), Some("PAD_MINUS"));
         assert!(hotkeys.state().active.is_some() && !setup.warned());
+        assert!(hotkeys.state().from_steam);
         // from then on it is Nightcap's own
         hotkeys.set(Some("Ctrl+F9".parse().unwrap())).unwrap();
         let again = setup.start(Fake::default());
         assert_eq!(again.state().hotkey.as_deref(), Some("Ctrl+F9"));
+        assert!(!again.state().from_steam, "the user's own choice");
     }
 
     #[test]

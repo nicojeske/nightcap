@@ -1,12 +1,13 @@
 """The feature checks' launches on a busy host, with a fake session and recorder: a Game there can take half a
 minute to start rendering, and what one scenario leaves behind must not reach the next."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
 from nightcap_e2e import nightcap
-from nightcap_e2e.features import again, layer
+from nightcap_e2e.features import again, first_run, layer
 
 
 class Game:
@@ -90,3 +91,16 @@ def test_the_old_layer_is_not_replaced_before_the_game_has_answered(tmp_path):
     assert r.recorder.restarts == 0
     assert "no warning" in r.notes["old_layer"]["error"]
     assert all(g.stopped for g in r.session.units.values())
+
+
+def test_a_portal_dialog_nobody_asked_for_is_seen():
+    registered = "signal ... member=NameAcquired\nmethod call ... member=Register\n"
+    assert first_run.asked(registered) == []
+    bound = registered + "method call ... interface=org.freedesktop.portal.GlobalShortcuts; member=BindShortcuts\n"
+    assert first_run.asked(bound) == ["BindShortcuts"]
+
+
+def test_the_checklists_to_do_state_keeps_the_other_settings():
+    changed = json.loads(first_run.todo_settings('{"root": "/r", "marker_hotkey": "F9"}'))
+    assert changed == {"root": "/r", "marker_hotkey": None, "marker_from_steam": False, "voice_apps": []}
+    assert json.loads(first_run.todo_settings(""))["voice_apps"] == []
