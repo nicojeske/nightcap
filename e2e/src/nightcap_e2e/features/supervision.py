@@ -164,7 +164,8 @@ class Windows:
             ' [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c,'
             ' string n); [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, int m,'
             " IntPtr a, IntPtr b); }';"
-            "$w = [W]::FindWindow('NightcapSession', $null); if ($w -eq [IntPtr]::Zero) { throw 'no window' };" + send
+            "$w = [W]::FindWindow('NightcapSession', [NullString]::Value); if ($w -eq [IntPtr]::Zero) { throw 'no window' };"
+            + send
         )
         import base64
 
@@ -292,10 +293,12 @@ def _workers(d, game) -> dict:
     out["hung"] = {"killed_after_s": round(took, 1)}
     time.sleep(RECORD_S)
 
+    # what was there before (the Marker hotkey isn't set in e2e) isn't the sleep's doing
+    before = _warnings(d)
     out["slept"] = d.sleep()
     time.sleep(4)
     out["slept"]["idle_while_asleep"] = not _recording(d) and not d.workers()
-    out["slept"]["warnings"] = _warnings(d)
+    out["slept"]["warnings"] = [w for w in _warnings(d) if w not in before]
     d.wake()
     fourth = _new_worker(d, [first, second, third])
     time.sleep(RECORD_S)

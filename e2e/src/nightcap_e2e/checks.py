@@ -251,7 +251,8 @@ def layout(ev: Evidence) -> Result:
             problems.append(f"stream {k}: chunk numbers not contiguous")
     if len(set(counts.values())) > 1 or not counts.get(0):
         problems.append(f"chunks per stream differ or are missing: {counts}")
-    extra = [f.name for f in r.path.iterdir() if f.name.endswith(".tmp")]
+    # a finished Recording has none (docs/format.md); the muxer's own manifest starts with a "."
+    extra = [f.name for f in r.path.iterdir() if f.name.endswith(".tmp") or f.name.startswith(".")]
     if extra:
         problems.append(f"leftover temp files: {extra}")
     try:

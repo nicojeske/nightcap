@@ -256,6 +256,8 @@ impl Writer {
         if self.frames > 0 {
             self.write_manifest(self.frames * 1000 / u64::from(self.fps))?;
         }
+        // FFmpeg holds the muxer's own manifest open, and Windows removes no open file
+        drop(self.output);
         for entry in fs::read_dir(&self.folder)?.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
