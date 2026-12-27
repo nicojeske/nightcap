@@ -28,4 +28,9 @@ for platform in "$@"; do
   mv "$tmp"/x/* "$out"
   echo "$sha" > "$out/.pin"
   rm -rf "$tmp"
+  # ffmpeg-sys-next generates its bindings from these headers and doesn't watch them: a changed pin
+  # under the same FFMPEG_DIR would otherwise keep the old version's bindings.
+  if [ -d "$repo/target" ]; then
+    find "$repo/target" -type d -path '*/.fingerprint/ffmpeg-sys-next-*' -prune -exec rm -rf {} +
+  fi
 done

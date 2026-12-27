@@ -20,7 +20,8 @@ use windows::core::PCWSTR;
 
 use super::{procs, registry, window};
 use crate::config::Paths;
-use crate::hub::{Hub, Section, Warning};
+use crate::encode::NO_NVENC_EXIT;
+use crate::hub::{Hub, NO_NVENC, Section, Warning, no_nvenc};
 use crate::steam::names::{game_folder, game_name};
 use crate::steam::runs::Runs;
 
@@ -124,6 +125,7 @@ impl Daemon<'_> {
         if let Some(worker) = &mut self.worker {
             if worker.since.elapsed() >= WORKING_AFTER {
                 self.hub.clear(WORKER_FAILED);
+                self.hub.clear(NO_NVENC);
             }
             match newest.filter(|n| n.id == worker.run) {
                 Some(run) if !worker.stopping => worker.tell(sorted(run.pids())),
@@ -187,7 +189,15 @@ impl Daemon<'_> {
         let Some(worker) = self.worker.take() else { return };
         self.hub.recording_ended();
         match ended {
-            Some(status) if status.success() => self.hub.clear(WORKER_FAILED),
+            Some(status) if status.success() => {
+                self.hub.clear(WORKER_FAILED);
+                self.hub.clear(NO_NVENC);
+            }
+            Some(status) if status.code() == Some(i32::from(NO_NVENC_EXIT)) => {
+                log::error!("no NVENC: this run of {} isn't recorded", worker.game);
+                self.failed.insert(worker.run);
+                self.hub.raise(no_nvenc(&worker.game));
+            }
             Some(status) if !worker.stopping => {
                 log::error!("the worker for {} failed ({status})", worker.game);
                 self.give_up(worker.run, &worker.game);

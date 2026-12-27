@@ -8,6 +8,7 @@ use std::thread;
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use nightcap::config::Paths;
+use nightcap::encode::{NO_NVENC_EXIT, NoNvenc};
 use nightcap::hub::Hub;
 use nightcap::ipc::{self, Endpoint, Reply, Request, Server};
 #[cfg(target_os = "linux")]
@@ -34,6 +35,9 @@ enum Command {
     },
     /// Finish the Recording and quit
     Quit,
+    /// Exits successfully if `av1_nvenc` opens here (the main process asks this)
+    #[command(hide = true)]
+    ProbeAv1,
     /// Record one Game run (the main process starts this)
     #[command(hide = true)]
     Worker {
@@ -80,7 +84,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             log::error!("{e:#}");
-            ExitCode::FAILURE
+            if e.downcast_ref::<NoNvenc>().is_some() { ExitCode::from(NO_NVENC_EXIT) } else { ExitCode::FAILURE }
         }
     }
 }
@@ -109,6 +113,7 @@ fn run(cli: Cli) -> Result<()> {
             ipc::send(&Endpoint::of_this_user()?, Request::Quit)?;
             Ok(())
         }
+        Some(Command::ProbeAv1) => probe_av1(),
         #[cfg(target_os = "linux")]
         Some(Command::Worker { root, appid, game, gpu, reaper }) => worker(root, appid, game, &gpu, reaper),
         #[cfg(windows)]
@@ -116,6 +121,16 @@ fn run(cli: Cli) -> Result<()> {
             nightcap::windows::worker::run(nightcap::windows::worker::Job { root, appid, game, hwnd, pids })
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_av1() -> Result<()> {
+    nightcap::linux::probe_av1()
+}
+
+#[cfg(windows)]
+fn probe_av1() -> Result<()> {
+    nightcap::windows::probe_av1()
 }
 
 fn main_process() -> Result<()> {
