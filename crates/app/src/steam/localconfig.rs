@@ -93,9 +93,9 @@ fn string<'a>(obj: &'a Obj<'a>, key: &str) -> Option<&'a str> {
 
 /// The objects under `obj` whose keys are appids (shortcuts' come signed).
 fn objects<'a>(obj: Option<&'a Obj<'a>>) -> impl Iterator<Item = (u32, &'a Obj<'a>)> {
-    obj.into_iter().flat_map(|o| o.iter()).filter_map(|(key, values)| {
-        Some((normalize_appid(key.parse().ok()?), values.first()?.get_obj()?))
-    })
+    obj.into_iter()
+        .flat_map(|o| o.iter())
+        .filter_map(|(key, values)| Some((normalize_appid(key.parse().ok()?), values.first()?.get_obj()?)))
 }
 
 #[cfg(test)]

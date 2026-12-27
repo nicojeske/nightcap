@@ -5,6 +5,7 @@ pub mod audio;
 pub mod config;
 pub mod devices;
 pub mod encode;
+pub mod games;
 pub mod hub;
 pub mod ipc;
 #[cfg(target_os = "linux")]
