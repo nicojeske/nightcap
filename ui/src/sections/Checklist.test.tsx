@@ -1,11 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { BufferInfo, Marker, State } from "../api";
+import type { BufferInfo, Marker } from "../api";
 import { ChecklistView } from "./Checklist";
 
 type Props = Parameters<typeof ChecklistView>[0];
 
-const status: State["status"] = { recording: null, warnings: [], probe: { gpu: "RTX 4080", hevc: true, av1: true } };
+const status: Props["status"] = { warnings: [], probe: { gpu: "RTX 4080", hevc: true, av1: true } };
 const marker: Marker = {
   kind: "windows",
   hotkey: "Ctrl+F12",
@@ -110,7 +110,7 @@ describe("first-run checklist", () => {
     expect(found.done).toBe(true);
     expect(found.text).toContain("RTX 4080, HEVC and AV1");
     const probe = { gpu: null, hevc: false, av1: false };
-    const none = item(render({ status: { recording: null, probe, warnings: [warning("no-nvenc", "No card.")] } }), "Encoder");
+    const none = item(render({ status: { probe, warnings: [warning("no-nvenc", "No card.")] } }), "Encoder");
     expect(none.done).toBe(false);
     expect(none.text).toContain("No card.");
   });

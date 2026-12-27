@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, type BufferInfo, type Marker, type SectionId, type State } from "../api";
 import { encoder, keyLabel } from "../model";
 
+type Status = Pick<State["status"], "warnings" | "probe">;
+
 interface Props {
-  status: State["status"];
+  status: Status;
   buffer: BufferInfo | null;
   onGo: (section: SectionId) => void;
 }
@@ -143,7 +145,7 @@ function MarkerItem({ marker, choose, onConfirm }: { marker: Marker | null; choo
   );
 }
 
-function EncoderItem({ status }: { status: State["status"] }) {
+function EncoderItem({ status }: { status: Status }) {
   const { probe, warnings } = status;
   const works = !!probe && (probe.hevc || probe.av1);
   const reason = warnings.find((w) => w.id === "no-nvenc")?.body;
