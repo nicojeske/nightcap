@@ -2,8 +2,6 @@
 //! footage would take at each quality, for the Game window's size (1080p while idle).
 
 use std::path::Path;
-use std::process::Command;
-use std::sync::OnceLock;
 
 use serde::Serialize;
 
@@ -17,7 +15,7 @@ const IDLE_SIZE: (u32, u32) = (1920, 1080);
 pub struct VideoInfo {
     #[serde(flatten)]
     pub prefs: VideoPrefs,
-    /// AV1 can be chosen: `av1_nvenc` opens on this PC.
+    /// AV1 can be chosen: the probe at start encoded it.
     pub av1: bool,
     pub width: u32,
     pub height: u32,
@@ -54,23 +52,6 @@ pub fn recorded_size(root: &Path, appid: u32) -> Option<(u32, u32)> {
     let manifest = std::fs::read_to_string(root.join("video").join(newest).join("session.mpd")).ok()?;
     let value = |name: &str| manifest.split_once(&format!(" {name}=\""))?.1.split_once('"')?.0.parse().ok();
     Some((value("width")?, value("height")?))
-}
-
-/// Whether `av1_nvenc` opens on this PC. Asked once, of a process of its own (`nightcap probe-av1`): the
-/// NVIDIA driver stays out of the main process.
-pub fn av1_opens() -> bool {
-    static OPENS: OnceLock<bool> = OnceLock::new();
-    *OPENS.get_or_init(|| {
-        let Ok(exe) = std::env::current_exe() else { return false };
-        let mut command = Command::new(exe);
-        command.arg("probe-av1");
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(
-            &mut command,
-            windows::Win32::System::Threading::CREATE_NO_WINDOW.0,
-        );
-        command.status().is_ok_and(|s| s.success())
-    })
 }
 
 #[cfg(test)]

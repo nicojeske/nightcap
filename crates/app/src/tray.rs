@@ -67,17 +67,17 @@ mod tests {
 
     #[test]
     fn a_recording_shows_the_dot_the_game_and_how_long() {
-        let t = tray(&Status { recording: recording(72 * 60 + 30), warnings: vec![] });
+        let t = tray(&Status { recording: recording(72 * 60 + 30), warnings: vec![], probe: None });
         assert_eq!(t.icon, Icon::Recording);
         assert_eq!(t.tooltip, "● Recording Portal 2 · 1 h 12 min");
-        let t = tray(&Status { recording: recording(59), warnings: vec![] });
+        let t = tray(&Status { recording: recording(59), warnings: vec![], probe: None });
         assert_eq!(t.status_line, "● Recording Portal 2 · 0 min");
     }
 
     #[test]
     fn a_quiet_warning_is_only_a_menu_line() {
         let warnings = vec![Warning::new("marker", Section::Marker, "Marker hotkey not set", "").quiet()];
-        let t = tray(&Status { recording: None, warnings });
+        let t = tray(&Status { recording: None, warnings, probe: None });
         assert_eq!((t.icon, t.tooltip.as_str()), (Icon::Idle, "Waiting for a game"));
         assert_eq!(t.warnings, [("marker".to_string(), "⚠ Marker hotkey not set".to_string())]);
     }
@@ -88,7 +88,7 @@ mod tests {
             Warning::new("disk", Section::Buffer, "Disk almost full", ""),
             Warning::new("gpu", Section::Video, "No NVENC", ""),
         ];
-        let t = tray(&Status { recording: recording(120), warnings });
+        let t = tray(&Status { recording: recording(120), warnings, probe: None });
         assert_eq!(t.icon, Icon::Warning);
         assert_eq!(t.tooltip, "Disk almost full");
         assert_eq!(t.status_line, "● Recording Portal 2 · 2 min");

@@ -8,8 +8,9 @@ use crate::buffer::Buffer;
 use crate::ipc::{Recording, Reply, Request, Server, Status};
 use crate::markers::Markers;
 use crate::markers::key::Hotkeys;
+use crate::probe::Probe;
 use crate::warnings::Warnings;
-pub use crate::warnings::{Action, NO_NVENC, Section, Warning, no_nvenc};
+pub use crate::warnings::{Action, NO_NVENC, Section, Warning, no_nvenc, no_nvenc_at_start};
 
 /// What the tray and the window react to.
 #[derive(Debug, Clone)]
@@ -27,6 +28,9 @@ pub enum Event {
 #[derive(Default)]
 struct State {
     recording: Option<(u32, String, Instant)>,
+    probe: Option<Probe>,
+    /// Asked to take Nightcap off this PC once it has stopped, with the footage or without.
+    removal: Option<bool>,
     warnings: Warnings,
     quitting: bool,
     stopped: bool,
@@ -98,7 +102,31 @@ impl Hub {
             game: game.clone(),
             seconds: since.elapsed().as_secs(),
         });
-        Status { recording, warnings: state.warnings.active().to_vec() }
+        Status { recording, warnings: state.warnings.active().to_vec(), probe: state.probe.clone() }
+    }
+
+    /// What the probe at start found. Without NVENC, nothing will be recorded, unless something is already.
+    pub fn probed(&self, probe: Probe) {
+        let useless = !probe.hevc && !probe.av1;
+        let recording = {
+            let mut state = self.state();
+            state.probe = Some(probe);
+            state.recording.is_some()
+        };
+        if useless && !recording {
+            self.raise(no_nvenc_at_start());
+        }
+        self.emit(Event::Changed);
+    }
+
+    /// Quits, then takes Nightcap off this PC (the main process does, once everything is written).
+    pub fn request_removal(&self, delete_footage: bool) {
+        self.state().removal = Some(delete_footage);
+        self.quit();
+    }
+
+    pub fn removal(&self) -> Option<bool> {
+        self.state().removal
     }
 
     /// Where Markers go: told about every Recording from now on.
@@ -288,6 +316,28 @@ mod tests {
         let Reply::Status(status) = crate::ipc::send(&endpoint, Request::Status).unwrap() else { panic!() };
         assert_eq!(status.warnings, [warning("disk")]);
         assert_eq!(crate::ipc::send(&endpoint, Request::Open).unwrap(), Reply::Done);
+    }
+
+    #[test]
+    fn the_probe_is_in_the_status_and_no_nvenc_is_warned_about() {
+        let (hub, notified) = watched();
+        assert_eq!(hub.status().probe, None);
+        let probe = Probe { gpu: Some("RTX 4080".into()), hevc: true, av1: true };
+        hub.probed(probe.clone());
+        assert_eq!(hub.status().probe, Some(probe));
+        assert!(ids(&hub).is_empty());
+        hub.probed(Probe::default());
+        assert_eq!(ids(&hub), [NO_NVENC]);
+        assert_eq!(*notified.lock().unwrap(), [NO_NVENC]);
+    }
+
+    #[test]
+    fn a_removal_asked_for_quits() {
+        let (hub, _) = watched();
+        assert_eq!(hub.removal(), None);
+        hub.request_removal(true);
+        assert!(hub.quitting());
+        assert_eq!(hub.removal(), Some(true));
     }
 
     #[test]

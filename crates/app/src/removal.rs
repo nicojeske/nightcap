@@ -1,0 +1,194 @@
+//! Taking Nightcap off this PC: what it put into the desktop (autostart, on Linux the Vulkan layer and the
+//! portal's desktop file) and, if asked, the footage and the settings. The program itself is the installer's
+//! (Windows) or the user's (the AppImage). Footage is deleted Recording by Recording, never a whole folder:
+//! the root may hold other things, and on Windows the default root is the install folder.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+
+use crate::autostart::{self, remove_file};
+use crate::buffer::store::{self, Recording};
+use crate::config::Paths;
+
+/// Nightcap's footage: in the root, in the root the pointer file names, and in the one being moved away from.
+pub struct Footage {
+    roots: Vec<PathBuf>,
+    recordings: Vec<Recording>,
+}
+
+impl Footage {
+    pub fn of(paths: &Paths) -> Footage {
+        let pointed = std::fs::read_to_string(&paths.pointer).ok();
+        let pointed = pointed.map(|p| PathBuf::from(p.trim_end_matches(['\n', '\r']))).filter(|p| p.is_absolute());
+        let mut roots = vec![paths.root.clone()];
+        for root in [pointed, paths.move_from.clone()].into_iter().flatten() {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        let recordings = roots.iter().flat_map(|r| store::names(r).into_iter().filter_map(|n| store::read(r, &n)));
+        let recordings = recordings.collect();
+        Footage { roots, recordings }
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.recordings.iter().flat_map(|r| r.chunks.values()).map(|c| c.1).sum()
+    }
+
+    /// The size as the question says it.
+    pub fn size(&self) -> String {
+        format!("{:.1} GB", self.bytes() as f64 / 1e9)
+    }
+
+    /// Deletes the Recordings with their Markers, then the folders that are empty afterwards.
+    pub fn delete(&self) -> Result<()> {
+        for recording in &self.recordings {
+            store::delete(recording)?;
+        }
+        for root in &self.roots {
+            remove_empty(&root.join("video"));
+            remove_empty(&root.join("timelines"));
+            remove_empty(root);
+        }
+        Ok(())
+    }
+}
+
+/// Removes the folder if nothing is left in it.
+fn remove_empty(folder: &Path) {
+    let _ = std::fs::remove_dir(folder);
+}
+
+/// The settings, the pointer file and the log, and the folders that are empty afterwards.
+pub fn delete_settings(paths: &Paths, log: &Path) -> Result<()> {
+    for file in [&paths.settings, &paths.pointer, &log.to_path_buf(), &log.with_extension("log.old")] {
+        remove_file(file)?;
+    }
+    for folder in [paths.settings.parent(), log.parent(), Some(paths.default_root.as_path())].into_iter().flatten() {
+        remove_empty(folder);
+    }
+    Ok(())
+}
+
+/// Removes what makes the desktop start Nightcap or load its layer. The footage and the settings stay.
+pub fn remove_integration(paths: &Paths) -> Result<()> {
+    autostart::apply(&paths.config_home, false)?;
+    if cfg!(target_os = "linux") {
+        remove_layer(&paths.data_home)?;
+        remove_file(&paths.data_home.join("applications/de.nicojeske.nightcap.desktop"))?;
+    }
+    Ok(())
+}
+
+/// The manifests first: one must never name a library that is gone.
+fn remove_layer(data_home: &Path) -> Result<()> {
+    for bits in ["64", "32"] {
+        remove_file(&data_home.join(format!("vulkan/implicit_layer.d/nightcap_{bits}.json")))?;
+    }
+    for bits in ["64", "32"] {
+        let folder = data_home.join("nightcap/layer").join(bits);
+        remove_file(&folder.join("libnightcap_layer.so"))?;
+        remove_empty(&folder);
+    }
+    remove_empty(&data_home.join("nightcap/layer"));
+    remove_empty(&data_home.join("nightcap"));
+    Ok(())
+}
+
+/// Removes Nightcap from this PC: always what it put into the desktop, the footage and settings if asked.
+pub fn run(paths: &Paths, log: &Path, delete_footage: bool) -> Result<()> {
+    remove_integration(paths)?;
+    if delete_footage {
+        Footage::of(paths).delete()?;
+        delete_settings(paths, log)?;
+    }
+    Ok(())
+}
+
+// the layer and the autostart entry under test are Linux's
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::buffer::store::tests::make;
+    use std::fs;
+
+    struct Installed {
+        dir: tempfile::TempDir,
+        paths: Paths,
+        log: PathBuf,
+    }
+
+    fn write(file: &Path, text: &str) {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+
+    fn installed() -> Installed {
+        let dir = tempfile::tempdir().unwrap();
+        let t = dir.path();
+        let env = |k: &str| match k {
+            "HOME" => Some(t.display().to_string()),
+            _ => None,
+        };
+        let paths = Paths::new(env, "{}").unwrap();
+        for file in [
+            "vulkan/implicit_layer.d/nightcap_64.json",
+            "vulkan/implicit_layer.d/nightcap_32.json",
+            "vulkan/implicit_layer.d/other.json",
+            "nightcap/layer/64/libnightcap_layer.so",
+            "nightcap/layer/32/libnightcap_layer.so",
+            "applications/de.nicojeske.nightcap.desktop",
+        ] {
+            write(&paths.data_home.join(file), "x");
+        }
+        write(&autostart::entry(&paths.config_home), "x");
+        write(&paths.settings, "{}");
+        write(&paths.pointer, &format!("{}\n", paths.root.display()));
+        let log = t.join(".local/state/nightcap/nightcap.log");
+        write(&log, "x");
+        make(&paths.root, 7, 1, 6000, 100);
+        Installed { dir, paths, log }
+    }
+
+    #[test]
+    fn keeping_the_footage_removes_the_layer_and_the_desktop_files_only() {
+        let i = installed();
+        run(&i.paths, &i.log, false).unwrap();
+        let data = &i.paths.data_home;
+        assert!(!data.join("vulkan/implicit_layer.d/nightcap_64.json").exists());
+        assert!(!data.join("vulkan/implicit_layer.d/nightcap_32.json").exists());
+        assert!(data.join("vulkan/implicit_layer.d/other.json").exists());
+        assert!(!data.join("nightcap/layer").exists());
+        assert!(!data.join("applications/de.nicojeske.nightcap.desktop").exists());
+        assert!(!autostart::entry(&i.paths.config_home).exists());
+        assert!(i.paths.pointer.exists() && i.paths.settings.exists() && i.log.exists());
+        assert!(Footage::of(&i.paths).bytes() > 0);
+    }
+
+    #[test]
+    fn the_footage_option_takes_the_recordings_and_settings_and_nothing_else_in_the_root() {
+        let mut i = installed();
+        let big = i.dir.path().join("big");
+        write(&big.join("holiday.jpg"), "x");
+        write(&big.join("video/mine.mp4"), "x");
+        make(&big, 8, 2, 3000, 100);
+        i.paths.root = big.clone();
+        // the pointer still names the old root
+        let footage = Footage::of(&i.paths);
+        assert_eq!(footage.recordings.len(), 2);
+        run(&i.paths, &i.log, true).unwrap();
+        assert!(big.join("holiday.jpg").exists() && big.join("video/mine.mp4").exists());
+        assert_eq!(fs::read_dir(big.join("video")).unwrap().count(), 1);
+        assert!(!i.paths.default_root.exists(), "Nightcap's own folder is empty and goes");
+        assert!(!i.paths.pointer.exists() && !i.paths.settings.exists() && !i.log.exists());
+    }
+
+    #[test]
+    fn the_size_is_that_of_the_chunks() {
+        let i = installed();
+        // two 3 s chunks in six streams, 100 bytes each
+        assert_eq!(Footage::of(&i.paths).bytes(), 1200);
+        assert_eq!(Footage::of(&i.paths).size(), "0.0 GB");
+    }
+}

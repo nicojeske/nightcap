@@ -65,6 +65,14 @@ pub fn no_nvenc(game: &str) -> Warning {
     Warning::new(NO_NVENC, Section::Video, "Nightcap can't record: no NVENC", body)
 }
 
+/// Said by the probe at start: nothing will be recorded.
+pub fn no_nvenc_at_start() -> Warning {
+    let body = "Nightcap records with NVIDIA's video encoder (NVENC), and it didn't open on this PC: there is \
+                no NVIDIA graphics card, its driver is older than version 570, or other programs use all the \
+                encoder's sessions. Games aren't recorded until it opens. The log says what went wrong.";
+    Warning::new(NO_NVENC, Section::Video, "Nightcap can't record: no NVENC", body)
+}
+
 /// The active warnings, oldest first.
 #[derive(Default, Debug)]
 pub struct Warnings(Vec<Warning>);

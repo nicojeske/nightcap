@@ -20,9 +20,9 @@ pub struct VideoSettings {
 }
 
 impl VideoSettings {
-    /// A small AV1 stream, to see whether the encoder opens at all.
-    pub fn probe() -> VideoSettings {
-        VideoSettings { width: 640, height: 360, fps: 60, quality: Quality::Standard, codec: Codec::Av1 }
+    /// A small stream, to see whether the encoder works at all.
+    pub fn probe(codec: Codec) -> VideoSettings {
+        VideoSettings { width: 640, height: 360, fps: 60, quality: Quality::Standard, codec }
     }
 }
 
@@ -106,6 +106,19 @@ pub fn open_or_fall_back<T>(settings: VideoSettings, open: impl Fn(VideoSettings
         opened = open(VideoSettings { codec: Codec::Hevc, ..settings });
     }
     opened.context(NoNvenc)
+}
+
+/// Sends a few frames through `encoder`, to see that it really encodes; `frame` makes one of its size.
+pub fn encode_a_few(encoder: &mut VideoEncoder, mut frame: impl FnMut() -> Result<ffmpeg::frame::Video>) -> Result<()> {
+    let mut packets = 0;
+    for n in 0..3 {
+        let mut picture = frame()?;
+        picture.set_pts(Some(n));
+        packets += encoder.encode(&picture)?.len();
+    }
+    packets += encoder.finish()?.len();
+    anyhow::ensure!(packets > 0, "the encoder gave nothing back");
+    Ok(())
 }
 
 /// An open video encoder. Frames go in with their frame number as pts; packets come out in `1/fps`.
@@ -253,5 +266,20 @@ mod tests {
     fn an_hour_is_the_video_and_five_tracks() {
         // 6.2208 Mbit/s of video and 5 x 128 kbit/s of sound for 3600 s
         assert!((gb_per_hour(6_220_800) - 3.087).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_few_frames_go_through_an_encoder_that_works() {
+        let settings = VideoSettings::probe(Codec::Hevc);
+        let mut encoder = VideoEncoder::open_software("libx264", settings, ffmpeg::format::Pixel::YUV420P).unwrap();
+        let blank = || Ok(ffmpeg::frame::Video::new(ffmpeg::format::Pixel::YUV420P, settings.width, settings.height));
+        encode_a_few(&mut encoder, blank).unwrap();
+    }
+
+    #[test]
+    fn a_frame_that_cant_be_made_fails_the_try() {
+        let settings = VideoSettings::probe(Codec::Hevc);
+        let mut encoder = VideoEncoder::open_software("libx264", settings, ffmpeg::format::Pixel::YUV420P).unwrap();
+        assert!(encode_a_few(&mut encoder, || anyhow::bail!("no free frame")).is_err());
     }
 }

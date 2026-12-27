@@ -491,6 +491,7 @@ mod tests {
                 steam_root: Some(dir.path().join("steam")),
                 data_home: dir.path().join("data"),
                 pointer: dir.path().join("config/root"),
+                config_home: dir.path().into(),
                 settings: dir.path().join("config/settings.json"),
             };
             Fixture { dir, paths, free: Arc::new(AtomicU64::new(u64::MAX / 2)), hub: Hub::default() }
