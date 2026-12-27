@@ -189,6 +189,9 @@ fn capture(from: &Source, stop: &AtomicBool, send: impl Fn(i64, Vec<f32>) -> boo
         client.Start()?;
         (event, client, capture)
     };
+    // where the next packet starts if its own stamp is broken: right after the last one (the Mixer takes a
+    // later time as sound lost in between)
+    let mut next_us = None;
     'capture: while !stop.load(Ordering::Relaxed) {
         // SAFETY: the event is ours; each buffer is read for the frames it says, then released
         unsafe {
@@ -203,12 +206,14 @@ fn capture(from: &Source, stop: &AtomicBool, send: impl Fn(i64, Vec<f32>) -> boo
                     std::slice::from_raw_parts(data.cast::<f32>(), count).to_vec()
                 };
                 capture.ReleaseBuffer(frames)?;
-                // the packet's stamp is in 100 ns units; a broken one is about now
+                // the packet's stamp is in 100 ns units
+                let duration = i64::from(frames) * 1_000_000 / i64::from(SAMPLE_RATE);
                 let at_us = if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 {
-                    super::now_us() - i64::from(frames) * 1_000_000 / i64::from(SAMPLE_RATE)
+                    next_us.unwrap_or_else(|| super::now_us() - duration)
                 } else {
                     (qpc / 10) as i64
                 };
+                next_us = Some(at_us + duration);
                 if !send(at_us, samples) {
                     break 'capture;
                 }

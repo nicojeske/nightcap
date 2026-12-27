@@ -22,7 +22,7 @@ use crate::audio::Track;
 use crate::config::AudioSettings;
 use crate::recording::writer::SAMPLE_RATE;
 
-/// A piece of one Track's captured audio, interleaved stereo.
+/// A piece of one Track's captured audio, interleaved stereo: what one capture cycle brought.
 pub struct Piece {
     pub track: Track,
     /// When its first sample was played, `CLOCK_MONOTONIC` microseconds.
@@ -291,20 +291,24 @@ fn stream<'c>(
     let listener = stream
         .add_local_listener_with_user_data(send)
         .process(move |stream, send| {
-            let now = super::now_us();
-            let Some(mut buffer) = stream.dequeue_buffer() else { return };
-            let Some(data) = buffer.datas_mut().first_mut() else { return };
-            let (offset, size) = (data.chunk().offset() as usize, data.chunk().size() as usize);
-            let Some(bytes) = data.data().and_then(|d| d.get(offset..offset + size)) else { return };
-            let mut samples: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-            if samples.is_empty() {
-                return;
+            // every queued buffer: taking one per call would leave a backlog that ends in lost cycles
+            loop {
+                // SAFETY: the buffer is read here and queued back before the next one is taken
+                let raw = unsafe { stream.dequeue_raw_buffer() };
+                if raw.is_null() {
+                    break;
+                }
+                // SAFETY: a dequeued buffer of this stream, mapped (`MAP_BUFFERS`)
+                if let Some((cycle_us, mut samples)) = unsafe { read(raw) } {
+                    let duration = (samples.len() / count) as i64 * 1_000_000 / i64::from(SAMPLE_RATE);
+                    if count == routing::TAP_CHANNELS.len() {
+                        samples = routing::downmix(&samples);
+                    }
+                    let _ = send.send(Piece { track, at_us: cycle_us - duration, samples });
+                }
+                // SAFETY: dequeued above, and nothing of it is kept
+                unsafe { stream.queue_raw_buffer(raw) };
             }
-            let duration = (samples.len() / count) as i64 * 1_000_000 / i64::from(SAMPLE_RATE);
-            if count == routing::TAP_CHANNELS.len() {
-                samples = routing::downmix(&samples);
-            }
-            let _ = send.send(Piece { track, at_us: now - duration, samples });
         })
         .register()?;
 
@@ -330,12 +334,40 @@ fn stream<'c>(
     .0
     .into_inner();
     let mut params = [Pod::from_bytes(&bytes).context("describing the audio format")?];
-    let mut flags = pw::stream::StreamFlags::MAP_BUFFERS;
+    // on PipeWire's data thread (realtime where the system grants it): what the main loop or a busy PC holds
+    // up must not cost sound
+    let mut flags = pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS;
     if track == Track::Mic {
         flags |= pw::stream::StreamFlags::AUTOCONNECT;
     }
     stream.connect(spa::utils::Direction::Input, None, flags, &mut params)?;
     Ok((stream, listener))
+}
+
+/// A captured buffer's samples, and the time of the graph cycle that brought them (`CLOCK_MONOTONIC`
+/// microseconds), which stays right however late the buffer is taken.
+///
+/// # Safety
+/// `raw` is a dequeued, mapped buffer of a stream.
+unsafe fn read(raw: *mut pw::sys::pw_buffer) -> Option<(i64, Vec<f32>)> {
+    // SAFETY: a valid buffer with at least the data its count says
+    let (time, data) = unsafe {
+        let buffer = (*raw).buffer;
+        if buffer.is_null() || (*buffer).n_datas == 0 {
+            return None;
+        }
+        ((*raw).time, &*(*buffer).datas)
+    };
+    if data.data.is_null() || data.chunk.is_null() {
+        return None;
+    }
+    // SAFETY: the chunk and the mapped memory of this data
+    let bytes = unsafe {
+        let (offset, size) = ((*data.chunk).offset as usize, (*data.chunk).size as usize);
+        std::slice::from_raw_parts(data.data.cast::<u8>(), data.maxsize as usize).get(offset..offset + size)?
+    };
+    let samples: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+    (!samples.is_empty()).then_some(((time / 1000) as i64, samples))
 }
 
 fn channel_id(name: &str) -> u32 {

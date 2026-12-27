@@ -81,9 +81,11 @@ impl Mixer {
     }
 }
 
-/// How far a piece's time may be from where the last one ended before it counts as a gap (or an overlap)
-/// rather than capture jitter: 100 ms.
-const JITTER: i64 = SAMPLE_RATE as i64 / 10;
+/// How far a piece's time may be from where the last one ended before the timeline follows the time rather
+/// than the sample count (a long gap, or a source clock that drifted that far): 100 ms.
+const DRIFT: i64 = SAMPLE_RATE as i64 / 10;
+/// The shortest hole between two pieces' times that counts as sound lost in between: 2 ms.
+const LOSS: i64 = SAMPLE_RATE as i64 / 500;
 
 /// One source's samples on the Recording's timeline (interleaved stereo), silent where nothing arrived.
 #[derive(Default)]
@@ -92,8 +94,15 @@ pub struct Timeline {
     pending: VecDeque<f32>,
     /// Samples handed out already.
     taken: i64,
-    /// Where the next piece goes if it is contiguous with the last.
-    next: Option<i64>,
+    /// The last piece, if there was one.
+    last: Option<Last>,
+}
+
+struct Last {
+    /// Where its time put it, and where it went.
+    stamped: i64,
+    at: i64,
+    count: i64,
 }
 
 impl Timeline {
@@ -108,14 +117,22 @@ impl Timeline {
 
     /// Adds a piece whose first sample was played `at_us` microseconds after the Recording's start (negative:
     /// before it).
+    ///
+    /// Pieces follow each other sample by sample, whatever their times' jitter. But where one's time is at
+    /// least half a piece later than the last one's end says, a piece between them was lost, and its place
+    /// stays silent: each capture cycle's sound arrives with the time of that cycle or not at all.
     pub fn push(&mut self, at_us: i64, samples: &[f32]) {
         let stamped = at_us * i64::from(SAMPLE_RATE) / 1_000_000;
-        let at = match self.next {
-            Some(next) if (stamped - next).abs() <= JITTER => next,
+        let at = match &self.last {
+            Some(last) if (stamped - (last.at + last.count)).abs() <= DRIFT => {
+                let hole = stamped - last.stamped - last.count;
+                let lost = if hole > (last.count / 2).max(LOSS) { hole } else { 0 };
+                last.at + last.count + lost
+            }
             _ => stamped,
         };
         let count = (samples.len() / 2) as i64;
-        self.next = Some(at + count);
+        self.last = Some(Last { stamped, at, count });
         let skip = (self.taken - at).clamp(0, count);
         if skip == count {
             return;
@@ -185,13 +202,36 @@ mod tests {
     fn pieces_follow_each_other_despite_jitter() {
         let mut t = Timeline::new();
         t.push(at(0), &block(480, 0.1));
-        // stamped 5 ms late and then 5 ms early: still contiguous
-        t.push(at(15), &block(480, 0.2));
-        t.push(at(15), &block(480, 0.3));
+        // stamped 2 ms late and then 2 ms early: still contiguous
+        t.push(at(12), &block(480, 0.2));
+        t.push(at(18), &block(480, 0.3));
         let out = t.take_until(1440);
         assert_eq!(out[480 * 2], 0.2);
         assert_eq!(out[960 * 2], 0.3);
         assert_eq!(out[1439 * 2], 0.3);
+    }
+
+    #[test]
+    fn a_lost_piece_leaves_silence_where_it_was() {
+        let mut t = Timeline::new();
+        t.push(at(0), &block(480, 0.1));
+        // the 10 ms from 10 ms on never arrived: what follows must not move up into their place
+        t.push(at(20), &block(480, 0.2));
+        t.push(at(30), &block(480, 0.3));
+        let out = t.take_until(1920);
+        assert!(out[480 * 2..960 * 2].iter().all(|&v| v == 0.0));
+        assert_eq!(out[960 * 2], 0.2);
+        assert_eq!(out[1440 * 2], 0.3);
+    }
+
+    #[test]
+    fn a_source_clock_that_drifts_stays_contiguous() {
+        let mut t = Timeline::new();
+        // every piece stamped 0.1 ms further off than the last: no single step is a loss
+        for i in 0..100 {
+            t.push(i * 10_100, &block(480, 0.5));
+        }
+        assert!(t.take_until(48_000).iter().all(|&v| v == 0.5));
     }
 
     #[test]

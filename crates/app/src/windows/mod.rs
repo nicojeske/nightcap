@@ -5,7 +5,6 @@ mod audio_capture;
 mod capture;
 pub mod daemon;
 mod frames;
-mod muxer;
 mod procs;
 pub mod registry;
 mod tracks;

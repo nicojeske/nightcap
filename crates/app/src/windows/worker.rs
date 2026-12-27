@@ -17,12 +17,12 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
 use super::capture::WindowCapture;
 use super::frames::Frames;
-use super::muxer::Muxer;
 use super::tracks::Captures;
 use super::{now_us, window};
 use crate::audio::Mixer;
 use crate::config::AudioSettings;
 use crate::encode::VideoSettings;
+use crate::recording::muxer::Muxer;
 use crate::recording::writer::{NewRecording, SAMPLE_RATE, Writer};
 
 pub const FPS: u32 = 60;
