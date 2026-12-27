@@ -86,7 +86,7 @@ def marker_lands(ev: Evidence):
 - `prepare(run)` runs before the recorder starts: lay out files a feature reads (the fake Steam's `localconfig.vdf`, `UserGameStats_*.bin`; for those, extend `home.py` or write into `run.session.home` / through `run.vm.ps`).
 - `during(run)` runs while the game runs and the recorder records. `run.session` / `run.vm` drive the platform, `run.app` is the fake game's path, `run.notes` carries what the judge needs.
 - The judge gets the `Evidence`: `ev.root`, `ev.recording` (`nightcap_e2e.recording.Recording`), `ev.video` (frame times and decoded frame codes), `ev.tones` (per stream), `ev.frames` (fakeapp's frame log), `ev.notes`, `ev.launched` / `ev.exited`.
-- `platforms=("linux",)` limits a check to one platform. A check that crashes counts as failed.
+- `platforms=("linux",)` limits a check, its hooks included, to one platform. A check that crashes counts as failed.
 - A feature that needs a different scenario (two games at once, an `Install=1` launch, attaching to a running game) adds its own step to `run_linux` / `run_windows`, behind a hook or a flag. Keep the default run one game.
 - A background app that a `during` hook starts itself (a late voice app) is named in `prepare` as `run.notes["late_roles"] = ["voice"]`, so the run doesn't start it up front (Linux).
 

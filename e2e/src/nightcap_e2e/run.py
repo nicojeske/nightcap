@@ -149,7 +149,7 @@ def run_linux(r: Run) -> Evidence:
         ev_dir.mkdir()
         ev_in = f"{s.inside_home}/e2e"
         rec.deliver(s)
-        for c in hooks("prepare"):
+        for c in hooks("prepare", "linux"):
             c.prepare(r)
 
         rec.start(s, logs / "recorder.log")
@@ -185,7 +185,7 @@ def run_linux(r: Run) -> Evidence:
         with _salvage(rec, logs / "recorder"):
             rec.wait_recording(30)
             sampler.mark("game_start")
-            for c in hooks("during"):
+            for c in hooks("during", "linux"):
                 c.during(r)
             rc = game.wait(a.duration + 120)
             exited = datetime.now(UTC)
@@ -274,7 +274,7 @@ def run_windows(r: Run) -> Evidence:
         vm.ps(f"Copy-Item '{inbox}\\fakeapp.exe' '{game_dir}\\fakeapp.exe'")
         r.app = app = f"{game_dir}\\fakeapp.exe"
         rec.deliver(vm, fast=a.fast)
-        for c in hooks("prepare"):
+        for c in hooks("prepare", "windows"):
             c.prepare(r)
 
         rec.start(vm)
@@ -291,7 +291,7 @@ def run_windows(r: Run) -> Evidence:
         )
         with _salvage(rec, logs / "recorder"):
             rec.wait_recording(60)
-            for c in hooks("during"):
+            for c in hooks("during", "windows"):
                 c.during(r)
             res = task.wait(a.duration + 300)
             exited = datetime.now(UTC)
@@ -325,8 +325,9 @@ def load_features() -> None:
         importlib.import_module(f"{features.__name__}.{m.name}")
 
 
-def hooks(kind: str) -> list[checks.Check]:
-    return [c for c in checks.CHECKS if getattr(c, kind)]
+def hooks(kind: str, platform: str) -> list[checks.Check]:
+    """The checks with a `prepare` or `during` hook to run on this platform."""
+    return [c for c in checks.CHECKS if getattr(c, kind) and platform in c.platforms]
 
 
 PLATFORMS = {"linux": run_linux, "windows": run_windows}
