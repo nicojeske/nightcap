@@ -1,18 +1,30 @@
-//! What the PC plays: the default output's monitor, captured through PipeWire. (The Mix; the other Tracks
-//! come with "Linux Tracks".)
+//! The four Tracks' sound, through PipeWire. The Mic Track is an ordinary capture of a source. The Game, Voice
+//! and Other Tracks are taps: capture streams of Nightcap's own that nothing connects by itself, into which the
+//! matching apps' output ports are linked besides wherever they play, so what the user hears stays as it is.
+//! The registry is watched, so apps that start later or make their streams anew are picked up.
 
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use pipewire as pw;
 use pw::spa;
 use pw::spa::pod::Pod;
+use pw::types::ObjectType;
 
+use super::procs;
+use super::routing::{self, Graph, Output, Port, Processes, Props};
+use crate::audio::Track;
+use crate::config::AudioSettings;
 use crate::recording::writer::SAMPLE_RATE;
 
-/// A piece of captured audio, interleaved stereo.
+/// A piece of one Track's captured audio, interleaved stereo.
 pub struct Piece {
+    pub track: Track,
     /// When its first sample was played, `CLOCK_MONOTONIC` microseconds.
     pub at_us: i64,
     pub samples: Vec<f32>,
@@ -25,12 +37,13 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn start() -> Result<Capture> {
+    /// Captures for the Game that runs under the `reaper` process.
+    pub fn start(reaper: u32, settings: AudioSettings) -> Result<Capture> {
         let (send, pieces) = mpsc::channel();
         let (quit, quit_receiver) = pw::channel::channel();
         let (ready_send, ready) = mpsc::channel();
         let thread = thread::Builder::new().name("audio".into()).spawn(move || {
-            if let Err(e) = run(send, quit_receiver, &ready_send) {
+            if let Err(e) = run(reaper, settings, send, quit_receiver, &ready_send) {
                 let _ = ready_send.send(Err(e));
             }
         })?;
@@ -48,40 +61,262 @@ impl Drop for Capture {
     }
 }
 
-fn run(send: mpsc::Sender<Piece>, quit: pw::channel::Receiver<()>, ready: &mpsc::Sender<Result<()>>) -> Result<()> {
+/// The Game's processes and their neighbours, read from `/proc` when first asked for.
+struct Procs {
+    reaper: u32,
+    game: OnceCell<HashMap<u32, String>>,
+}
+
+impl Processes for Procs {
+    fn game(&self) -> &HashMap<u32, String> {
+        self.game.get_or_init(|| procs::tree(self.reaper))
+    }
+    fn comm(&self, pid: u32) -> Option<String> {
+        procs::comm(pid)
+    }
+}
+
+/// A bound object, kept for its events.
+type Bound = (Box<dyn pw::proxy::ProxyT>, Box<dyn pw::proxy::Listener>);
+
+#[derive(Default)]
+struct State {
+    graph: Graph,
+    bound: HashMap<u32, Bound>,
+    /// The links made, by (output port, input port).
+    links: HashMap<(u32, u32), pw::link::Link>,
+    /// Something changed since the links were last brought up to date.
+    changed: bool,
+}
+
+fn run(
+    reaper: u32,
+    settings: AudioSettings,
+    send: mpsc::Sender<Piece>,
+    quit: pw::channel::Receiver<()>,
+    ready: &mpsc::Sender<Result<()>>,
+) -> Result<()> {
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
     let core = context.connect_rc(None).context("connecting to PipeWire")?;
-    let props = pw::properties::properties! {
+    let registry = core.get_registry_rc().context("reading PipeWire's registry")?;
+    let state = Rc::new(RefCell::new(State::default()));
+
+    let mut streams = vec![];
+    for (track, name) in
+        [(Track::Game, "nightcap-game"), (Track::Voice, "nightcap-voice"), (Track::Other, "nightcap-other")]
+    {
+        let mut props = capture_props(name);
+        props.insert("node.autoconnect", "false");
+        streams.push((track, stream(&core, track, props, &routing::TAP_CHANNELS, send.clone())?));
+    }
+    let mut props = capture_props("nightcap-mic");
+    if let Some(mic) = &settings.mic {
+        // the chosen source or silence, never another one; linked again when it comes back
+        props.insert("target.object", mic.as_str());
+        props.insert("node.dont-fallback", "true");
+        props.insert("node.linger", "true");
+    }
+    let mic = stream(&core, Track::Mic, props, &["FL", "FR"], send)?;
+
+    let _registry_listener = registry
+        .add_listener_local()
+        .global({
+            let (state, registry) = (state.clone(), registry.clone());
+            move |global| add(&state, &registry, global)
+        })
+        .global_remove({
+            let state = state.clone();
+            move |id| {
+                let mut state = state.borrow_mut();
+                state.graph.remove(id);
+                state.bound.remove(&id);
+                state.links.retain(|&(out, input), _| out != id && input != id);
+                state.changed = true;
+            }
+        })
+        .register();
+
+    let timer = mainloop.loop_().add_timer({
+        let (state, core) = (state.clone(), core.clone());
+        let taps: Vec<(Track, *const pw::stream::Stream)> =
+            streams.iter().map(|(track, (s, _))| (*track, &**s as *const pw::stream::Stream)).collect();
+        move |_| {
+            // SAFETY: the streams outlive the timer source, which is dropped before them
+            let taps = taps.iter().map(|&(track, s)| (track, unsafe { &*s }.node_id())).collect();
+            update(&mut state.borrow_mut(), &core, &taps, reaper, &settings.voice_apps);
+        }
+    });
+    let tick = Duration::from_millis(100);
+    timer.update_timer(Some(tick), Some(tick)).into_result().context("starting the audio timer")?;
+
+    let _quit = quit.attach(mainloop.loop_(), {
+        let mainloop = mainloop.clone();
+        move |()| mainloop.quit()
+    });
+    let _ = ready.send(Ok(()));
+    mainloop.run();
+    drop(timer);
+    drop(state.borrow_mut().links.drain().collect::<Vec<_>>());
+    drop(mic);
+    Ok(())
+}
+
+/// Brings the links up to date with what plays now.
+fn update(state: &mut State, core: &pw::core::CoreRc, taps: &HashMap<Track, u32>, reaper: u32, voice_apps: &[String]) {
+    if !std::mem::take(&mut state.changed) {
+        return;
+    }
+    state.graph.classify(&Procs { reaper, game: OnceCell::new() }, voice_apps);
+    let wanted = state.graph.wanted_links(taps);
+    state.links.retain(|link, _| wanted.contains(link));
+    for &(out, input) in &wanted {
+        if state.links.contains_key(&(out, input)) {
+            continue;
+        }
+        let ports = (state.graph.ports.get(&out), state.graph.ports.get(&input));
+        let (Some(from), Some(to)) = ports else { continue };
+        let props = pw::properties::properties! {
+            "link.output.port" => out.to_string(),
+            "link.input.port" => input.to_string(),
+            "link.output.node" => from.node.to_string(),
+            "link.input.node" => to.node.to_string(),
+            // the link goes when Nightcap does
+            "object.linger" => "false",
+        };
+        match core.create_object::<pw::link::Link>("link-factory", &props) {
+            Ok(link) => drop(state.links.insert((out, input), link)),
+            Err(e) => log::warn!("can't link port {out} to {input}: {e}"),
+        }
+    }
+    // the tap nodes and their ports may not be there yet
+    if taps.values().any(|&node| !state.graph.ports.values().any(|p| p.node == node)) {
+        state.changed = true;
+    }
+}
+
+/// Takes a new global into the graph, binding it if its properties are needed.
+fn add(
+    state: &Rc<RefCell<State>>,
+    registry: &pw::registry::RegistryRc,
+    global: &pw::registry::GlobalObject<&spa::utils::dict::DictRef>,
+) {
+    let id = global.id;
+    let Some(props) = global.props else { return };
+    let number = |key: &str| props.get(key).and_then(|v| v.parse::<u32>().ok());
+    let mut st = state.borrow_mut();
+    match global.type_ {
+        ObjectType::Node => {
+            let class = props.get("media.class").unwrap_or_default();
+            if class.starts_with("Audio/Sink") || class == "Audio/Duplex" {
+                st.graph.sinks.insert(id);
+            } else if class == "Stream/Output/Audio" {
+                st.graph.outputs.insert(id, Output::default());
+                let Ok(node) = registry.bind::<pw::node::Node, _>(global) else { return };
+                let listener = node
+                    .add_listener_local()
+                    .info({
+                        let state = Rc::downgrade(state);
+                        move |info| {
+                            let (Some(state), Some(props)) = (state.upgrade(), info.props()) else { return };
+                            let mut state = state.borrow_mut();
+                            state.graph.set_output_props(id, owned(props));
+                            state.changed = true;
+                        }
+                    })
+                    .register();
+                st.bound.insert(id, (Box::new(node), Box::new(listener)));
+            }
+        }
+        ObjectType::Client => {
+            let Ok(client) = registry.bind::<pw::client::Client, _>(global) else { return };
+            let listener = client
+                .add_listener_local()
+                .info({
+                    let state = Rc::downgrade(state);
+                    move |info| {
+                        let (Some(state), Some(props)) = (state.upgrade(), info.props()) else { return };
+                        let mut state = state.borrow_mut();
+                        state.graph.clients.insert(id, owned(props));
+                        state.changed = true;
+                    }
+                })
+                .register();
+            st.bound.insert(id, (Box::new(client), Box::new(listener)));
+        }
+        ObjectType::Port => {
+            let Some(node) = number("node.id") else { return };
+            if props.get("port.monitor") != Some("true") {
+                let output = props.get("port.direction") == Some("out");
+                let channel = props.get("audio.channel").unwrap_or_default().into();
+                st.graph.ports.insert(id, Port { node, output, channel });
+            }
+        }
+        ObjectType::Link => {
+            let (Some(from), Some(to)) = (number("link.output.node"), number("link.input.node")) else { return };
+            st.graph.links.insert(id, (from, to));
+        }
+        _ => return,
+    }
+    st.changed = true;
+}
+
+fn owned(props: &spa::utils::dict::DictRef) -> Props {
+    props.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+fn capture_props(name: &str) -> pw::properties::PropertiesBox {
+    pw::properties::properties! {
         *pw::keys::MEDIA_TYPE => "Audio",
         *pw::keys::MEDIA_CATEGORY => "Capture",
-        // the monitor of the default sink, following it when the default changes
-        *pw::keys::STREAM_CAPTURE_SINK => "true",
-        *pw::keys::NODE_NAME => "nightcap-mix",
-    };
-    let stream = pw::stream::StreamBox::new(&core, "Nightcap", props)?;
-    let _listener = stream
+        *pw::keys::APP_NAME => routing::OWN_APP,
+        *pw::keys::NODE_NAME => name,
+    }
+}
+
+type Stream<'c> = (pw::stream::StreamBox<'c>, pw::stream::StreamListener<mpsc::Sender<Piece>>);
+
+/// A capture stream of `track`, in the layout `channels`, sending what it gets as stereo pieces. Mic has
+/// PipeWire connect it; a tap waits for links.
+fn stream<'c>(
+    core: &'c pw::core::Core,
+    track: Track,
+    props: pw::properties::PropertiesBox,
+    channels: &[&str],
+    send: mpsc::Sender<Piece>,
+) -> Result<Stream<'c>> {
+    let stream = pw::stream::StreamBox::new(core, routing::OWN_APP, props)?;
+    let count = channels.len();
+    let listener = stream
         .add_local_listener_with_user_data(send)
-        .process(|stream, send| {
+        .process(move |stream, send| {
             let now = super::now_us();
             let Some(mut buffer) = stream.dequeue_buffer() else { return };
             let Some(data) = buffer.datas_mut().first_mut() else { return };
             let (offset, size) = (data.chunk().offset() as usize, data.chunk().size() as usize);
             let Some(bytes) = data.data().and_then(|d| d.get(offset..offset + size)) else { return };
-            let samples: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+            let mut samples: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
             if samples.is_empty() {
                 return;
             }
-            let duration = samples.len() as i64 / 2 * 1_000_000 / i64::from(SAMPLE_RATE);
-            let _ = send.send(Piece { at_us: now - duration, samples });
+            let duration = (samples.len() / count) as i64 * 1_000_000 / i64::from(SAMPLE_RATE);
+            if count == routing::TAP_CHANNELS.len() {
+                samples = routing::downmix(&samples);
+            }
+            let _ = send.send(Piece { track, at_us: now - duration, samples });
         })
         .register()?;
 
     let mut format = spa::param::audio::AudioInfoRaw::new();
     format.set_format(spa::param::audio::AudioFormat::F32LE);
     format.set_rate(SAMPLE_RATE);
-    format.set_channels(2);
+    format.set_channels(count as u32);
+    let mut position = [0; spa::param::audio::MAX_CHANNELS];
+    for (slot, channel) in position.iter_mut().zip(channels) {
+        *slot = channel_id(channel);
+    }
+    format.set_position(position);
     let object = spa::pod::Object {
         type_: spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
         id: spa::param::ParamType::EnumFormat.as_raw(),
@@ -95,17 +330,25 @@ fn run(send: mpsc::Sender<Piece>, quit: pw::channel::Receiver<()>, ready: &mpsc:
     .0
     .into_inner();
     let mut params = [Pod::from_bytes(&bytes).context("describing the audio format")?];
-    stream.connect(
-        spa::utils::Direction::Input,
-        None,
-        pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
-        &mut params,
-    )?;
-    let _quit = quit.attach(mainloop.loop_(), {
-        let mainloop = mainloop.clone();
-        move |()| mainloop.quit()
-    });
-    let _ = ready.send(Ok(()));
-    mainloop.run();
-    Ok(())
+    let mut flags = pw::stream::StreamFlags::MAP_BUFFERS;
+    if track == Track::Mic {
+        flags |= pw::stream::StreamFlags::AUTOCONNECT;
+    }
+    stream.connect(spa::utils::Direction::Input, None, flags, &mut params)?;
+    Ok((stream, listener))
+}
+
+fn channel_id(name: &str) -> u32 {
+    use spa::sys::*;
+    match name {
+        "FL" => SPA_AUDIO_CHANNEL_FL,
+        "FR" => SPA_AUDIO_CHANNEL_FR,
+        "FC" => SPA_AUDIO_CHANNEL_FC,
+        "LFE" => SPA_AUDIO_CHANNEL_LFE,
+        "RL" => SPA_AUDIO_CHANNEL_RL,
+        "RR" => SPA_AUDIO_CHANNEL_RR,
+        "SL" => SPA_AUDIO_CHANNEL_SL,
+        "SR" => SPA_AUDIO_CHANNEL_SR,
+        _ => SPA_AUDIO_CHANNEL_UNKNOWN,
+    }
 }
