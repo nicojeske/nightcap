@@ -221,10 +221,8 @@ fn add(
                         move |info| {
                             let (Some(state), Some(props)) = (state.upgrade(), info.props()) else { return };
                             let mut state = state.borrow_mut();
-                            if let Some(output) = state.graph.outputs.get_mut(&id) {
-                                output.props = Some(owned(props));
-                                state.changed = true;
-                            }
+                            state.graph.set_output_props(id, owned(props));
+                            state.changed = true;
                         }
                     })
                     .register();

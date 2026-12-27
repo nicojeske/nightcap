@@ -85,6 +85,16 @@ pub struct Graph {
 }
 
 impl Graph {
+    /// Takes what a stream's node says about itself. A node that was only just made may report no properties
+    /// yet; those would decide nothing, so it waits for the real ones.
+    pub fn set_output_props(&mut self, id: u32, props: Props) {
+        if let Some(output) = self.outputs.get_mut(&id)
+            && props.contains_key("media.class")
+        {
+            output.props = Some(props);
+        }
+    }
+
     pub fn remove(&mut self, id: u32) {
         self.outputs.remove(&id);
         self.clients.remove(&id);
@@ -114,7 +124,14 @@ impl Graph {
                 continue;
             };
             let Some(client) = self.clients.get(&client) else { continue };
-            stream.track = Some(track_of(props, client, processes, voice_apps));
+            let track = track_of(props, client, processes, voice_apps);
+            let name = props.get("application.name").or_else(|| props.get("node.name"));
+            let name = name.map_or("an unnamed app", String::as_str);
+            match track {
+                Some(track) => log::info!("{name} plays on the {track:?} Track"),
+                None => log::info!("{name} is Nightcap's own: on no Track"),
+            }
+            stream.track = Some(track);
         }
     }
 
@@ -246,7 +263,8 @@ mod tests {
         let mut g = Graph::default();
         g.sinks.insert(SINK);
         g.clients.insert(CLIENT, props(&[("application.process.binary", "mpv")]));
-        g.outputs.insert(STREAM, Output { props: Some(props(&[("client.id", "2")])), ..Output::default() });
+        g.outputs.insert(STREAM, Output::default());
+        g.set_output_props(STREAM, props(&[("media.class", "Stream/Output/Audio"), ("client.id", "2")]));
         for (id, node, output, channel) in [
             (10, STREAM, true, "FL"),
             (11, STREAM, true, "FR"),
@@ -303,6 +321,17 @@ mod tests {
         let client = g.clients.remove(&CLIENT).unwrap();
         assert_eq!(links(&mut g), []);
         g.clients.insert(CLIENT, client);
+        assert_eq!(links(&mut g), [(10, 20), (11, 21)]);
+    }
+
+    #[test]
+    fn a_stream_waits_for_its_own_properties() {
+        let mut g = graph();
+        g.outputs.insert(STREAM, Output::default());
+        // a node just made reports none yet
+        g.set_output_props(STREAM, Props::new());
+        assert_eq!(links(&mut g), []);
+        g.set_output_props(STREAM, props(&[("media.class", "Stream/Output/Audio"), ("client.id", "2")]));
         assert_eq!(links(&mut g), [(10, 20), (11, 21)]);
     }
 
