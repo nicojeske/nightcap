@@ -16,10 +16,11 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use super::audio_capture::Capture;
 use super::capture::WindowCapture;
 use super::frames::Frames;
+use super::muxer::Muxer;
 use super::{now_us, window};
 use crate::audio::Timeline;
 use crate::encode::VideoSettings;
-use crate::recording::writer::{NewRecording, SAMPLE_RATE, TRACKS, Writer};
+use crate::recording::writer::{NewRecording, SAMPLE_RATE, Writer};
 
 pub const FPS: u32 = 60;
 /// How far the Mix is written behind the video, for the captured audio to arrive.
@@ -99,25 +100,28 @@ fn record(
         video: encoder.parameters(),
         bitrate: encoder.bitrate,
     };
-    let mut writer = Writer::create(&job.root, new, OffsetDateTime::now_utc)?;
+    let writer = Writer::create(&job.root, new, OffsetDateTime::now_utc)?;
     log::info!("recording {} at {}x{} into {}", job.game, size.0, size.1, writer.folder().display());
+    let muxer = Muxer::start(writer)?;
 
     let start = now_us();
     let mut mix = Timeline::new();
     let mut frames: u64 = 0;
     let mut mixed: u64 = 0;
-    loop {
+    'recording: loop {
         let due = (now_us() - start) as u64 * u64::from(FPS) / 1_000_000;
         while frames <= due {
             let mut frame = frames_of.frame(capture, &capture.latest())?;
             frame.set_pts(Some(frames as i64));
             for packet in encoder.encode(&frame)? {
-                writer.write_video(packet)?;
+                if !muxer.video(packet) {
+                    break 'recording;
+                }
             }
             frames += 1;
         }
         let video = frames * u64::from(SAMPLE_RATE) / u64::from(FPS);
-        write_mix(&mut writer, audio, &mut mix, start, &mut mixed, video.saturating_sub(AUDIO_LAG))?;
+        write_mix(&muxer, audio, &mut mix, start, &mut mixed, video.saturating_sub(AUDIO_LAG));
 
         if ended() || size_of(capture).is_some_and(|now| now != size) {
             break;
@@ -126,37 +130,25 @@ fn record(
         thread::sleep(Duration::from_micros((next - now_us()).max(0) as u64));
     }
     for packet in encoder.finish()? {
-        writer.write_video(packet)?;
+        muxer.video(packet);
     }
     // the last of the sound is still on its way
     thread::sleep(Duration::from_millis(100));
     let video = frames * u64::from(SAMPLE_RATE) / u64::from(FPS);
-    write_mix(&mut writer, audio, &mut mix, start, &mut mixed, video)?;
-    let folder = writer.finish()?;
+    write_mix(&muxer, audio, &mut mix, start, &mut mixed, video);
+    // says why, if the writing failed along the way
+    let folder = muxer.finish()?;
     log::info!("finished {} ({:.1} s)", folder.display(), frames as f64 / f64::from(FPS));
     Ok(())
 }
 
-/// Writes the Tracks up to sample `until`: the Mix as captured, the others silent until they are captured.
-fn write_mix(
-    writer: &mut Writer,
-    audio: &Capture,
-    mix: &mut Timeline,
-    start: i64,
-    written: &mut u64,
-    until: u64,
-) -> Result<()> {
+/// Hands the muxer the Mix up to sample `until`, as captured.
+fn write_mix(muxer: &Muxer, audio: &Capture, mix: &mut Timeline, start: i64, written: &mut u64, until: u64) {
     for piece in audio.pieces.try_iter() {
         mix.push(piece.at_us - start, &piece.samples);
     }
-    if until <= *written {
-        return Ok(());
+    if until > *written {
+        muxer.mix(mix.take_until(until));
+        *written = until;
     }
-    let samples = mix.take_until(until);
-    let silence = vec![0.0; samples.len()];
-    let mut tracks: [&[f32]; TRACKS] = [&silence; TRACKS];
-    tracks[0] = &samples;
-    writer.write_audio(tracks)?;
-    *written = until;
-    Ok(())
 }
