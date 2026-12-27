@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-export type SectionId = "status" | "video" | "audio" | "marker" | "games" | "buffer";
+export type SectionId = "status" | "video" | "audio" | "marker" | "games" | "buffer" | "about";
 
 export interface Warning {
   id: string;
@@ -14,10 +14,26 @@ export interface Warning {
   quiet?: boolean;
 }
 
+export interface Probe {
+  gpu: string | null;
+  hevc: boolean;
+  av1: boolean;
+}
+
+export interface AboutInfo {
+  autostart: boolean;
+  /** Nightcap removes itself here (Linux). */
+  removable: boolean;
+  /** Bytes of all the footage. */
+  footage: number;
+}
+
 export interface State {
   status: {
     recording: { appid: number; game: string; seconds: number } | null;
     warnings: Warning[];
+    /** What this PC records with; null until the probe at start has answered. */
+    probe: Probe | null;
   };
   version: string;
 }
@@ -117,6 +133,9 @@ export const api = {
   setMarkerSound: (sound: boolean) => invoke<void>("set_marker_sound", { sound }),
   video: () => invoke<VideoInfo>("video"),
   setVideo: (video: VideoPrefs) => invoke<void>("set_video", { video }),
+  about: () => invoke<AboutInfo>("about"),
+  setAutostart: (on: boolean) => invoke<void>("set_autostart", { on }),
+  removeNightcap: (deleteFootage: boolean) => invoke<void>("remove_nightcap", { deleteFootage }),
   state: () => invoke<State>("state"),
   takeView: () => invoke<View | null>("take_view"),
   audio: () => invoke<Audio>("audio"),
