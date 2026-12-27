@@ -53,13 +53,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub fn binder(hub: Arc<Hub>, data_home: &Path, exe: &Path) -> Result<Binding> {
     let connection = Connection::session().context("no session bus")?;
     // the portal knows a program that isn't a Flatpak by what it registers as, which needs a desktop file
-    if let Err(e) = write_desktop_file(data_home, exe) {
+    let written = write_desktop_file(data_home, exe).unwrap_or_else(|e| {
         log::warn!("no desktop file: {e:#}");
-    }
-    let registry = Proxy::new(&connection, PORTAL, PATH, "org.freedesktop.host.portal.Registry")?;
-    if let Err(e) = registry.call_method("Register", &(APP_ID, Vardict::new())) {
-        log::info!("the portal didn't take Nightcap's id: {e}");
-    }
+        false
+    });
+    register(&connection, written)?;
     let shortcuts = Proxy::new(&connection, PORTAL, PATH, SHORTCUTS)?;
     let version: u32 = shortcuts.get_property("version").context("no GlobalShortcuts portal")?;
     let portal = Arc::new(Portal {
@@ -84,18 +82,33 @@ pub fn binder(hub: Arc<Hub>, data_home: &Path, exe: &Path) -> Result<Binding> {
     Ok(Binding(portal))
 }
 
-/// Writes Nightcap's desktop file unless one is installed.
-fn write_desktop_file(data_home: &Path, exe: &Path) -> Result<()> {
+/// Tells the portal who this is. A desktop file written a moment ago takes the portal a moment to see.
+fn register(connection: &Connection, new_file: bool) -> Result<()> {
+    let registry = Proxy::new(connection, PORTAL, PATH, "org.freedesktop.host.portal.Registry")?;
+    for attempt in 1.. {
+        let Err(e) = registry.call_method("Register", &(APP_ID, Vardict::new())) else { break };
+        if !new_file || attempt == 10 {
+            log::info!("the portal didn't take Nightcap's id: {e}");
+            break;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    Ok(())
+}
+
+/// Writes Nightcap's desktop file unless one is installed; true if it did.
+fn write_desktop_file(data_home: &Path, exe: &Path) -> Result<bool> {
     let name = format!("applications/{APP_ID}.desktop");
     let file = data_home.join(&name);
     if file.exists() || PathBuf::from("/usr/share").join(&name).exists() {
-        return Ok(());
+        return Ok(false);
     }
     let dir = file.parent().context("no folder")?;
     std::fs::create_dir_all(dir)?;
     let exec = exe.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
     let text = format!("[Desktop Entry]\nType=Application\nName=Nightcap\nExec=\"{exec}\"\nNoDisplay=true\n");
-    std::fs::write(&file, text).with_context(|| format!("writing {}", file.display()))
+    std::fs::write(&file, text).with_context(|| format!("writing {}", file.display()))?;
+    Ok(true)
 }
 
 /// The desktop's words for Nightcap's shortcut, if it is bound to a key.
@@ -201,7 +214,7 @@ impl Portal {
                 shortcut.insert("preferred_trigger", Value::from(suggestion.as_str()));
             }
             let options = HashMap::from([("handle_token", Value::from(token))]);
-            portal.call("BindShortcuts", &(&session, [(SHORTCUT, shortcut)], "", options))
+            portal.call("BindShortcuts", &(&session, vec![(SHORTCUT, shortcut)], "", options))
         })?;
         let bound = trigger(&shortcuts_of(&results));
         let none = bound.is_none();

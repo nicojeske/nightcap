@@ -185,7 +185,12 @@ impl Hotkey {
 
     /// The trigger the GlobalShortcuts portal is asked to prefer (the XDG shortcuts specification).
     pub fn portal_trigger(&self) -> String {
-        self.joined(["CTRL", "ALT", "SHIFT", "LOGO"], self.key.keysym)
+        let trigger = self.joined(["CTRL", "ALT", "SHIFT", "LOGO"], self.key.keysym);
+        // KDE takes a keypad's keysym for the main block's key unless the trigger says NUM
+        match trigger.rsplit_once("KP_") {
+            Some((modifiers, key)) => format!("{modifiers}NUM+KP_{key}"),
+            None => trigger,
+        }
     }
 
     fn joined(&self, names: [&str; 4], key: &str) -> String {
@@ -223,13 +228,13 @@ mod tests {
 
     /// (Steam's value, Nightcap's own form, Windows modifiers and virtual key, portal trigger)
     const KEYS: &[(&str, &str, (u32, u32), &str)] = &[
-        ("KEY_PAD_MINUS", "PAD_MINUS", (0, 0x6D), "KP_Subtract"),
+        ("KEY_PAD_MINUS", "PAD_MINUS", (0, 0x6D), "NUM+KP_Subtract"),
         ("KEY_F12", "F12", (0, 0x7B), "F12"),
         ("Ctrl\tKEY_F11", "Ctrl+F11", (MOD_CONTROL, 0x7A), "CTRL+F11"),
         ("Shift\tAlt\tKEY_M", "Alt+Shift+M", (MOD_ALT | MOD_SHIFT, 0x4D), "ALT+SHIFT+m"),
         ("KEY_5", "5", (0, 0x35), "5"),
-        ("KEY_PAD_7", "PAD_7", (0, 0x67), "KP_7"),
-        ("KEY_PAD_PLUS", "PAD_PLUS", (0, 0x6B), "KP_Add"),
+        ("KEY_PAD_7", "PAD_7", (0, 0x67), "NUM+KP_7"),
+        ("KEY_PAD_PLUS", "PAD_PLUS", (0, 0x6B), "NUM+KP_Add"),
         ("KEY_INSERT", "INSERT", (0, 0x2D), "Insert"),
         ("KEY_PAGEDOWN", "PAGEDOWN", (0, 0x22), "Next"),
         ("KEY_BACKQUOTE", "BACKQUOTE", (0, 0xC0), "grave"),
@@ -256,7 +261,7 @@ mod tests {
     #[test]
     fn the_keypads_enter_has_no_windows_key_of_its_own() {
         let key = steam("KEY_PAD_ENTER");
-        assert_eq!(key.portal_trigger(), "KP_Enter");
+        assert_eq!(key.portal_trigger(), "NUM+KP_Enter");
         assert_eq!(key.windows(), None);
     }
 
