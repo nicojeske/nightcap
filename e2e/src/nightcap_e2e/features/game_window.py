@@ -219,7 +219,8 @@ def _launcher(ev, seen, made) -> list[str]:
     problems = []
     if launcher["size"] != (960, 540) or game["size"] != _size(ev.platform):
         problems.append(f"sizes {launcher['size']} then {game['size']}")
-    return problems + _lasting(launcher, 8, 17) + _lasting(game, 20, 32)
+    # Steam's runtime container and the GPU take a few of the launcher's 12 s to start
+    return problems + _lasting(launcher, 5, 17) + _lasting(game, 20, 32)
 
 
 _register("window.launcher_switch", "launcher", _one_game("--launcher 12 --no-audio", 30, "launcher"), _launcher)
@@ -308,7 +309,7 @@ def _two_games(ev, seen, made) -> list[str]:
     if appids != [SCENARIO_GAME.appid, SECOND_GAME.appid, SCENARIO_GAME.appid]:
         return [f"Recordings of {appids}, want the first Game, the second, the first again"]
     # the second Game is launched 12 s into the first, and takes longer to show in the VM
-    return _lasting(made[0], 8, 25) + _lasting(made[1], 9, 16) + _lasting(made[2], 8, 22)
+    return _lasting(made[0], 5, 25) + _lasting(made[1], 9, 16) + _lasting(made[2], 8, 22)
 
 
 _register("detection.newest_game", "two_games", _run_two, _two_games)
