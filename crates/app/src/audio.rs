@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use crate::recording::writer::{SAMPLE_RATE, TRACKS};
 
 /// A Track with a source of its own; the Mix is made of them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Track {
     Game,
     Mic,
@@ -31,10 +31,12 @@ pub const DEFAULT_VOICE_APPS: [&str; 3] = ["Discord", "TeamSpeak", "Mumble"];
 /// "TeamSpeak3", "Discord" also `com.discordapp.Discord`).
 pub fn is_voice_app<'a>(names: impl IntoIterator<Item = &'a str>, voice_apps: &[String]) -> bool {
     let apps: Vec<String> = voice_apps.iter().map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty()).collect();
+    // TeamSpeak 3's program on Windows and Linux is ts3client_…
+    let teamspeak = apps.iter().any(|a| a == "teamspeak");
     names.into_iter().any(|name| {
         let name = name.to_lowercase();
         let last = name.rsplit('.').next().unwrap_or(&name);
-        apps.iter().any(|a| name.starts_with(a) || last.starts_with(a))
+        apps.iter().any(|a| name.starts_with(a) || last.starts_with(a)) || teamspeak && name.starts_with("ts3client")
     })
 }
 
@@ -269,9 +271,13 @@ mod tests {
     #[test]
     fn voice_apps_are_known_by_name_program_or_flatpak_id() {
         let apps: Vec<String> = DEFAULT_VOICE_APPS.iter().map(|a| a.to_string()).collect();
-        for names in
-            [vec!["WEBRTC VoiceEngine", "Discord"], vec!["TeamSpeak3"], vec!["mumble"], vec!["com.discordapp.Discord"]]
-        {
+        for names in [
+            vec!["WEBRTC VoiceEngine", "Discord"],
+            vec!["TeamSpeak3"],
+            vec!["ts3client_win64"],
+            vec!["mumble"],
+            vec!["com.discordapp.Discord"],
+        ] {
             assert!(is_voice_app(names.iter().copied(), &apps), "{names:?}");
         }
         assert!(!is_voice_app(["Firefox", "firefox", "org.mozilla.firefox"], &apps));

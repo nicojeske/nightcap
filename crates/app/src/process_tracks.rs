@@ -1,0 +1,159 @@
+//! Which process trees to capture for which Track, where sound is captured per process tree (Windows'
+//! process loopback): no process is in two captures, or its sound would be recorded twice. Platform-neutral.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use crate::audio::{Track, is_voice_app};
+use crate::steam::runs::Process;
+
+/// One capture: the sound of the process `pid` and of everything under it, on `track`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Tap {
+    pub track: Track,
+    pub pid: u32,
+    /// When the process started: tells it from a later one that got the same pid.
+    pub created: u64,
+}
+
+/// The captures to run now. `game` holds the pids of the Game's processes, `playing` of those that have (had)
+/// sound to play, and `nightcap` of Nightcap's main process, whose tree is on no Track.
+///
+/// The Game comes first, then the voice apps, then all other sound. A tree is captured as a whole, so one
+/// that holds something of a higher Track (or of Nightcap) isn't captured at all: what else in it plays is
+/// captured process by process.
+pub fn taps(
+    processes: &[Process],
+    game: &HashSet<u32>,
+    playing: &HashSet<u32>,
+    voice_apps: &[String],
+    nightcap: u32,
+) -> BTreeSet<Tap> {
+    let tree = Tree::new(processes);
+    let pids = |wanted: &dyn Fn(&Process) -> bool| -> HashSet<u32> {
+        processes.iter().filter(|p| wanted(p)).map(|p| p.pid).collect()
+    };
+    // what no capture may hold (again), growing with each Track
+    let mut taken = pids(&|p| p.pid == nightcap);
+    let mut out = BTreeSet::new();
+    let candidates = [
+        (Track::Game, pids(&|p| game.contains(&p.pid))),
+        (Track::Voice, pids(&|p| is_voice_app([program(&p.exe)], voice_apps))),
+        (Track::Other, pids(&|p| playing.contains(&p.pid))),
+    ];
+    for (track, mut wanted) in candidates {
+        let holds_taken: HashSet<u32> = taken.iter().flat_map(|&pid| tree.line(pid)).collect();
+        wanted.retain(|&pid| !holds_taken.contains(&pid) && !tree.line(pid).any(|a| taken.contains(&a)));
+        for &pid in &wanted {
+            if !tree.line(pid).skip(1).any(|a| wanted.contains(&a)) {
+                out.insert(Tap { track, pid, created: tree.0[&pid].created });
+            }
+        }
+        taken.extend(wanted);
+    }
+    out
+}
+
+/// An executable's name without its folder and `.exe`.
+fn program(exe: &str) -> &str {
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
+    match name.len().checked_sub(4).and_then(|at| name.split_at_checked(at)) {
+        Some((stem, ending)) if ending.eq_ignore_ascii_case(".exe") => stem,
+        _ => name,
+    }
+}
+
+/// The processes by pid.
+struct Tree<'a>(HashMap<u32, &'a Process>);
+
+impl<'a> Tree<'a> {
+    fn new(processes: &'a [Process]) -> Self {
+        Tree(processes.iter().map(|p| (p.pid, p)).collect())
+    }
+
+    /// `pid` and its ancestors. A process younger than its child only has the pid the parent had.
+    fn line(&self, pid: u32) -> impl Iterator<Item = u32> + '_ {
+        let parent = |p: &&Process| self.0.get(&p.parent).filter(|a| a.created <= p.created && a.pid != p.pid).copied();
+        // bounded, because processes started in the same instant could name each other
+        std::iter::successors(self.0.get(&pid).copied(), parent).take(self.0.len()).map(|p| p.pid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NIGHTCAP: u32 = 900;
+
+    /// (pid, parent, executable's name); started in the order of their pids.
+    fn processes(list: &[(u32, u32, &str)]) -> Vec<Process> {
+        list.iter()
+            .map(|&(pid, parent, name)| Process {
+                pid,
+                parent,
+                created: u64::from(pid),
+                exe: format!(r"C:\Apps\{name}"),
+            })
+            .collect()
+    }
+
+    fn run(list: &[(u32, u32, &str)], game: &[u32], playing: &[u32]) -> Vec<(Track, u32)> {
+        let apps = ["Discord", "TeamSpeak", "Mumble"].map(String::from);
+        let game = game.iter().copied().collect();
+        let playing = playing.iter().copied().collect();
+        taps(&processes(list), &game, &playing, &apps, NIGHTCAP).into_iter().map(|t| (t.track, t.pid)).collect()
+    }
+
+    #[test]
+    fn the_game_is_tapped_once_at_the_top_of_its_tree() {
+        let list = [(10, 1, "launcher.exe"), (11, 10, "game.exe"), (12, 11, "helper.exe"), (13, 2, "other.exe")];
+        // the install-folder process 13 has no parent in the Game
+        assert_eq!(run(&list, &[10, 11, 12, 13], &[12]), [(Track::Game, 10), (Track::Game, 13)]);
+    }
+
+    #[test]
+    fn each_voice_app_is_tapped_once_whether_or_not_it_plays_yet() {
+        let list =
+            [(10, 1, "Discord.exe"), (11, 10, "Discord.exe"), (20, 1, "mumble.exe"), (30, 1, "ts3client_win64.exe")];
+        assert_eq!(run(&list, &[], &[11]), [(Track::Voice, 10), (Track::Voice, 20), (Track::Voice, 30)]);
+    }
+
+    #[test]
+    fn what_else_plays_goes_on_other_once_per_tree() {
+        let list = [(10, 1, "browser.exe"), (11, 10, "browser.exe"), (20, 1, "music.exe"), (30, 1, "silent.exe")];
+        assert_eq!(run(&list, &[], &[10, 11, 20]), [(Track::Other, 10), (Track::Other, 20)]);
+    }
+
+    #[test]
+    fn an_other_tree_holding_the_game_or_a_voice_app_is_not_tapped_but_its_other_sounds_are() {
+        // the shell plays a sound and is the parent of everything; so does Steam, the Game's parent
+        let list = [
+            (1, 0, "explorer.exe"),
+            (10, 1, "Discord.exe"),
+            (20, 1, "steam.exe"),
+            (21, 20, "game.exe"),
+            (22, 20, "steamwebhelper.exe"),
+            (30, 1, "music.exe"),
+        ];
+        let got = run(&list, &[21], &[1, 20, 22, 30]);
+        assert_eq!(got, [(Track::Game, 21), (Track::Voice, 10), (Track::Other, 22), (Track::Other, 30)]);
+    }
+
+    #[test]
+    fn nothing_under_the_game_or_a_voice_app_is_tapped_again() {
+        let list = [(10, 1, "game.exe"), (11, 10, "Discord.exe"), (20, 1, "Discord.exe"), (21, 20, "updater.exe")];
+        assert_eq!(run(&list, &[10], &[10, 11, 20, 21]), [(Track::Game, 10), (Track::Voice, 20)]);
+    }
+
+    #[test]
+    fn nightcaps_own_sounds_are_on_no_track() {
+        let list = [(1, 0, "shell.exe"), (NIGHTCAP, 1, "nightcap.exe"), (901, NIGHTCAP, "nightcap.exe")];
+        assert!(run(&list, &[], &[1, NIGHTCAP, 901]).is_empty());
+    }
+
+    #[test]
+    fn a_parent_pid_that_went_to_a_younger_process_is_no_parent() {
+        // 50 is younger than 11: it took the pid of the process that started 11
+        let list = [(11, 50, "music.exe"), (50, 1, "Discord.exe")];
+        assert_eq!(run(&list, &[], &[11]), [(Track::Voice, 50), (Track::Other, 11)]);
+    }
+}
