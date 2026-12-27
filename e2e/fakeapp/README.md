@@ -31,6 +31,8 @@ Build with `cargo build --release -p fakeapp` (Linux) or `--target x86_64-pc-win
 
 **`--frame-log`** writes one CSV row per presented frame: `frame,t_us,work_us`. `t_us` is the render start since T0. `work_us` is the time from there until present returns, which is where a capture layer adds its cost: compare a run with the layer against one with `NIGHTCAP_DISABLE=1`.
 
+**What else the window can do**, for the checks of which window Nightcap records: `--windowed` (title bar and borders), `--helper S` (a 200x150 window first, the game window S s later), `--launcher S` (a 960x540 window that after S s starts the game as a child, with the same other arguments, and stays until it ends), `--minimize-at S [--minimize-for S]` (minimized, drawing nothing), `--drop-window-at S` (the window closes, the process goes on) and `--no-picture S` (nothing to record for S s: on Linux the window draws with OpenGL, which a Vulkan layer never sees, then a new one draws with Vulkan; on Windows the frames are black).
+
 **Stopping.** After `--duration`, on SIGINT/SIGTERM/Ctrl-C, or when the window closes. Under the fake Steam's reaper every descendant has to exit before the "game" ends, and fakeapp leaves none behind.
 
 ## The contract

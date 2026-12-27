@@ -89,6 +89,46 @@ struct RunArgs {
     /// Graphics backend for the game window; default: vulkan on Linux, dx12 on Windows.
     #[arg(long, value_enum)]
     backend: Option<Backend>,
+    /// Give the game window a title bar and borders.
+    #[arg(long)]
+    windowed: bool,
+    /// Open a 200x150 helper window first, and the game window this many seconds later.
+    #[arg(long, value_name = "S")]
+    helper: Option<f64>,
+    /// No picture to record for the first S seconds (Linux: drawn with OpenGL; Windows: black).
+    #[arg(long, value_name = "S")]
+    no_picture: Option<f64>,
+    /// Minimize at this time and draw nothing while minimized.
+    #[arg(long, value_name = "S")]
+    minimize_at: Option<f64>,
+    /// For how long --minimize-at minimizes.
+    #[arg(long, value_name = "S", default_value_t = 10.0)]
+    minimize_for: f64,
+    /// Close the game window at this time and go on running.
+    #[arg(long, value_name = "S")]
+    drop_window_at: Option<f64>,
+    /// Be a launcher: a 960x540 window, which after S seconds starts the game (with this run's other
+    /// arguments) and stays until it ends.
+    #[arg(long, value_name = "S")]
+    launcher: Option<f64>,
+}
+
+/// The launcher's window: a Game window itself, smaller than the game's.
+const LAUNCHER_SIZE: (u32, u32) = (960, 540);
+
+/// This run's arguments without `--launcher` and `--frame-log`: what the launcher starts. The frame log is
+/// the game's, so it goes to the game.
+fn game_args(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let mut out = vec![];
+    let mut args = args.skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--launcher" {
+            args.next();
+        } else {
+            out.push(arg);
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -199,11 +239,24 @@ fn run(a: RunArgs) -> Result<i32> {
             Backend::Dx12 => wgpu::Backends::DX12,
             Backend::Gl => wgpu::Backends::GL,
         });
+        let launcher = a.launcher.is_some();
+        let script = window::Script {
+            windowed: a.windowed,
+            helper_s: a.helper,
+            no_picture_s: a.no_picture,
+            minimize_at_s: a.minimize_at,
+            minimize_for_s: a.minimize_for,
+            drop_window_at_s: a.drop_window_at,
+            launch_at_s: a.launcher,
+            then: if launcher { game_args(std::env::args_os()) } else { vec![] },
+        };
+        let size = a.size.unwrap_or(CONTRACT.video.default_size.into());
         let cfg = window::Config {
+            script,
             title: a.title.unwrap_or_else(|| format!("fakeapp {}", a.role.key())),
-            size: a.size.unwrap_or(CONTRACT.video.default_size.into()),
+            size: if launcher { LAUNCHER_SIZE } else { size },
             fps: a.fps.unwrap_or(CONTRACT.video.default_fps),
-            frame_log: a.frame_log,
+            frame_log: a.frame_log.filter(|_| !launcher),
             t0,
             until,
             stop: stop.clone(),

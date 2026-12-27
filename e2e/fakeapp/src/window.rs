@@ -26,6 +26,27 @@ pub struct Config {
     pub until: Option<Instant>,
     pub stop: Arc<AtomicBool>,
     pub backend: Option<wgpu::Backends>,
+    pub script: Script,
+}
+
+/// What the window does besides showing the game, for the checks of which window is recorded.
+#[derive(Default, Clone)]
+pub struct Script {
+    /// A title bar and borders, as a windowed game has.
+    pub windowed: bool,
+    /// A small helper window first, which stays; the game window opens this long after.
+    pub helper_s: Option<f64>,
+    /// No picture to record for this long: on Linux a window drawn with OpenGL (then a Vulkan one), on
+    /// Windows black frames.
+    pub no_picture_s: Option<f64>,
+    /// Minimized, with nothing drawn, from here for this long.
+    pub minimize_at_s: Option<f64>,
+    pub minimize_for_s: f64,
+    /// The window closes here; the process goes on.
+    pub drop_window_at_s: Option<f64>,
+    /// A launcher: at this time it starts the game (`then`) and stays until that ends.
+    pub launch_at_s: Option<f64>,
+    pub then: Vec<std::ffi::OsString>,
 }
 
 const SHADER: &str = r#"
@@ -52,8 +73,9 @@ struct Gpu {
 }
 
 impl Gpu {
-    fn new(window: Arc<Window>, backends: wgpu::Backends) -> Result<Self> {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    fn new(el: &ActiveEventLoop, window: Arc<Window>, backends: wgpu::Backends) -> Result<Self> {
+        let display = Box::new(el.owned_display_handle());
+        let mut desc = wgpu::InstanceDescriptor::new_with_display_handle_from_env(display);
         desc.backends = backends;
         let instance = wgpu::Instance::new(desc);
         let surface = instance.create_surface(window.clone())?;
@@ -179,9 +201,19 @@ impl Gpu {
     }
 }
 
+/// The size of the helper window: too small to be a Game window.
+const HELPER: (u32, u32) = (200, 150);
+
 struct App {
     cfg: Config,
     gpu: Option<Gpu>,
+    helper: Option<Gpu>,
+    /// The game window has been opened (and may be closed again).
+    opened: bool,
+    /// The window draws with OpenGL, where no Vulkan layer sees it.
+    gl: bool,
+    minimized: bool,
+    launched: Option<std::process::Child>,
     error: Option<anyhow::Error>,
     frame: u32,
     next: Instant,
@@ -195,13 +227,84 @@ impl App {
         el.exit();
     }
 
+    fn open(&self, el: &ActiveEventLoop, size: (u32, u32), decorated: bool, gl: bool) -> Result<Gpu> {
+        let attrs = Window::default_attributes()
+            .with_title(&self.cfg.title)
+            .with_inner_size(PhysicalSize::new(size.0, size.1))
+            .with_resizable(false)
+            // borderless, like most games: the window is exactly `size`
+            .with_decorations(decorated);
+        let window = Arc::new(el.create_window(attrs).context("create window")?);
+        let backends = if gl { wgpu::Backends::GL } else { self.cfg.backend.unwrap_or(default_backends()) };
+        let gpu = Gpu::new(el, window, backends)?;
+        let s = gpu.window.inner_size();
+        eprintln!("fakeapp: window {}x{}", s.width, s.height);
+        Ok(gpu)
+    }
+
+    fn open_game(&mut self, el: &ActiveEventLoop) -> Result<()> {
+        let gl = self.gl;
+        let gpu = self.open(el, self.cfg.size, self.cfg.script.windowed, gl)?;
+        // a game comes to the front
+        gpu.window.focus_window();
+        self.gpu = Some(gpu);
+        self.opened = true;
+        self.next = Instant::now();
+        Ok(())
+    }
+
+    /// Does what the script says at this time. True while the game window draws nothing.
+    fn play_script(&mut self, el: &ActiveEventLoop, elapsed: f64) -> Result<bool> {
+        let script = self.cfg.script.clone();
+        if !self.opened && script.helper_s.is_none_or(|s| elapsed >= s) {
+            self.open_game(el)?;
+        }
+        if self.gl && script.no_picture_s.is_none_or(|s| elapsed >= s) {
+            eprintln!("fakeapp: drawing with Vulkan from now on");
+            self.gl = false;
+            self.gpu = None;
+            self.open_game(el)?;
+        }
+        if script.drop_window_at_s.is_some_and(|at| elapsed >= at) && self.gpu.take().is_some() {
+            eprintln!("fakeapp: closed the game window");
+        }
+        if let (Some(at), Some(gpu)) = (script.minimize_at_s, self.gpu.as_ref()) {
+            let minimized = elapsed >= at && elapsed < at + script.minimize_for_s;
+            if minimized != self.minimized {
+                eprintln!("fakeapp: {}", if minimized { "minimized" } else { "restored" });
+                gpu.window.set_minimized(minimized);
+                self.minimized = minimized;
+                self.next = Instant::now();
+            }
+        }
+        if script.launch_at_s.is_some_and(|at| elapsed >= at) && self.launched.is_none() {
+            eprintln!("fakeapp: the launcher starts the game");
+            let exe = std::env::current_exe()?;
+            let child = std::process::Command::new(exe).args(&script.then).spawn().context("start the game")?;
+            self.launched = Some(child);
+        }
+        Ok(self.minimized || self.gpu.is_none())
+    }
+
     fn tick(&mut self, el: &ActiveEventLoop) -> Result<()> {
         let now = Instant::now();
-        if self.cfg.stop.load(Ordering::Relaxed) || self.cfg.until.is_some_and(|u| now >= u) {
+        let game_over = match self.launched.as_mut() {
+            Some(child) => child.try_wait()?.is_some(),
+            None => false,
+        };
+        // a launcher stays as long as its game runs
+        let time_up = self.launched.is_none() && self.cfg.until.is_some_and(|u| now >= u);
+        if self.cfg.stop.load(Ordering::Relaxed) || time_up || game_over {
             el.exit();
             return Ok(());
         }
-        let Some(gpu) = self.gpu.as_mut() else {
+        let elapsed = now.duration_since(self.cfg.t0).as_secs_f64();
+        let still = self.play_script(el, elapsed)?;
+        if let Some(helper) = self.helper.as_mut() {
+            helper.draw(&frame::layout(0, 0));
+        }
+        let Some(gpu) = self.gpu.as_mut().filter(|_| !still) else {
+            std::thread::sleep(Duration::from_millis(20));
             return Ok(());
         };
         if self.cfg.fps > 0.0 {
@@ -218,7 +321,10 @@ impl App {
         let start = Instant::now();
         let t = start.duration_since(self.cfg.t0);
         let time_ms = t.as_millis() as u64;
-        if gpu.draw(&frame::layout(self.frame, time_ms)) {
+        // on Windows, "no picture" is a black one
+        let black = cfg!(windows) && self.cfg.script.no_picture_s.is_some_and(|s| t.as_secs_f64() < s);
+        let rects = if black { vec![] } else { frame::layout(self.frame, time_ms) };
+        if gpu.draw(&rects) {
             let work = start.elapsed();
             if let Some(log) = self.log.as_mut() {
                 writeln!(log, "{},{},{}", self.frame, t.as_micros(), work.as_micros())?;
@@ -235,34 +341,23 @@ impl App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.gpu.is_some() {
+        if self.opened || self.helper.is_some() {
             return;
         }
-        let attrs = Window::default_attributes()
-            .with_title(&self.cfg.title)
-            .with_inner_size(PhysicalSize::new(self.cfg.size.0, self.cfg.size.1))
-            .with_resizable(false)
-            .with_decorations(false); // borderless, like most games: the window is exactly `size`
-        let made = el
-            .create_window(attrs)
-            .context("create window")
-            .and_then(|w| Gpu::new(Arc::new(w), self.cfg.backend.unwrap_or(default_backends())));
-        match made {
-            Ok(gpu) => {
-                let s = gpu.window.inner_size();
-                eprintln!("fakeapp: window {}x{}", s.width, s.height);
-                self.gpu = Some(gpu);
-                self.next = Instant::now();
-            }
-            Err(e) => self.fail(el, e),
+        let made = match self.cfg.script.helper_s {
+            Some(_) => self.open(el, HELPER, false, false).map(|helper| self.helper = Some(helper)),
+            None => self.open_game(el),
+        };
+        if let Err(e) = made {
+            self.fail(el, e);
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(size) => {
-                if let Some(gpu) = self.gpu.as_mut() {
+                if let Some(gpu) = self.gpu.as_mut().filter(|gpu| gpu.window.id() == id) {
                     gpu.resize(size);
                 }
             }
@@ -293,7 +388,21 @@ pub fn run(cfg: Config) -> Result<u32> {
     };
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App { cfg, gpu: None, error: None, frame: 0, next: Instant::now(), log, last_flush: Instant::now() };
+    let gl = cfg!(target_os = "linux") && cfg.script.no_picture_s.is_some();
+    let mut app = App {
+        cfg,
+        gpu: None,
+        helper: None,
+        opened: false,
+        gl,
+        minimized: false,
+        launched: None,
+        error: None,
+        frame: 0,
+        next: Instant::now(),
+        log,
+        last_flush: Instant::now(),
+    };
     event_loop.run_app(&mut app)?;
     if let Some(log) = app.log.as_mut() {
         log.flush()?;
