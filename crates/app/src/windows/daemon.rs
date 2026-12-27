@@ -179,9 +179,9 @@ impl Daemon<'_> {
 
         // only the newest running Game records
         let newest = runs.newest(&self.skipped).map(|run| (run.id, run.appid, sorted(run.pids())));
-        self.show_game(newest.as_ref().map(|n| n.1));
         // an update waits for a Skipped game too
         let any = runs.newest(&BTreeSet::new()).map(|run| run.appid);
+        self.show_game(newest.as_ref().map(|n| n.1));
         self.tell_of(&steam_root, any);
         self.hear_the_worker();
         self.watch(&steam_root, newest.as_ref());

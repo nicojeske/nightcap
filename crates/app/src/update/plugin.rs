@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use tauri::{AppHandle, Manager as _, Runtime, async_runtime};
+#[cfg(target_os = "linux")]
+use tauri::Manager as _;
+use tauri::{AppHandle, Runtime, async_runtime};
 use tauri_plugin_updater::{Update, UpdaterExt as _};
 
 use super::{Package, Source, feed, offered};
@@ -62,14 +64,17 @@ impl<R: Runtime> Source for PluginSource<R> {
 
     fn relaunch(&self) -> Result<()> {
         // an AppImage is started by its file: the running binary is in the old one's mount
-        let env = self.app.env();
-        let exe = match env.appimage {
+        #[cfg(target_os = "linux")]
+        let (appimage, appdir) = (self.app.env().appimage, self.app.env().appdir);
+        #[cfg(not(target_os = "linux"))]
+        let (appimage, appdir): (Option<std::ffi::OsString>, Option<std::ffi::OsString>) = (None, None);
+        let exe = match appimage {
             Some(appimage) => PathBuf::from(appimage),
             None => std::env::current_exe().context("finding Nightcap's own binary")?,
         };
         let mut command = Command::new(&exe);
         command.arg("--after-update").stdin(Stdio::null());
-        if let Some(appdir) = env.appdir {
+        if let Some(appdir) = appdir {
             command.env_clear().envs(outside(std::env::vars_os(), &PathBuf::from(appdir)));
         }
         // a Ctrl+C meant for this process isn't for the new one

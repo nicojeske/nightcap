@@ -131,7 +131,11 @@ fn notify(app: &AppHandle, title: String, body: String) {
 fn start_updates(app: &AppHandle, hub: &Arc<Hub>) -> Result<(), std::io::Error> {
     let feeds = std::env::var(update::FEEDS_ENV).ok();
     // Windows: the installed app (or a test's copy); Linux: only the AppImage can be replaced
-    let supported = cfg!(windows) || app.env().appimage.is_some() || feeds.is_some();
+    #[cfg(target_os = "linux")]
+    let appimage = app.env().appimage.is_some();
+    #[cfg(not(target_os = "linux"))]
+    let appimage = false;
+    let supported = cfg!(windows) || appimage || feeds.is_some();
     let source = PluginSource::new(app.clone(), feeds);
     let settings = app.state::<Shell>().files.settings.clone();
     let updates = Arc::new(Updates::new(hub.clone(), Box::new(source), settings, supported));
