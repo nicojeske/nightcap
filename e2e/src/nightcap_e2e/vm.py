@@ -27,6 +27,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -48,6 +49,8 @@ OVMF_VARS = Path("/usr/share/edk2/x64/OVMF_VARS.4m.fd")
 SNAPSHOT = "golden"
 USER = "tester"
 SSH_PORT = int(os.environ.get("NC_VM_SSH_PORT", "2222"))
+# The machine type of images whose golden.json records none
+UNRECORDED_MACHINE = "pc-q35-11.1"
 UNIT = "nc-vm.scope"
 SLICE = "nc-e2e-vm.slice"
 LOW_PRIORITY = ["-p", "CPUWeight=idle", "-p", "IOWeight=10"]
@@ -73,11 +76,27 @@ class VMError(RuntimeError):
     pass
 
 
-def machine_args(disk: Path, vars_: Path) -> list[str]:
+def golden_machine(root: Path) -> str:
+    """The machine type the image in `root` was built with."""
+    meta = root / "golden.json"
+    recorded = json.loads(meta.read_text()).get("machine") if meta.exists() else None
+    return recorded or UNRECORDED_MACHINE
+
+
+def versioned_machine(machine_help: str) -> str:
+    """The versioned type `q35` stands for, from `qemu-system-x86_64 -machine help`."""
+    if m := re.search(r"^q35 .*\(alias of (pc-q35-[\d.]+)\)", machine_help, re.MULTILINE):
+        return m[1]
+    raise VMError("QEMU lists no versioned type behind q35")
+
+
+def machine_args(disk: Path, vars_: Path, machine: str = "q35") -> list[str]:
     """The machine. `-loadvm` needs exactly this device set again, so it must not
-    change once `golden` is saved: a change means rebuilding the image."""
+    change once `golden` is saved: a change means rebuilding the image. So does the
+    `machine` type: an unversioned `q35` moves with QEMU upgrades, so golden.json
+    records the versioned one."""
     return [
-        "-machine", "q35,accel=kvm",
+        "-machine", f"{machine},accel=kvm",
         "-cpu", "host,topoext,hv_relaxed,hv_spinlocks=0x1fff,hv_vapic,hv_time",
         "-smp", "8,sockets=1,cores=4,threads=2", "-m", "8G",
         "-rtc", "base=utc",
@@ -213,6 +232,8 @@ class VM:
     games: list[FakeGame] = field(default_factory=lambda: [FAKE_GAME])
     max_runtime: str = "2h"
     ssh_timeout: float = 120.0
+    # QEMU's machine type; None: the one golden.json records
+    machine: str | None = None
 
     def __post_init__(self) -> None:
         self.disk = self.dir / "disk.qcow2"
@@ -236,7 +257,7 @@ class VM:
         net = f"user,id=net,hostfwd=tcp:127.0.0.1:{self.ssh_port}-:22" + (",restrict=on" if restrict else "")
         qemu = [
             "qemu-system-x86_64", "-name", "nightcap-vm",
-            *machine_args(self.disk, self.vars),
+            *machine_args(self.disk, self.vars, self.machine or golden_machine(self.dir)),
             "-netdev", net,
             *extra,
             *(["-loadvm", loadvm] if loadvm else []),
