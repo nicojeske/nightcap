@@ -51,6 +51,7 @@ WINDOWS_GAME = ("--size", "1280x720", "--fps", "30")
 IDLE_S = 10  # the recorder idling with no game, for its idle numbers
 # A soak runs with tiny Buffer limits, so that trimming runs all the time
 SOAK_ENV = {"NIGHTCAP_BUFFER_HOURS": str(2 / 60), "NIGHTCAP_BUFFER_GB": "64"}
+REST_OF_RUN_S = 2 * 3600  # how long the session may live besides the game: what starts before it and the feature checks
 LAYER_OFF_S = 12  # fakeapp alone with NIGHTCAP_DISABLE=1, for frame times without the layer
 
 
@@ -139,7 +140,15 @@ def run_linux(r: Run) -> Evidence:
     logs.mkdir(parents=True)
     with (
         contextlib.ExitStack() as files,
-        Session("e2erun", layer=rec.layer(), games=FAKE_GAMES, width=2560, height=1440, tmpfs=[SMALL_DISK]) as s,
+        Session(
+            "e2erun",
+            layer=rec.layer(),
+            games=FAKE_GAMES,
+            width=2560,
+            height=1440,
+            tmpfs=[SMALL_DISK],
+            max_runtime=f"{a.duration + REST_OF_RUN_S}s",
+        ) as s,
     ):
 
         def logfile(name: str):

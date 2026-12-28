@@ -125,7 +125,7 @@ class Session:
             layer=self.layer,
         )
         cmd = [
-            "systemd-run", "--user", "--scope", "--quiet", "--expand-environment=no",
+            "systemd-run", "--user", "--scope", "--quiet", "--expand-environment=no", "--collect",
             f"--unit={self.unit}", f"--slice={self.slice}",
             f"--description=Nightcap isolated session {self.name}",
             *LOW_PRIORITY, "-p", f"RuntimeMaxSec={self.max_runtime}", "--",
