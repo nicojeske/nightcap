@@ -167,7 +167,8 @@ def run_linux(r: Run) -> Evidence:
             prepare(r)
 
         rec.start(s, logs / "recorder.log", **({"env": SOAK_ENV} if a.soak and rec.name == "nightcap" else {}))
-        sampler = metrics.Sampler(rec.unit).start()
+        sampler = metrics.Sampler(rec.unit, log=r.dir / "samples.jsonl").start()
+        files.callback(sampler.stop)  # also after a run that broke down
         rec.wait_ready()
         log(f"linux: recorder up; {IDLE_S} s idle, then {LAYER_OFF_S} s of fakeapp without the layer")
         sampler.mark("idle_start")
@@ -240,7 +241,7 @@ def run_linux(r: Run) -> Evidence:
 
     m = metrics.collect(sampler, r.dir / "frames.csv", r.dir / "frames-off.csv")
     r.notes["metrics"] = m
-    r.notes["rss_series"] = sampler.rss_series("game_start", "game_end")
+    r.notes["memory_series"] = sampler.memory_series("game_start", "game_end")
     (r.dir / "metrics.json").write_text(json.dumps({"metrics": m, "marks": sampler.marks,
                                                      "samples": [s.__dict__ for s in sampler.samples]}, indent=1))  # fmt: skip
     base = metrics.baseline_path("linux", rec.name)
@@ -438,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--recorder", choices=["nightcap", "standin"], help="default: nightcap on Linux")
     p.add_argument("--break", dest="breaks", metavar="B",
                    help="break the stand-in on purpose: drop-track:<game|mic|voice|other> and/or drop-frames")  # fmt: skip
-    p.add_argument("--soak", action="store_true", help="Linux: a 2 h run (unless --duration) checking RSS growth")
+    p.add_argument("--soak", action="store_true", help="Linux: a 2 h run (unless --duration) checking memory growth")
     p.add_argument("--update-baseline", action="store_true", help="Linux: this run's numbers become the baseline")
     p.add_argument("--keep", type=int, default=20, help="runs to keep (default 20)")
     p.add_argument("--wait", action="store_true", help="wait for another run instead of giving up")

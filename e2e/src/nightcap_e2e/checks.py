@@ -639,15 +639,18 @@ def regression(ev: Evidence) -> Result:
 
 @check("soak.memory", platforms=("linux",))
 def soak_memory(ev: Evidence) -> Result:
-    """With --soak: the recorder's RSS grows less than 20 MB after its first 10 minutes."""
-    series = ev.notes.get("rss_series")
+    """With --soak: the recorder's memory, swapped out or not (RSS + swap), grows less than 20 MB after its first
+    10 minutes."""
+    series = ev.notes.get("memory_series")
     if not ev.notes.get("soak"):
         return skip("not a soak run (--soak)")
-    later = [(t, r) for t, r in series or [] if t >= 600]
+    later = [(t, rss + swap, swap) for t, rss, swap in series or [] if t >= 600]
     if len(later) < 2:
         return fail("the soak ran less than 10 minutes")
-    growth = max(r for _, r in later) - later[0][1]
-    d = {"rss_at_10min_mb": later[0][1], "growth_mb": round(growth, 1)}
+    _, at_10min, swap_at_10min = later[0]
+    growth = max(m for _, m, _ in later) - at_10min
+    d = {"memory_at_10min_mb": round(at_10min, 1), "swap_at_10min_mb": swap_at_10min,
+         "peak_swap_mb": max(s for _, _, s in later), "growth_mb": round(growth, 1)}  # fmt: skip
     if growth >= 20:
-        return fail(f"RSS grew {growth:.0f} MB after the first 10 minutes", **d)
-    return ok(f"RSS grew {growth:.1f} MB after the first 10 minutes", **d)
+        return fail(f"RSS + swap grew {growth:.0f} MB after the first 10 minutes", **d)
+    return ok(f"RSS + swap grew {growth:.1f} MB after the first 10 minutes", **d)

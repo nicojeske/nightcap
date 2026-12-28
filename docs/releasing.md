@@ -10,7 +10,7 @@ GitHub Actions builds releases on the public mirror, `github.com/nicojeske/night
 4. Wait for the `release` workflow on GitHub (`gh run watch --repo nicojeske/nightcap`). It leaves a **draft** release with the installer, the AppImage, their `.sig` files and `latest.json`.
 5. Check the draft's build:
    - Windows: `gh release download v0.3.0 --repo nicojeske/nightcap --pattern '*-setup.exe' --dir /tmp/nc`, then `e2e/run windows --installer /tmp/nc/Nightcap_0.3.0_x64-setup.exe` at the tagged commit. This installs the draft's build and then puts an e2e binary over its `nightcap.exe`: release builds have no encoder that runs in the VM.
-   - Linux: download the `*.AppImage` the same way, then `e2e/run linux --appimage /tmp/nc/Nightcap_0.3.0_amd64.AppImage`.
+   - Linux: download the `*.AppImage` the same way, `chmod +x` it, then `e2e/run linux --appimage /tmp/nc/Nightcap_0.3.0_amd64.AppImage`.
 6. **Publish** the draft on GitHub. Installed copies only see published releases; publishing also updates `beta.json`.
 
 ## A beta

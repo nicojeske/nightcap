@@ -3,8 +3,10 @@ comparison, the runs folder and the lock."""
 
 import json
 import subprocess
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,6 +14,7 @@ import pytest
 from nightcap_e2e import checks, fakeapp, metrics, recording
 from nightcap_e2e import run as R
 from nightcap_e2e.checks import EXPECT, Evidence
+from nightcap_e2e.features import late_voice as late_voice_feature
 from nightcap_e2e.features import video as video_feature
 
 APPID = 4000001
@@ -370,3 +373,78 @@ def test_a_repeat_counts_only_when_the_game_had_drawn_another_frame():
 
     # frame 18 was drawn just before the stall: the frames after it were too early for the next video frame
     assert video_feature.missed_frames(shows(None, 0, 0, 18, 18, 20, 20, 21, 40, 40), rendered) == ([2], 8)
+
+
+def soak(tmp_path, *minutes: tuple[float, float]) -> checks.Result:
+    """soak.memory of a recorder with these (RSS, swap) MB at minute 10, 11, ..."""
+    series = [(600 + 60 * i, rss, swap) for i, (rss, swap) in enumerate(minutes)]
+    return checks.soak_memory(evidence(tmp_path, None, datetime.now(UTC), soak=True, memory_series=series))
+
+
+def test_soak_memory_counts_what_was_swapped_out(tmp_path):
+    # part of the recorder swapped out: RSS falls, nothing grew
+    res = soak(tmp_path, (500, 0), (360, 140), (365, 140))
+    assert res.status == "pass", res.summary
+    assert res.details["growth_mb"] == 5 and res.details["peak_swap_mb"] == 140
+    # and growth that RSS alone would hide
+    res = soak(tmp_path, (500, 0), (360, 140), (390, 140))
+    assert res.status == "fail" and res.details["growth_mb"] == 30, res.summary
+    # swapped out already when the check starts
+    assert soak(tmp_path, (360, 140), (505, 0)).status == "pass"
+
+
+def test_samples_are_split_into_rss_and_swap_and_written_as_they_come(tmp_path, monkeypatch):
+    monkeypatch.setattr(metrics, "_gpu", lambda: (None, {}, None))
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: "Name:\tx\nVmRSS:\t 2048 kB\nVmSwap:\t 1024 kB\n")
+    assert metrics._memory_kb(1) == (2048, 1024)
+    monkeypatch.undo()
+    monkeypatch.setattr(metrics, "_gpu", lambda: (None, {}, None))
+    log = tmp_path / "samples.jsonl"
+    sampler = metrics.Sampler(None, interval=0.01, log=log).start()
+    sampler.mark("game_start")
+    deadline = time.monotonic() + 5
+    while len(sampler.samples) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    seen = [json.loads(line) for line in log.read_text().splitlines()]  # before stop()
+    sampler.stop()
+    assert any(line.get("mark") == "game_start" for line in seen)
+    assert {"t", "rss_mb", "swap_mb"} <= seen[-1].keys()
+
+
+def late(tmp_path, monkeypatch, *, started, trimmed, onsets_s, end, platform="linux") -> checks.Result:
+    """audio.late_voice: the app `started` s into a Recording whose footage runs from `trimmed` to `end` s, its
+    pulses `onsets_s` into that footage."""
+    start = datetime(2026, 12, 20, 17, 0, tzinfo=UTC)
+    ev = evidence(tmp_path, tmp_path, start, platform, late_voice_started=start + timedelta(seconds=started))
+    ev.__dict__["recording"] = SimpleNamespace(info={"start": start.isoformat()}, period_start=trimmed)
+    voice = fakeapp.Tone("voice", 0.25, np.array(onsets_s) * 1000, 0, 0, 0)
+    ev.__dict__["tones"] = {4: {"voice": voice}}
+    monkeypatch.setattr(Evidence, "stream", lambda self, k: tmp_path / "stream0.mp4")
+    # ffprobe gives the stream's end, counted from the Recording's start
+    monkeypatch.setattr(late_voice_feature, "probe", lambda path: {"format_duration": end})
+    return late_voice_feature.late_voice(ev)
+
+
+def test_late_voice_on_a_trimmed_recording(tmp_path, monkeypatch):
+    def judged(started, onsets_s):
+        return late(tmp_path, monkeypatch, started=started, trimmed=7080, onsets_s=onsets_s, end=7198.4)
+
+    res = judged(7185, np.arange(105.3, 118))
+    assert res.status == "pass", res.summary
+    assert (res.details["first_pulse_s"], res.details["last_pulse_s"]) == (7185.3, 7197.3)
+    assert judged(7185, np.arange(90.0, 118)).status == "fail"  # before the app started
+    assert judged(7185, np.arange(110.0, 118)).status == "fail"  # late
+    assert judged(7185, np.arange(105.3, 110)).status == "fail"  # ends early
+    # started before the footage that is left: it has to be there from the footage's start
+    res = judged(4, np.arange(0.4, 118))
+    assert res.status == "pass" and "trimmed off" in res.summary, res.summary
+    res = judged(4, np.arange(20.4, 118))
+    assert res.status == "fail" and "footage starts at 7080.0 s" in res.summary
+
+
+@pytest.mark.parametrize(("platform", "after_s", "status"), [("linux", 2, "pass"), ("linux", 5, "fail"),
+                                                             ("windows", 5, "pass"), ("windows", -1, "fail")])  # fmt: skip
+def test_late_voice_on_a_whole_recording(tmp_path, monkeypatch, platform, after_s, status):
+    res = late(tmp_path, monkeypatch, started=10, trimmed=0, onsets_s=np.arange(10 + after_s, 60), end=60,
+               platform=platform)  # fmt: skip
+    assert res.status == status and "footage_from_s" not in res.details, res.summary

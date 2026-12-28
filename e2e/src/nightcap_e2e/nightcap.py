@@ -22,6 +22,8 @@ LAYER = ".local/share/nightcap/layer"
 MANIFESTS = ".local/share/vulkan/implicit_layer.d"
 # The layer that says it speaks an older protocol, next to Nightcap for the scenario that installs it
 OLD_LAYER = ".local/opt/nightcap-old-layer.so"
+# The --appimage file itself, which the autostart entry should name
+APPIMAGE = ".local/opt/Nightcap.AppImage"
 LIBRARY = "libnightcap_layer.so"
 AUTOSTART = ".config/autostart/de.nicojeske.nightcap.desktop"
 PORTAL_ENTRY = ".local/share/applications/de.nicojeske.nightcap.desktop"
@@ -87,6 +89,12 @@ class LinuxNightcap:
         shutil.copytree(self.bundle, s.home / INSTALL, symlinks=True)
         shutil.copy2(self.old_layer, s.home / OLD_LAYER)
         self.exe = f"{s.inside_home}/{INSTALL}/{'AppRun' if self.appimage else 'nightcap'}"
+        # What starting with the system should start, and what tells Nightcap it runs from an AppImage
+        self.program, self.appimage_env = self.exe, {}
+        if self.appimage:
+            shutil.copy2(self.appimage, s.home / APPIMAGE)
+            self.program = f"{s.inside_home}/{APPIMAGE}"
+            self.appimage_env = {"APPIMAGE": self.program, "APPDIR": f"{s.inside_home}/{INSTALL}"}
         # the layers Nightcap installs from, beside its binary
         self.bundled_layer = "usr/bin/layer" if self.appimage else "layer"
         # What every Nightcap process's command line starts with, for pgrep -f. AppRun execs the binary by its
@@ -139,12 +147,14 @@ class LinuxNightcap:
     def uninstall(self, s, log: Path, launch) -> dict:
         """`nightcap uninstall`, keeping the footage, of a running Nightcap, and what it left. `launch` runs a
         Game with the Vulkan loader's log, and returns that log: before (the control) and after."""
-        self.start(s, log)
+        # An AppImage's runtime sets these, and the harness runs it unpacked. Only for this last start: the
+        # updater and its restart go by them too.
+        self.start(s, log, env=self.appimage_env)
         self.wait_ready()
         entry = s.home / AUTOSTART
         left = {
             "autostart_entry": entry.read_text() if entry.exists() else None,
-            "exe": self.exe,
+            "exe": self.program,
             "layer_loaded_before": "NIGHTCAP" in launch(),
         }
         root = self.root()
