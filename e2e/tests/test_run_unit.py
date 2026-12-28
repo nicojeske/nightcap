@@ -12,6 +12,7 @@ import pytest
 from nightcap_e2e import checks, fakeapp, metrics, recording
 from nightcap_e2e import run as R
 from nightcap_e2e.checks import EXPECT, Evidence
+from nightcap_e2e.features import video as video_feature
 
 APPID = 4000001
 
@@ -359,3 +360,12 @@ def test_hooks_of_a_check_run_only_on_its_platforms(platform):
     for kind in ("prepare", "during", "after"):
         others = {getattr(c, kind) for c in checks.CHECKS if platform not in c.platforms}
         assert not set(R.hooks(kind, platform)) & (others - {None})
+
+
+def test_a_repeat_counts_only_when_the_game_had_drawn_another_frame():
+    rendered = np.array([0, 2_000, 4_000, 34_000, 36_000])  # it stalled after frame 2
+
+    def shows(*frames):
+        return [None if f is None else fakeapp.FrameCode(f, 0, False) for f in frames]
+
+    assert video_feature.missed_frames(shows(None, 0, 0, 2, 2, 3, 4, 4), rendered) == ([2], 6)

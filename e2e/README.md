@@ -48,6 +48,7 @@ The layout they hold a Recording to is the contract, `docs/format.md`. They judg
 | `video.hdr_colours`, `video.sdr_colours` | (Linux, Nightcap) fakeapp's colour patches keep their colours; in HDR footage, SDR white and the highlights stay below the clip and apart, and a bright red stays red |
 | `video.quality` | (Linux, Nightcap) footage of noise at Low and High has 0.5x and 1.5x Standard's bit rate (±20 %), and a change during a Recording leaves it as it was |
 | `video.av1_codecs`, `av1.recording.*`, `av1.video.*`, `hdr.recording.*`, `hdr.video.*` | (Linux, Nightcap) with AV1 chosen, and of an HDR Game, a Recording passes each `recording.*` and `video.*` check; AV1 has an `av01` codecs string (needs an RTX 40 or newer) |
+| `video.high_fps_repeats` | (Linux, Nightcap) of a Game presenting as fast as it goes (at least 200 fps), under 0.5 % of the video frames repeat though it had drawn another (a stall of the game itself isn't counted) |
 | `video.no_nvenc` | (Linux, Nightcap) with an NVENC library that can't be loaded, no Recording and one warning; the next Game start tries again, and records once the library loads |
 | `layer.installed` | (Linux, Nightcap) the Game was recorded, and the session delivers no layer: Nightcap installed it |
 | `layer.older_protocol` | (Linux, Nightcap) a Game that loads a layer of an older protocol gives the warning `restart <Game> to record it`, not the can't-capture one, and no Recording |
