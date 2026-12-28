@@ -127,7 +127,7 @@ In the Recording folder, written when the Recording starts (before its first `se
 | `game` | string | the Game's name (also a shortcut's) |
 | `start` | string | UTC time of the first frame, `YYYY-MM-DDTHH:MM:SS.sssZ`; to the second it is the folder name's time |
 | `streams` | object | stream number (as a string) to its content: `{"0": "video", "1": "Mix", "2": "Game", "3": "Mic", "4": "Voice", "5": "Other"}` |
-| `videoBitrate` | integer | the video's target bit rate in bits per second, `bandwidth` in `session.mpd`; absent in Recordings of earlier builds |
+| `videoBitrate` | integer | the video's target bit rate in bits per second, `bandwidth` in `session.mpd`; an average over the Recording (VBR), not a rate every segment has; absent in Recordings of earlier builds |
 
 ### Format version
 

@@ -58,17 +58,22 @@ LOGS = Path.home() / ".cache/nightcap-overhead/mangohud"
 # 1 %). What either costs against recording off is reported, not judged.
 NOISE_FLOOR = 0.01
 METRIC_NAMES = {"avg_fps": "avg FPS", "low1_fps": "1% low"}
-# The footage rate both should come to (#24): Steam's default and Nightcap's Standard quality scale the video with
-# the game's size, about 3 Mbit/s per megapixel at 60 fps, plus 128 kbit/s per audio track: Steam writes one,
-# Nightcap the Mix and four Tracks (#11). About 10.2 GB/h for Nightcap on the 5120x1440 ultrawide.
+# The footage rate both should come to (#24): Steam's default scales the video with the game's size, about
+# 3 Mbit/s per megapixel at 60 fps; Nightcap's target depends on the codec and quality chosen, so it is read from
+# the pass's Recording (`videoBitrate`, docs/format.md). Plus 128 kbit/s per audio track: Steam writes one,
+# Nightcap the Mix and four Tracks (#11).
 MBIT_PER_MEGAPIXEL = 3.0
 AUDIO_KBIT = 128
 AUDIO_TRACKS = {"steam": 1, "nightcap": 5}
 
 
-def expected_gb_per_h(width: int, height: int, audio_tracks: int) -> float:
-    bits_per_s = width * height / 1e6 * MBIT_PER_MEGAPIXEL * 1e6 + audio_tracks * AUDIO_KBIT * 1e3
-    return bits_per_s / 8 * 3600 / 1e9
+def steam_video_bitrate(width: int, height: int) -> float:
+    """The video bit rate of Steam's default at `width`x`height`, in bits per second."""
+    return width * height / 1e6 * MBIT_PER_MEGAPIXEL * 1e6
+
+
+def expected_gb_per_h(video_bitrate: float, audio_tracks: int) -> float:
+    return (video_bitrate + audio_tracks * AUDIO_KBIT * 1e3) / 8 * 3600 / 1e9
 
 
 def primary_output() -> tuple[int, int] | None:
@@ -381,6 +386,18 @@ def footage_bytes(dirs: list[Path], since: float, until: float | None = None) ->
     return total
 
 
+def target_bitrate(root: Path, since: float, until: float) -> int | None:
+    """The video bit rate (bits per second) a Recording under `root` written in [since, until] names as its
+    target, or None."""
+    for meta in root.glob("video/*/nightcap.json"):
+        if footage_bytes([meta.parent], since, until):
+            try:
+                return int(json.loads(meta.read_text())["videoBitrate"])
+            except (OSError, ValueError, KeyError):
+                continue
+    return None
+
+
 def screenshot(path: Path) -> None:
     subprocess.run(["spectacle", "-b", "-n", "-f", "-o", str(path)], timeout=30, check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
@@ -492,6 +509,8 @@ def run_pass(steam: Steam, bench: Benchmark, cond: str, pass_dir: Path, warmup: 
             nc = footage_bytes([nightcap.root], wall0, wall1)
             res["nightcap_footage_mb"] = round(nc / 1e6, 1)
             res["nightcap_gb_per_h"] = round(nc / (wall1 - wall0) * 3600 / 1e9, 2)
+            if target := target_bitrate(nightcap.root, wall0, wall1):
+                res["nightcap_video_bitrate"] = target
         return res
     finally:
         if shooter:
@@ -610,14 +629,7 @@ def judge(results: list[dict], benchmarks: list[str], conditions: list[str],
 
 
 def footage_notes(results: list[dict], benches: list[Benchmark], output: tuple[int, int] | None) -> list[tuple]:
-    """The footage rates, against what Steam's default and Nightcap's Standard quality come to at `output`'s size."""
-
-    def expected(cond: str) -> str:
-        if not output:
-            return "expected n/a: the primary output's size is unknown"
-        gbh = expected_gb_per_h(*output, AUDIO_TRACKS[cond])
-        return f"expected about {gbh:.1f} at {output[0]}x{output[1]}"
-
+    """The footage rates, against what Steam's default comes to at `output`'s size and Nightcap's own target."""
     notes = []
     for b in benches:
         rates = [r["steam_gb_per_h"] for r in results if r["benchmark"] == b.name and r["condition"] == "steam"]
@@ -625,14 +637,21 @@ def footage_notes(results: list[dict], benches: list[Benchmark], output: tuple[i
             notes.append(("NOTE", b.name, "footage.steam", ("Steam recording doesn't record it (no video from the "
                           f"Steam overlay): {np.mean(rates):.2f} GB/h")))  # fmt: skip
         elif rates:
+            expected = "expected n/a: the primary output's size is unknown"
+            if output:
+                gbh = expected_gb_per_h(steam_video_bitrate(*output), AUDIO_TRACKS["steam"])
+                expected = f"expected about {gbh:.1f} at {output[0]}x{output[1]}"
             notes.append(("NOTE", b.name, "footage.steam",
-                          f"Steam recording wrote {np.mean(rates):.2f} GB/h ({expected('steam')})"))  # fmt: skip
-        rates = [
-            r.get("nightcap_gb_per_h") for r in results if r["benchmark"] == b.name and r["condition"] == "nightcap"
-        ]
+                          f"Steam recording wrote {np.mean(rates):.2f} GB/h ({expected})"))  # fmt: skip
+        passes = [r for r in results if r["benchmark"] == b.name and r["condition"] == "nightcap"]
+        rates = [r.get("nightcap_gb_per_h") for r in passes]
         if rates and None not in rates:
-            notes.append(("NOTE", b.name, "footage.nightcap",
-                          f"Nightcap wrote {np.mean(rates):.2f} GB/h ({expected('nightcap')})"))  # fmt: skip
+            expected = "expected n/a: no Recording names its target"
+            if target := next((r["nightcap_video_bitrate"] for r in passes if "nightcap_video_bitrate" in r), None):
+                gbh = expected_gb_per_h(target, AUDIO_TRACKS["nightcap"])
+                expected = (f"expected about {gbh:.1f}: its target of {target / 1e6:.1f} Mbit/s of video and "
+                            f"{AUDIO_TRACKS['nightcap']} audio tracks")  # fmt: skip
+            notes.append(("NOTE", b.name, "footage.nightcap", f"Nightcap wrote {np.mean(rates):.2f} GB/h ({expected})"))
     return notes
 
 
