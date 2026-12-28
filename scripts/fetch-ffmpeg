@@ -22,7 +22,13 @@ for platform in "$@"; do
   mkdir "$tmp/x"
   case $file in
     *.tar.xz) tar -xJf "$tmp/$file" -C "$tmp/x" ;;
-    *.zip) unzip -q "$tmp/$file" -d "$tmp/x" ;;
+    *.zip)
+      # GitHub's Windows runner has 7-Zip but no unzip in Git Bash
+      if command -v unzip >/dev/null; then
+        unzip -q "$tmp/$file" -d "$tmp/x"
+      else
+        (cd "$tmp/x" && 7z x -y -bso0 -bsp0 "../$file")
+      fi ;;
   esac
   rm -rf "$out"
   mv "$tmp"/x/* "$out"
