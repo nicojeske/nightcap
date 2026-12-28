@@ -48,7 +48,7 @@ Its files:
 | `session.mpd` | the manifest |
 | `nightcap.json` | what Nightcap knows about the Recording |
 
-While it is being written the folder also holds temporary files: `*.m4s.tmp` (a chunk in progress), `session.mpd.tmp`, `nightcap.json.tmp` and the dash muxer's own manifest under a name starting with `.`. A reader ignores them all. A finished Recording has none. A folder without any chunk has no footage yet.
+While it is being written the folder also holds temporary files: `*.m4s.tmp` (a chunk in progress), `session.mpd.tmp`, `nightcap.json.tmp` and files whose name starts with `.` (the dash muxer's own: its manifest, and the names it writes chunks under, left behind empty). A reader ignores them all. A finished Recording has none. A folder without any chunk has no footage yet.
 
 ## Streams
 

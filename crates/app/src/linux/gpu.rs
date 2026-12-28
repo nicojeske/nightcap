@@ -1,7 +1,9 @@
 //! The GPU half of the capture: the game's dmabuf imported through EGL into a GL texture, drawn as BT.709
 //! NV12 into two plain ones (`colour`; CUDA can't register the imported one), and copied with CUDA into the
-//! encoder's frames. Every
-//! library is loaded at runtime: nothing of the GPU stack is needed to build.
+//! encoder's frames. CUDA has the two planes through EGL images, which it needs no mapping for: of every
+//! `cuGraphicsMapResources` and unmap of its GL interop the driver keeps some 65 bytes for as long as the process
+//! lives, at 60 a second 15 MB an hour. That interop is what is left where CUDA refuses the images. Every library
+//! is loaded at runtime: nothing of the GPU stack is needed to build.
 
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
@@ -23,6 +25,7 @@ const EGL_NONE: isize = 0x3038;
 const EGL_EXTENSIONS: i32 = 0x3055;
 const EGL_PLATFORM_DEVICE_EXT: u32 = 0x313F;
 const EGL_OPENGL_API: u32 = 0x30A2;
+const EGL_GL_TEXTURE_2D: u32 = 0x30B1;
 const EGL_CONTEXT_PRIORITY_LEVEL_IMG: i32 = 0x3100;
 const EGL_CONTEXT_PRIORITY_HIGH_IMG: i32 = 0x3101;
 const EGL_CONTEXT_PRIORITY_REALTIME_NV: i32 = 0x3357;
@@ -39,9 +42,7 @@ const EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT: isize = 0x3444;
 const GL_DEVICE_UUID_EXT: u32 = 0x9597;
 const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_R8: i32 = 0x8229;
-const GL_RG8: i32 = 0x822B;
 const GL_RED: u32 = 0x1903;
-const GL_RG: u32 = 0x8227;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
 const GL_DRAW_FRAMEBUFFER: u32 = 0x8CA9;
 const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
@@ -100,6 +101,7 @@ functions!(Egl {
     bind_api: c"eglBindAPI" fn(u32) -> u32;
     create_context: c"eglCreateContext" fn(EglDisplay, *const c_void, *const c_void, *const i32) -> *mut c_void;
     make_current: c"eglMakeCurrent" fn(EglDisplay, *const c_void, *const c_void, *const c_void) -> u32;
+    current_context: c"eglGetCurrentContext" fn() -> *mut c_void;
     create_image: c"eglCreateImage" fn(EglDisplay, *const c_void, u32, *const c_void, *const isize) -> EglImage;
     destroy_image: c"eglDestroyImage" fn(EglDisplay, EglImage) -> u32;
 });
@@ -159,13 +161,23 @@ struct CuMemcpy2d {
 functions!(Cuda {
     push: c"cuCtxPushCurrent_v2" fn(*mut c_void) -> i32;
     pop: c"cuCtxPopCurrent_v2" fn(*mut *mut c_void) -> i32;
-    register_image: c"cuGraphicsGLRegisterImage" fn(*mut *mut c_void, u32, u32, u32) -> i32;
-    unregister: c"cuGraphicsUnregisterResource" fn(*mut c_void) -> i32;
+    register_image: c"cuGraphicsEGLRegisterImage" fn(*mut *mut c_void, EglImage, u32) -> i32;
+    register_texture: c"cuGraphicsGLRegisterImage" fn(*mut *mut c_void, u32, u32, u32) -> i32;
     map: c"cuGraphicsMapResources" fn(u32, *mut *mut c_void, *mut c_void) -> i32;
     unmap: c"cuGraphicsUnmapResources" fn(u32, *mut *mut c_void, *mut c_void) -> i32;
     mapped_array: c"cuGraphicsSubResourceGetMappedArray" fn(*mut *mut c_void, *mut c_void, u32, u32) -> i32;
+    unregister: c"cuGraphicsUnregisterResource" fn(*mut c_void) -> i32;
+    egl_frame: c"cuGraphicsResourceGetMappedEglFrame" fn(*mut CuEglFrame, *mut c_void, u32, u32) -> i32;
     copy: c"cuMemcpy2D_v2" fn(*const CuMemcpy2d) -> i32;
+    synchronize: c"cuCtxSynchronize" fn() -> i32;
 });
+
+/// Room for CUDA's `CUeglFrame`, which starts with the arrays of a frame made of them.
+#[repr(C)]
+struct CuEglFrame {
+    arrays: [*mut c_void; 3],
+    rest: [u64; 61],
+}
 
 /// The start of FFmpeg's `AVCUDADeviceContext`.
 #[repr(C)]
@@ -201,13 +213,16 @@ void main() {
     result = vec4(luma(to_sdr(texelFetch(source, ivec2(gl_FragCoord.xy), 0).rgb, mode, paper_white)));
 }
 ";
+/// The chroma plane is one of bytes as wide as the luma's, U in the even columns and V in the odd ones: CUDA
+/// takes no two-channel EGL image.
 const CHROMA_MAIN: &str = "
 void main() {
-    ivec2 at = 2 * ivec2(gl_FragCoord.xy);
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    ivec2 at = ivec2(pixel.x & ~1, 2 * pixel.y);
     vec3 sum = vec3(0.0);
     for (int i = 0; i < 4; i++)
         sum += to_sdr(texelFetch(source, at + ivec2(i & 1, i >> 1), 0).rgb, mode, paper_white);
-    result = vec4(chroma(sum / 4.0), 0.0, 1.0);
+    result = vec4(chroma(sum / 4.0)[pixel.x & 1]);
 }
 ";
 
@@ -325,6 +340,8 @@ pub struct Gpu {
     device: *mut ffi::AVBufferRef,
     /// Draws the luma plane, and the chroma plane.
     programs: [Program; 2],
+    /// Whether to try the EGL images; a test turns it off for the GL interop.
+    egl_interop: bool,
 }
 
 impl Gpu {
@@ -348,7 +365,7 @@ impl Gpu {
         if r < 0 {
             bail!("no CUDA device: {}", ffmpeg::Error::from(r));
         }
-        Ok(Gpu { egl, gl, cuda, display, device, programs })
+        Ok(Gpu { egl, gl, cuda, display, device, programs, egl_interop: true })
     }
 
     /// Runs `f` with FFmpeg's CUDA context current on this thread.
@@ -377,32 +394,26 @@ impl Gpu {
             sources: [None; SLOTS],
             planes: [0; 2],
             framebuffers: [0; 2],
+            egl_planes: [null_mut(); 2],
             resources: [null_mut(); 2],
+            arrays: None,
             frames: null_mut(),
         };
         // SAFETY: the GL context is current on this thread; the objects are freed by Image's drop
         unsafe {
             (self.gl.gen_textures)(2, image.planes.as_mut_ptr());
             (self.gl.gen_framebuffers)(2, image.framebuffers.as_mut_ptr());
-            let formats = [(GL_R8, GL_RED, width, height), (GL_RG8, GL_RG, width / 2, height / 2)];
-            for (plane, (internal, format, w, h)) in formats.into_iter().enumerate() {
+            for (plane, h) in [height, height / 2].into_iter().enumerate() {
                 (self.gl.bind_texture)(GL_TEXTURE_2D, image.planes[plane]);
-                (self.gl.tex_image)(GL_TEXTURE_2D, 0, internal, w, h, 0, format, GL_UNSIGNED_BYTE, null());
+                (self.gl.tex_image)(GL_TEXTURE_2D, 0, GL_R8, width, h, 0, GL_RED, GL_UNSIGNED_BYTE, null());
+                // without mipmaps the default filter leaves the texture incomplete
+                (self.gl.tex_parameter)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
                 (self.gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, image.framebuffers[plane]);
                 let target = image.planes[plane];
                 (self.gl.framebuffer_texture)(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
             }
         }
-        self.with_cuda(|| {
-            for (resource, &plane) in image.resources.iter_mut().zip(&image.planes) {
-                // SAFETY: a plain 2D texture of this context
-                let r = unsafe {
-                    (self.cuda.register_image)(resource, plane, GL_TEXTURE_2D, CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY)
-                };
-                cu(r, "registering a texture")?;
-            }
-            Ok(())
-        })?;
+        self.share_planes(&mut image)?;
         // SAFETY: FFmpeg allocates and initialises the frames context
         unsafe {
             image.frames = ffi::av_hwframe_ctx_alloc(self.device);
@@ -419,6 +430,59 @@ impl Gpu {
             }
         }
         Ok(image)
+    }
+
+    /// Gives CUDA the image's two planes.
+    fn share_planes(&self, image: &mut Image<'_>) -> Result<()> {
+        if self.egl_interop {
+            match self.share_through_egl(image) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    log::warn!("CUDA takes no EGL image ({e:#}): recording through its GL interop");
+                    image.unshare();
+                }
+            }
+        }
+        self.with_cuda(|| {
+            for (resource, &plane) in image.resources.iter_mut().zip(&image.planes) {
+                // SAFETY: a plain 2D texture of this context
+                let r = unsafe {
+                    (self.cuda.register_texture)(resource, plane, GL_TEXTURE_2D, CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY)
+                };
+                cu(r, "registering a texture")?;
+            }
+            Ok(())
+        })
+    }
+
+    fn share_through_egl(&self, image: &mut Image<'_>) -> Result<()> {
+        // SAFETY: the GL context is current on this thread; its textures are complete
+        unsafe {
+            let context = (self.egl.current_context)();
+            for (egl_plane, &plane) in image.egl_planes.iter_mut().zip(&image.planes) {
+                let name = plane as usize as *const c_void;
+                *egl_plane = (self.egl.create_image)(self.display, context, EGL_GL_TEXTURE_2D, name, null());
+                if egl_plane.is_null() {
+                    bail!("EGL can't share a plane");
+                }
+            }
+        }
+        let mut arrays = [null_mut(); 2];
+        self.with_cuda(|| {
+            for ((resource, array), plane) in image.resources.iter_mut().zip(&mut arrays).zip(image.egl_planes) {
+                // SAFETY: an EGL image of this display; `frame` has room for CUDA's
+                unsafe {
+                    let r = (self.cuda.register_image)(resource, plane, CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY);
+                    cu(r, "registering a plane")?;
+                    let mut frame = CuEglFrame { arrays: [null_mut(); 3], rest: [0; 61] };
+                    cu((self.cuda.egl_frame)(&mut frame, *resource, 0, 0), "looking into a plane")?;
+                    *array = frame.arrays[0];
+                }
+            }
+            Ok(())
+        })?;
+        image.arrays = Some(arrays);
+        Ok(())
     }
 
     /// Releases the CUDA device and the GL context. The process should then leave with `_exit`: the default
@@ -506,7 +570,11 @@ pub struct Image<'a> {
     /// The luma and chroma planes the frames are copied from.
     planes: [u32; 2],
     framebuffers: [u32; 2],
+    /// The planes as EGL images, and CUDA's registrations of the planes.
+    egl_planes: [EglImage; 2],
     resources: [*mut c_void; 2],
+    /// The arrays behind the EGL images; None with the GL interop, which maps them for each copy.
+    arrays: Option<[*mut c_void; 2]>,
     frames: *mut ffi::AVBufferRef,
 }
 
@@ -578,7 +646,7 @@ impl Image<'_> {
         // SAFETY: the programs are linked, the framebuffers bound here are complete
         unsafe {
             (gl.bind_texture)(GL_TEXTURE_2D, shared.texture);
-            for (plane, (w, h)) in [(w, h), (w / 2, h / 2)].into_iter().enumerate() {
+            for (plane, h) in [h, h / 2].into_iter().enumerate() {
                 let program = self.gpu.programs[plane];
                 (gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, self.framebuffers[plane]);
                 (gl.viewport)(0, 0, w, h);
@@ -592,7 +660,7 @@ impl Image<'_> {
     }
 
     /// The last taken content as an encoder frame.
-    pub fn frame(&mut self) -> Result<ffmpeg::frame::Video> {
+    pub fn frame(&self) -> Result<ffmpeg::frame::Video> {
         let mut frame = ffmpeg::frame::Video::empty();
         // SAFETY: an initialised frames context and an empty frame; its two planes are then CUDA pointers
         // with `linesize` pitches
@@ -603,21 +671,24 @@ impl Image<'_> {
             let raw = &*frame.as_ptr();
             [0, 1].map(|p| (raw.data[p] as u64, raw.linesize[p] as usize))
         };
-        let (gpu, resources) = (self.gpu, &mut self.resources);
+        let (gpu, shared, mut resources) = (self.gpu, self.arrays, self.resources);
         let (width, height) = (self.width as usize, self.height as usize);
         gpu.with_cuda(|| {
-            // SAFETY: registered resources, mapped for the copy
+            // SAFETY: registered planes, which GL has finished drawing (`take`), mapped for the copy where they
+            // have to be, into a frame of their size
             unsafe {
-                cu((gpu.cuda.map)(2, resources.as_mut_ptr(), null_mut()), "mapping the textures")?;
+                let mut arrays = shared.unwrap_or([null_mut(); 2]);
                 let mut r = 0;
-                // the chroma plane is half as high, its pairs of bytes as wide as the luma's row
-                for ((&mut resource, (destination, pitch)), rows) in
-                    resources.iter_mut().zip(planes).zip([height, height / 2])
-                {
-                    let mut array = null_mut();
-                    if r == 0 {
-                        r = (gpu.cuda.mapped_array)(&mut array, resource, 0, 0);
+                if shared.is_none() {
+                    cu((gpu.cuda.map)(2, resources.as_mut_ptr(), null_mut()), "mapping the textures")?;
+                    for (array, &resource) in arrays.iter_mut().zip(&resources) {
+                        if r == 0 {
+                            r = (gpu.cuda.mapped_array)(array, resource, 0, 0);
+                        }
                     }
+                }
+                // the chroma plane is half as high
+                for ((array, (destination, pitch)), rows) in arrays.into_iter().zip(planes).zip([height, height / 2]) {
                     if r == 0 {
                         r = (gpu.cuda.copy)(&CuMemcpy2d {
                             src_x: 0,
@@ -639,7 +710,13 @@ impl Image<'_> {
                         });
                     }
                 }
-                (gpu.cuda.unmap)(2, resources.as_mut_ptr(), null_mut());
+                // a copy within the GPU may still be under way, and GL draws the planes again next
+                if r == 0 {
+                    r = (gpu.cuda.synchronize)();
+                }
+                if shared.is_none() {
+                    (gpu.cuda.unmap)(2, resources.as_mut_ptr(), null_mut());
+                }
                 cu(r, "copying the frame")
             }
         })
@@ -648,15 +725,30 @@ impl Image<'_> {
     }
 }
 
+impl Image<'_> {
+    /// Takes the planes back from CUDA.
+    fn unshare(&mut self) {
+        let gpu = self.gpu;
+        for resource in self.resources.iter_mut().filter(|r| !r.is_null()) {
+            let _ = gpu.with_cuda(|| {
+                // SAFETY: registered when the image was made
+                cu(unsafe { (gpu.cuda.unregister)(*resource) }, "unregistering a plane")
+            });
+            *resource = null_mut();
+        }
+        for plane in self.egl_planes.iter_mut().filter(|p| !p.is_null()) {
+            // SAFETY: our image of this display
+            unsafe { (gpu.egl.destroy_image)(gpu.display, *plane) };
+            *plane = null_mut();
+        }
+        self.arrays = None;
+    }
+}
+
 impl Drop for Image<'_> {
     fn drop(&mut self) {
+        self.unshare();
         let gpu = self.gpu;
-        for &resource in self.resources.iter().filter(|r| !r.is_null()) {
-            let _ = gpu.with_cuda(|| {
-                // SAFETY: registered in import
-                cu(unsafe { (gpu.cuda.unregister)(resource) }, "unregistering a texture")
-            });
-        }
         for shared in self.sources.iter().flatten() {
             release(gpu, shared);
         }
@@ -674,5 +766,82 @@ fn release(gpu: &Gpu, shared: &Shared) {
     unsafe {
         (gpu.gl.delete_textures)(1, &shared.texture);
         (gpu.egl.destroy_image)(gpu.display, shared.egl_image);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
+
+    /// The GPU CUDA lists first, which is FFmpeg's.
+    fn first_gpu() -> [u8; 16] {
+        let cuda = library(c"libcuda.so.1").unwrap();
+        // SAFETY: the types of cuInit and cuDeviceGetUuid; out parameters of their sizes
+        unsafe {
+            let init: unsafe extern "C" fn(u32) -> i32 = function(cuda(c"cuInit"), c"cuInit").unwrap();
+            let uuid_of: unsafe extern "C" fn(*mut u8, i32) -> i32 =
+                function(cuda(c"cuDeviceGetUuid"), c"cuDeviceGetUuid").unwrap();
+            let mut uuid = [0; 16];
+            assert_eq!((init(0), uuid_of(uuid.as_mut_ptr(), 0)), (0, 0));
+            uuid
+        }
+    }
+
+    /// What a frame's two planes start with.
+    fn first_bytes(frame: &ffmpeg::frame::Video) -> [u8; 2] {
+        let mut host = ffmpeg::frame::Video::empty();
+        // SAFETY: a CUDA frame into an empty one, which FFmpeg allocates
+        assert_eq!(unsafe { ffi::av_hwframe_transfer_data(host.as_mut_ptr(), frame.as_ptr(), 0) }, 0);
+        [host.data(0)[0], host.data(1)[0]]
+    }
+
+    /// Needs an NVIDIA GPU: `cargo test -p nightcap --lib linux::gpu -- --ignored`, with FFmpeg's libraries in
+    /// `LD_LIBRARY_PATH`.
+    #[test]
+    #[ignore = "needs an NVIDIA GPU"]
+    fn frames_show_the_planes_and_keep_no_memory() {
+        ffmpeg::init().unwrap();
+        let mut gpu = Gpu::new(&first_gpu()).unwrap();
+        // the GL interop keeps memory, the driver's doing; its frames are as good
+        gpu.egl_interop = false;
+        drawn_planes_show_in_frames(&gpu, &gpu.image(640, 360).unwrap());
+        gpu.egl_interop = true;
+        let image = gpu.image(640, 360).unwrap();
+        assert!(image.arrays.is_some(), "CUDA refused the EGL images");
+        drawn_planes_show_in_frames(&gpu, &image);
+        let live = || {
+            // SAFETY: only reads the allocator's counters
+            let info = unsafe { libc::mallinfo2() };
+            (info.uordblks + info.hblkhd) as i64
+        };
+        let frames = |n| (0..n).for_each(|_| drop(image.frame().unwrap()));
+        frames(1_000);
+        let warm = live();
+        frames(30_000);
+        let grown = live() - warm;
+        assert!(grown < 256 * 1024, "30000 frames keep {} kB more", grown / 1024);
+    }
+
+    fn drawn_planes_show_in_frames(gpu: &Gpu, image: &Image<'_>) {
+        let gl = library(c"libGL.so.1").unwrap();
+        // SAFETY: the types of glClearColor and glClear
+        let (colour, clear): (unsafe extern "C" fn(f32, f32, f32, f32), unsafe extern "C" fn(u32)) = unsafe {
+            (function(gl(c"glClearColor"), c"glClearColor").unwrap(), function(gl(c"glClear"), c"glClear").unwrap())
+        };
+        // a plane drawn again shows in the next frame
+        for bytes in [[10, 20], [200, 100]] {
+            for (plane, byte) in bytes.into_iter().enumerate() {
+                // SAFETY: the context is current on this thread
+                unsafe {
+                    (gpu.gl.bind_framebuffer)(GL_DRAW_FRAMEBUFFER, image.framebuffers[plane]);
+                    colour(f32::from(byte) / 255.0, 0.0, 0.0, 1.0);
+                    clear(GL_COLOR_BUFFER_BIT);
+                    (gpu.gl.finish)();
+                }
+            }
+            assert_eq!(first_bytes(&image.frame().unwrap()), bytes);
+        }
     }
 }
