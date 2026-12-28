@@ -301,3 +301,52 @@ def test_nightcap_is_not_judged_on_a_benchmark_steam_does_not_record_only_its_co
     assert j["cost.nightcap"][0] == "NOTE" and "(-8.5 %" in j["cost.nightcap"][1]
     assert j["noise.steam"][0] == "NOTE"
     assert {st for st, _ in j.values()} <= {"NOTE", "SKIP"}
+
+
+def test_q2rtx_is_the_default_gpu_benchmark_and_wukong_stays_selectable():
+    assert overhead.DEFAULT_BENCHMARKS == "cs2,q2rtx"
+    assert {"cs2", "q2rtx", "wukong"} <= set(overhead.BENCHMARKS)
+
+
+def test_q2rtx_starts_its_demo_with_every_setting_and_its_own_homedir():
+    bench = overhead.BENCHMARKS["q2rtx"]
+    args = bench.args(None)
+    assert args[-2:] == ["+demo", "q2demo1"]
+    sets = {args[i + 1]: args[i + 2] for i in range(0, len(args) - 2, 3) if args[i] == "+set"}
+    assert len(sets) == (len(args) - 2) / 3
+    assert sets["homedir"] == str(overhead.Q2RTX_HOME) and sets["logfile"] == "1"
+    assert bench.console == overhead.Q2RTX_HOME / "baseq2/logs" / f"{sets['logfile_name']}.log"
+    assert bench.settings.items() <= sets.items()
+    assert sets["vid_vsync"] == "0" and sets["r_maxfps"] == "0" and sets["vid_fullscreen"] == "1"
+
+
+def test_q2rtx_the_demo_outlasts_warmup_and_window():
+    demo_s = 63.0 / float(overhead.Q2RTX_SETTINGS["timescale"])
+    assert demo_s > 30 + 60 + overhead.PROBE_MEASURE
+
+
+def test_q2rtx_sequence_markers_in_the_console_log(tmp_path: Path):
+    log = tmp_path / "console.log"
+    assert not overhead.sequence_ended(log, overhead.Q2RTX_ENDED)
+    log.write_text("[2026-12-28 02:28] Execing q2rtx.cfg\n[2026-12-28 02:28] loading demo2\n")
+    assert overhead.Q2RTX_LOADING.search(log.read_text())
+    assert not overhead.Q2RTX_LOADING.search("[2026-12-28 02:28] loading demo20\n")
+    assert not overhead.sequence_ended(log, overhead.Q2RTX_ENDED)
+    log.write_text(log.read_text() + "[2026-12-28 02:29] Demo finished\n")
+    assert overhead.sequence_ended(log, overhead.Q2RTX_ENDED)
+
+
+def test_a_probe_lists_only_the_games_recordings_written_since(tmp_path: Path):
+    now = time.time()
+    for name, age in (("bg_1089130_old", 100), ("bg_1089130_new", 0), ("bg_730_new", 0)):
+        f = tmp_path / name / "chunk.m4s"
+        f.parent.mkdir()
+        f.write_bytes(b"x" * 700)
+        os.utime(f, (now - age, now - age))
+    assert overhead.recorded_since(tmp_path, 1089130, now - 10) == {"bg_1089130_new": 700}
+
+
+def test_the_report_records_the_fixed_quality_settings():
+    notes = overhead.settings_notes([overhead.BENCHMARKS["cs2"], overhead.BENCHMARKS["q2rtx"]])
+    [(status, bench, name, text)] = notes
+    assert (status, bench, name) == ("NOTE", "q2rtx", "settings") and "vid_vsync=0" in text

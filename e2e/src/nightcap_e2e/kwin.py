@@ -4,7 +4,8 @@ A game launched from the command line comes without an activation token, so KWin
 leaves it behind whatever window is active (an inactive fullscreen window sits in the normal layer). The
 overhead run needs the game in front, as a player would have it, and the Wukong click needs it there too.
 A KWin script may activate any window, so `activate(title)` loads one that un-minimizes and activates the
-first normal window whose caption or class contains `title` (case ignored). Not by pid: a game in
+first normal window whose caption or class is `title`, else contains it (case ignored: a terminal named after the
+game must not win over the game). Not by pid: a game in
 pressure-vessel has a pid namespace of its own, and its window carries the inner pid.
 """
 
@@ -18,13 +19,12 @@ import tempfile
 
 SCRIPT = """
 const title = %s.toLowerCase();
-for (const w of workspace.windowList()) {
-    const names = [w.caption, w.resourceClass, w.resourceName].map((n) => String(n).toLowerCase());
-    if (w.normalWindow && names.some((n) => n.includes(title))) {
-        w.minimized = false;
-        workspace.activeWindow = w;
-        break;
-    }
+const names = (w) => [w.caption, w.resourceClass, w.resourceName].map((n) => String(n).toLowerCase());
+const windows = workspace.windowList().filter((w) => w.normalWindow);
+const w = windows.find((w) => names(w).includes(title)) || windows.find((w) => names(w).some((n) => n.includes(title)));
+if (w) {
+    w.minimized = false;
+    workspace.activeWindow = w;
 }
 """
 
@@ -35,7 +35,7 @@ def _call(*args: str, env: dict | None = None) -> str:
 
 
 def activate(title: str, env: dict | None = None) -> None:
-    """Activate (raise and focus) the first normal window named like `title`. No error if there's none yet."""
+    """Activate (raise and focus) the first normal window named `title`, else like it. No error if there's none yet."""
     name = f"nightcap-activate-{os.getpid()}"
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
         f.write(SCRIPT % json.dumps(title))
