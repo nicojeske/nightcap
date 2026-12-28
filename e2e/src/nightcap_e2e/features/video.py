@@ -16,8 +16,15 @@ from ..session import GAME_START_S
 from . import again
 
 SIZE = ("--size", "2560x1440", "--fps", "240", "--no-audio")
-AV1_APPID, HDR_APPID, QUALITY_APPID, NVENC_APPID = 4000011, 4000012, 4000013, 4000014
+AV1_APPID, HDR_APPID, QUALITY_APPID, NVENC_APPID, FAST_APPID = 4000011, 4000012, 4000013, 4000014, 4000015
 QUALITY_S = 15
+# a Game presenting as fast as it goes: CS2 does several hundred frames a second
+FAST = ("--size", "2560x1440", "--fps", "0", "--no-audio")
+FAST_S = 20
+MIN_FAST_FPS = 200
+MAX_REPEATS = 0.005
+# the Game itself stalled when it took this long for its next frame: nothing new to show
+STALL_US = 10_000
 NO_NVENC = "Nightcap can't record: no NVENC"
 # what a game records of 2560x1440 at Standard: about 3 Mbit/s per megapixel
 STANDARD_BPS = 2560 * 1440 * 3
@@ -61,6 +68,10 @@ def _quality(r) -> dict:
         seen["rc"] = seen["rc"] or one["rc"]
         seen["folders"].append((now, sorted(set(again.recordings(r)) - before)))
     return seen
+
+
+def _high_fps(r) -> dict:
+    return again.launch(r, "high_fps", FAST_APPID, r.app, FAST_S, *FAST)
 
 
 def _no_nvenc(r) -> dict:
@@ -111,7 +122,13 @@ def _no_nvenc(r) -> dict:
 
 
 def _after(r) -> None:
-    for key, run in (("av1", _av1), ("hdr", _hdr), ("quality", _quality), ("no_nvenc", _no_nvenc)):
+    for key, run in (
+        ("high_fps", _high_fps),
+        ("av1", _av1),
+        ("hdr", _hdr),
+        ("quality", _quality),
+        ("no_nvenc", _no_nvenc),
+    ):
         again.scenario(r, key, run)
 
 
@@ -245,6 +262,47 @@ def quality(ev: Evidence) -> Result:
         return fail("; ".join(problems), **d)
     return ok("Low, Standard, High: " + ", ".join(f"{rates[n] / 1e6:.1f}" for n in ("low", "standard", "high"))
               + " Mbit/s; a change waited for the next Recording", **d)  # fmt: skip
+
+
+def missed_frames(codes: list, rendered_us: np.ndarray) -> tuple[list[int], int]:
+    """The footage frames that repeat the one before though the game had drawn another (indexes), and how many
+    footage frames could have: those after a decodable one. `rendered_us` is when the game began each of its
+    frames, by number."""
+    missed, judged = [], 0
+    for i in range(1, len(codes)):
+        a, b = codes[i - 1], codes[i]
+        if a is None or b is None:
+            continue
+        judged += 1
+        f = a.frame
+        if b.frame == f and f + 1 < len(rendered_us) and rendered_us[f + 1] - rendered_us[f] < STALL_US:
+            missed.append(i)
+    return missed, judged
+
+
+@check("video.high_fps_repeats", platforms=("linux",), after=_after)
+def high_fps_repeats(ev: Evidence) -> Result:
+    """A Game that presents far above 60 fps gives nearly every video frame a new picture."""
+    _, why = _seen(ev, "high_fps")
+    if why:
+        return why
+    fast = again.evidence_of(ev, "high_fps")
+    if fast.recording is None:
+        return fail("no Recording of the uncapped Game")
+    log = fast.frames
+    if log is None or len(log) < 2 or not (log[:, 0] == np.arange(len(log))).all():
+        return fail("no frame log of the uncapped Game")
+    game_fps = (len(log) - 1) / ((log[-1, 1] - log[0, 1]) / 1e6)
+    missed, judged = missed_frames(fast.video[1], log[:, 1])
+    if not judged:
+        return fail("no decodable video frames")
+    share = len(missed) / judged
+    d = {"game_fps": round(game_fps), "frames": judged, "missed": len(missed), "missed_share": round(share, 4),
+         "at_frame": missed[:20]}  # fmt: skip
+    said = f"{share:.2%} of {judged} frames repeat (game at {game_fps:.0f} fps)"
+    if game_fps < MIN_FAST_FPS:
+        return fail(f"the game only reached {game_fps:.0f} fps", **d)
+    return fail(f"{said}, want < {MAX_REPEATS:.1%}", **d) if share >= MAX_REPEATS else ok(said, **d)
 
 
 @check("video.av1_codecs", platforms=("linux",), after=_after)

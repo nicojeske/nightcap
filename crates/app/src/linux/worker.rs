@@ -16,6 +16,7 @@ use super::audio_capture::Capture;
 use super::gpu::{Gpu, Image};
 use super::now_us;
 use super::protocol::{self, Msg, Received, SLOTS};
+use super::repeats::{self, Repeats};
 use super::ring::Ring;
 use crate::audio::Mixer;
 use crate::config::{AudioSettings, VideoPrefs};
@@ -76,6 +77,7 @@ struct Frames {
     ring: Ring<Option<OwnedFd>>,
     /// What the latest message read says about the window: there, or gone.
     there: Option<bool>,
+    repeats: Repeats,
 }
 
 impl Frames {
@@ -95,7 +97,8 @@ impl Frames {
         }
     }
 
-    fn request(&self, slot: usize, at_us: i64) -> Result<()> {
+    fn request(&mut self, slot: usize, at_us: i64) -> Result<()> {
+        self.repeats.asked(slot, at_us, now_us());
         let mut msg = Msg::new(protocol::REQUEST);
         msg.slot = slot as u32;
         msg.time_us = at_us;
@@ -115,6 +118,7 @@ impl Frames {
                 self.there = Some(false);
             } else if msg.kind == protocol::FRAME {
                 self.there = Some(true);
+                self.repeats.arrived(msg.slot as usize, msg.time_us);
                 self.ring.arrived(msg.slot as usize, msg.time_us, fd);
             } else if msg.kind == protocol::TEXTURE {
                 let fd = fd.context("an image without its dmabuf")?;
@@ -177,7 +181,8 @@ fn record_game(job: &Job) -> Result<()> {
     let gpu = Gpu::new(&job.gpu).context(NoNvenc)?;
     let settings = AudioSettings::load()?;
     let audio = Capture::start(job.reaper, settings).context("capturing the audio")?;
-    let mut frames = Frames { socket: job.socket.as_raw_fd(), ring: Ring::new(), there: None };
+    let mut frames =
+        Frames { socket: job.socket.as_raw_fd(), ring: Ring::new(), there: None, repeats: Repeats::default() };
     // the first image says the size of the window
     let mut shape: Option<Texture> = None;
     Report::Waiting.send();
@@ -247,6 +252,8 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
     Report::Recording { width: image.width, height: image.height, folder }.send();
 
     frames.there = None;
+    // what came before the first video frame isn't of this Recording
+    frames.repeats.take();
     let start = now_us();
     let tick = |n: u64| start + (n * 1_000_000 / u64::from(FPS)) as i64;
     let mut mixer = Mixer::new();
@@ -265,15 +272,16 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
     };
     let mut presence = Presence::default();
     let mut connected = true;
-    let lost = |presence: &mut Presence| {
+    let lost = |frames: &mut Frames, presence: &mut Presence| {
         if presence.lost(Instant::now()) {
+            frames.repeats.nothing_by(now_us());
             log::info!("the Game window is gone: holding its last frame");
             Report::Lost.send();
         }
     };
     // what the messages just read say about the window
     let heard = |frames: &mut Frames, presence: &mut Presence| match frames.there.take() {
-        Some(false) => lost(presence),
+        Some(false) => lost(frames, presence),
         Some(true) if presence.found() => {
             log::info!("the Game window is back");
             Report::Found.send();
@@ -294,7 +302,7 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
                     Ok(read) => resized = read,
                     Err(_) => {
                         connected = false;
-                        lost(&mut presence);
+                        lost(frames, &mut presence);
                     }
                 }
                 heard(frames, &mut presence);
@@ -302,9 +310,12 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
             frames.take(image, tick(encoded), &mut stats)?;
             if connected && ask_ahead(frames, encoded).is_err() {
                 connected = false;
-                lost(&mut presence);
+                lost(frames, &mut presence);
             }
-            stats.encoding();
+            if stats.encoding() {
+                let gone = !connected || state != Picture::Shown;
+                frames.repeats.repeated(tick(encoded.saturating_sub(1)), tick(encoded), gone);
+            }
             let mut frame = image.frame()?;
             frame.set_pts(Some(encoded as i64));
             for packet in encoder.encode(&frame)? {
@@ -320,7 +331,7 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
         // while the window settles nothing is encoded, and a frame must still be asked for to see it return
         if connected && ask_ahead(frames, encoded).is_err() {
             connected = false;
-            lost(&mut presence);
+            lost(frames, &mut presence);
         }
         let video = encoded * u64::from(SAMPLE_RATE) / u64::from(FPS);
         if !write_tracks(&muxer, audio, &mut mixer, start, &mut written, video.saturating_sub(AUDIO_LAG)) {
@@ -345,7 +356,7 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
             }
             let Ok(read) = frames.read(image, wait) else {
                 connected = false;
-                lost(&mut presence);
+                lost(frames, &mut presence);
                 continue;
             };
             heard(frames, &mut presence);
@@ -367,7 +378,9 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
     // says why, if the writing failed
     let folder = muxer.finish()?;
     log::info!("finished {} ({:.1} s)", folder.display(), encoded as f64 / f64::from(FPS));
-    stats.log();
+    // a Game that is exiting presents nothing before its window goes
+    frames.repeats.nothing_by(now_us());
+    stats.log(&frames.repeats.take());
     Ok(end)
 }
 
@@ -393,18 +406,25 @@ impl Stats {
         }
     }
 
-    fn encoding(&mut self) {
+    /// True if the frame about to be encoded repeats the one before.
+    fn encoding(&mut self) -> bool {
         self.encoded += 1;
-        self.repeated += u64::from(!std::mem::take(&mut self.fresh));
+        let repeats = !std::mem::take(&mut self.fresh);
+        self.repeated += u64::from(repeats);
+        repeats
     }
 
-    fn log(&self) {
+    fn log(&self, repeats: &repeats::Counts) {
         log::info!(
-            "blit waits: longest {} ms, {} over 20 ms; {} of {} frames repeat the one before",
+            "blit waits: longest {} ms, {} over 20 ms; {} of {} frames repeat the one before: {} with the window gone, \
+             {} while the Game presented nothing, {} missed",
             self.longest_wait_us / 1000,
             self.waits_over_20ms,
             self.repeated,
-            self.encoded
+            self.encoded,
+            repeats.gone,
+            repeats.idle,
+            repeats.missed
         );
     }
 }
