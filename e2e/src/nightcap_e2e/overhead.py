@@ -823,8 +823,31 @@ def tables(results: list[dict], benchmarks: list[str], conditions: list[str]) ->
 # --- the run -----------------------------------------------------------------------------------------
 
 
-def restore(steam: Steam, journal: Journal = JOURNAL) -> str | None:
+def close_and_journal(steam: Steam, lc: Path, appids: list[int], run: Path) -> str | None:
+    """Journal what to put back, close Steam and return its recording setting. The setting is read only once Steam
+    has closed: it rewrites localconfig.vdf on exit, so before that the file may be behind. Until then the journal
+    holds no setting, and `restore` leaves it alone."""
+    entry = {"localconfig": str(lc), "steam_was_running": steam.running(), "appids": appids, "run": str(run)}
+    JOURNAL.write(entry)
+    steam.shutdown()
+    original = realsteam.record_mode(lc.read_text())
+    JOURNAL.write(entry | {"record_mode": original})
+    return original
+
+
+def raise_on_signals() -> None:
+    """SIGTERM and SIGHUP raise like a ^C does, so that the `finally` restoring Steam runs."""
+
+    def on_signal(signum, _):
+        raise KeyboardInterrupt(f"signal {signum}")
+
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, on_signal)
+
+
+def restore(steam: Steam, journal: Journal | None = None) -> str | None:
     """Put back what the journal says the run changed. Returns what was restored, or None if nothing was due."""
+    journal = journal or JOURNAL
     j = journal.read()
     if not j:
         return None
@@ -832,11 +855,14 @@ def restore(steam: Steam, journal: Journal = JOURNAL) -> str | None:
         if appid in j.get("appids", []):
             realsteam.kill_tree(reaper)
     steam.shutdown()
-    realsteam.set_record_mode(Path(j["localconfig"]), j["record_mode"])
+    mode = j.get("record_mode")
+    if mode is not None:
+        realsteam.set_record_mode(Path(j["localconfig"]), mode)
     if j.get("steam_was_running"):
         steam.start()
     journal.clear()
-    return f"BackgroundRecordMode {j['record_mode']}, Steam {'running' if j.get('steam_was_running') else 'closed'}"
+    running = f"Steam {'running' if j.get('steam_was_running') else 'closed'}"
+    return running if mode is None else f"BackgroundRecordMode {mode}, {running}"
 
 
 def preflight(steam: Steam, benches: list[Benchmark], nightcap: Nightcap | None) -> list[str]:
@@ -924,11 +950,10 @@ def probe(steam: Steam, bench: Benchmark, seconds: float) -> int:
     d.mkdir(parents=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     lc = realsteam.localconfig(steam.root)
-    JOURNAL.write({"localconfig": str(lc), "record_mode": realsteam.record_mode(lc.read_text()),
-                   "steam_was_running": steam.running(), "appids": [bench.appid], "run": str(d)})  # fmt: skip
+    raise_on_signals()
     since = None
     try:
-        steam.shutdown()
+        close_and_journal(steam, lc, [bench.appid], d)
         realsteam.set_record_mode(lc, "1")
         steam.start(mangohud.env(LOGS), d / "steam.log")
         time.sleep(20)
@@ -938,7 +963,7 @@ def probe(steam: Steam, bench: Benchmark, seconds: float) -> int:
     except BaseException as e:  # noqa: BLE001 - report it, restore Steam, then show what there is
         print(f"probe failed: {e!r}", file=sys.stderr)
     finally:
-        restore(steam)
+        log(f"restored: {restore(steam)}")
     if since:
         found = recorded_since(realsteam.recordings_dir(steam.root), bench.appid, since)
         line = ", ".join(f"{name} {n / 1e6:.1f} MB" for name, n in found.items())
@@ -969,15 +994,8 @@ def measure_run(steam: Steam, benches: list[Benchmark], conditions: list[str], n
     LOGS.mkdir(parents=True, exist_ok=True)
     log(f"run {dir} (about {minutes} min)")
     lc = realsteam.localconfig(steam.root)
-    original = realsteam.record_mode(lc.read_text())
-    JOURNAL.write({"localconfig": str(lc), "record_mode": original, "steam_was_running": steam.running(),
-                   "appids": [b.appid for b in benches], "run": str(dir)})  # fmt: skip
-
-    def on_signal(signum, _):
-        raise KeyboardInterrupt(f"signal {signum}")
-
-    for s in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(s, on_signal)
+    original = None
+    raise_on_signals()
 
     results: list[dict] = []
     harness: list[tuple[str, str, str, str]] = []
@@ -997,6 +1015,7 @@ def measure_run(steam: Steam, benches: list[Benchmark], conditions: list[str], n
         state = on
 
     try:
+        original = close_and_journal(steam, lc, [b.appid for b in benches], dir)
         bench_by_name = {b.name: b for b in benches}
         primed: set[str] = set()
         for b_name, rnd, cond in passes:
@@ -1019,7 +1038,7 @@ def measure_run(steam: Steam, benches: list[Benchmark], conditions: list[str], n
             was_running = (JOURNAL.read() or {}).get("steam_was_running")
             restore(steam)
             now, running = realsteam.record_mode(lc.read_text()), steam.running()
-            ok = now == original and running == bool(was_running)
+            ok = original in (now, None) and running == bool(was_running)  # None: the run never read it
             harness.append(("PASS" if ok else "FAIL", "run", "steam.restored",
                             (f"BackgroundRecordMode {now} (was {original}), Steam {'running' if running else 'closed'} "
                             f"(was {'running' if was_running else 'closed'})")))  # fmt: skip

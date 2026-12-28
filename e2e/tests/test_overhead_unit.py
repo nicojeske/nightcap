@@ -4,9 +4,11 @@ localconfig.vdf, the restore journal, the pass order, MangoHud's log, the budget
 import json
 import os
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -85,6 +87,95 @@ def test_restore_puts_the_setting_back_and_steam_as_it_was(tmp_path: Path):
     overhead.restore(steam, j)
     assert steam.calls == ["shutdown"]  # Steam was closed: it stays closed
     assert realsteam.record_mode(f.read_text()) == "0"
+
+
+class UnsavedSteam(FakeSteam):
+    """A running Steam whose user switched recording off without Steam having written that yet: it does on exit."""
+
+    def __init__(self, lc: Path):
+        super().__init__()
+        self.lc, self.up, self.root = lc, True, lc.parent
+
+    def running(self):
+        return self.up
+
+    def shutdown(self):
+        super().shutdown()
+        if self.up and "start" not in self.calls:
+            realsteam.set_record_mode(self.lc, "0")
+        self.up = False
+
+    def start(self, *a, **k):
+        super().start()
+        self.up = True
+
+
+@pytest.fixture
+def desk(tmp_path: Path, monkeypatch):
+    """A probe's surroundings, all fake: no Steam, no games, no real journal."""
+    lc = tmp_path / "localconfig.vdf"
+    lc.write_text(LOCALCONFIG)  # says "1" until Steam exits
+    monkeypatch.setattr(overhead, "JOURNAL", realsteam.Journal(tmp_path / "restore.json"))
+    monkeypatch.setattr(overhead, "OUT", tmp_path / "out")
+    monkeypatch.setattr(overhead, "LOGS", tmp_path / "logs")
+    monkeypatch.setattr(overhead, "preflight", lambda *a: [])
+    monkeypatch.setattr(overhead, "running_games", dict)
+    monkeypatch.setattr(overhead, "recorded_since", lambda *a: {})
+    monkeypatch.setattr(overhead.mangohud, "env", lambda *a: {})
+    monkeypatch.setattr(overhead.realsteam, "localconfig", lambda *a: lc)
+    monkeypatch.setattr(overhead.realsteam, "recordings_dir", lambda *a: tmp_path)
+    monkeypatch.setattr(overhead.time, "sleep", lambda s: None)
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+    yield lc
+    for s, h in before.items():
+        signal.signal(s, h)
+
+
+BENCH = SimpleNamespace(name="q2rtx", appid=1089130, check=lambda steam: None)
+
+
+def test_a_probe_puts_back_what_steam_wrote_on_exit(desk: Path, monkeypatch, capsys):
+    during = []
+
+    def run_pass(*a, **k):
+        during.append(realsteam.record_mode(desk.read_text()))
+        return {}
+
+    monkeypatch.setattr(overhead, "run_pass", run_pass)
+    steam = UnsavedSteam(desk)
+    overhead.probe(steam, BENCH, 1)
+    assert during == ["1"]
+    assert realsteam.record_mode(desk.read_text()) == "0" and steam.up
+    assert overhead.JOURNAL.read() is None
+    assert "restored: BackgroundRecordMode 0, Steam running" in capsys.readouterr().err
+
+
+def test_a_terminated_probe_restores(desk: Path, monkeypatch):
+    signal.signal(signal.SIGTERM, lambda *a: None)  # without the probe's own handler the pass goes on
+    finished = []
+
+    def run_pass(*a, **k):
+        os.kill(os.getpid(), signal.SIGTERM)
+        finished.append(True)
+        return {}
+
+    monkeypatch.setattr(overhead, "run_pass", run_pass)
+    overhead.probe(UnsavedSteam(desk), BENCH, 1)
+    assert not finished
+    assert realsteam.record_mode(desk.read_text()) == "0"
+
+
+def test_a_run_that_dies_while_closing_steam_leaves_the_setting_alone(desk: Path):
+    class Stuck(UnsavedSteam):
+        def shutdown(self):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        overhead.close_and_journal(Stuck(desk), desk, [1089130], desk.parent)
+    steam = UnsavedSteam(desk)
+    assert overhead.restore(steam) == "Steam running"
+    assert realsteam.record_mode(desk.read_text()) == "0"  # what Steam wrote, not the stale "1"
+    assert steam.calls == ["shutdown", "start"]
 
 
 @pytest.mark.parametrize("conditions", [["off", "steam"], ["off", "steam", "nightcap"]])
