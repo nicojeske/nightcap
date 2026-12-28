@@ -174,6 +174,12 @@ class Evidence:
         return times, codes
 
     @cached_property
+    def audio_starts(self) -> dict[int, float]:
+        """Where the Mix and the Game track start (s): of a trimmed Recording at their first AAC frame there,
+        up to 21 ms after the video."""
+        return {k: float(probe(self.stream(k))["start_time"]) for k in (1, 2)}
+
+    @cached_property
     def tones(self) -> dict[int, dict[str, fakeapp.Tone]]:
         out = {}
         for k in range(1, 6):
@@ -596,7 +602,7 @@ def sync(ev: Evidence) -> Result:
     first = np.concatenate([[True], np.diff(frame) > 0])  # the first footage frame showing each game frame
     video_offset = float(np.median(game_ms[first] - t[first] * 1000))  # game time - footage time
     period = fakeapp.contract()["audio"]["pulse"]["period_ms"]
-    audio_offset = -game.phase_ms  # game time - track time, mod period
+    audio_offset = -(ev.audio_starts[k] * 1000 + game.phase_ms)  # game time - footage time, mod period
     lag = (video_offset - audio_offset + period / 2) % period - period / 2
     d = {"audio_lag_ms": round(lag, 1), "video_offset_ms": round(video_offset, 1), "phase_ms": game.phase_ms}
     if abs(lag) > ev.expect.sync_ms:
