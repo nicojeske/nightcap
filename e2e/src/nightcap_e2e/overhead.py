@@ -1,13 +1,13 @@
 """`e2e/overhead`: the real-desktop overhead run, on the owner's own desktop, Steam and games.
 
-    e2e/overhead [--yes] [--benchmarks cs2,wukong] [--conditions off,steam,nightcap] [--rounds 3]
+    e2e/overhead [--yes] [--benchmarks cs2,q2rtx] [--conditions off,steam,nightcap] [--rounds 3]
                  [--nightcap CMD --nightcap-root DIR] [--no-prime] [--warmup S] [--measure S]
-    e2e/overhead --probe cs2|wukong     # one pass in the running Steam, a screenshot every 5 s
+    e2e/overhead --probe cs2|q2rtx|wukong  # one pass with Steam recording on, a screenshot every 5 s
     e2e/overhead --restore              # put back what a run that died hard left changed
 
 Decided in "How much overhead may Nightcap add, and how is it measured?" (nicojeske/nightcap#13). Per
-benchmark (the CS2 FPS Benchmark workshop map, the Black Myth: Wukong Benchmark Tool), 3 rounds of the
-conditions: recording off, Steam recording, Nightcap. Each pass launches the benchmark through Steam, waits
+benchmark (the CS2 FPS Benchmark workshop map, Quake II RTX playing its demo; the Black Myth: Wukong Benchmark
+Tool on request), 3 rounds of the conditions: recording off, Steam recording, Nightcap. Each pass launches the benchmark through Steam, waits
 for its fixed sequence to start, gives it a 30 s warm-up and then logs 60 s of frame times with MangoHud. The
 order inside each round needs the fewest Steam restarts: Steam recording is switched by closing Steam,
 editing `localconfig.vdf` and starting it again. At the end the owner's setting is put back, and Steam is left
@@ -58,17 +58,22 @@ LOGS = Path.home() / ".cache/nightcap-overhead/mangohud"
 # 1 %). What either costs against recording off is reported, not judged.
 NOISE_FLOOR = 0.01
 METRIC_NAMES = {"avg_fps": "avg FPS", "low1_fps": "1% low"}
-# The footage rate both should come to (#24): Steam's default and Nightcap's Standard quality scale the video with
-# the game's size, about 3 Mbit/s per megapixel at 60 fps, plus 128 kbit/s per audio track: Steam writes one,
-# Nightcap the Mix and four Tracks (#11). About 10.2 GB/h for Nightcap on the 5120x1440 ultrawide.
+# The footage rate both should come to (#24): Steam's default scales the video with the game's size, about
+# 3 Mbit/s per megapixel at 60 fps; Nightcap's target depends on the codec and quality chosen, so it is read from
+# the pass's Recording (`videoBitrate`, docs/format.md). Plus 128 kbit/s per audio track: Steam writes one,
+# Nightcap the Mix and four Tracks (#11).
 MBIT_PER_MEGAPIXEL = 3.0
 AUDIO_KBIT = 128
 AUDIO_TRACKS = {"steam": 1, "nightcap": 5}
 
 
-def expected_gb_per_h(width: int, height: int, audio_tracks: int) -> float:
-    bits_per_s = width * height / 1e6 * MBIT_PER_MEGAPIXEL * 1e6 + audio_tracks * AUDIO_KBIT * 1e3
-    return bits_per_s / 8 * 3600 / 1e9
+def steam_video_bitrate(width: int, height: int) -> float:
+    """The video bit rate of Steam's default at `width`x`height`, in bits per second."""
+    return width * height / 1e6 * MBIT_PER_MEGAPIXEL * 1e6
+
+
+def expected_gb_per_h(video_bitrate: float, audio_tracks: int) -> float:
+    return (video_bitrate + audio_tracks * AUDIO_KBIT * 1e3) / 8 * 3600 / 1e9
 
 
 def primary_output() -> tuple[int, int] | None:
@@ -111,6 +116,12 @@ class Benchmark:
     # Steam's recording gets its video from the Steam overlay; where the overlay delivers none, Steam opens a
     # recording session and writes nothing, so off vs steam compares two unrecorded conditions: the run's noise
     steam_records: bool = True
+    prepare: Callable[[], None] | None = None  # before each launch
+    # the game's console log, kept with each pass; `ended` is its line for "the sequence is over", which the
+    # measured window must not have reached
+    console: Path | None = None
+    ended: str | None = None
+    settings: dict[str, str] = field(default_factory=dict)  # quality settings the run fixes, for the report
 
 
 CS2_APPID, CS2_WORKSHOP = 730, 3240880604
@@ -286,8 +297,94 @@ def _wukong_check(steam: Steam) -> str | None:
     return None if steam.installed(WUKONG_APPID) else "the Black Myth: Wukong Benchmark Tool (3132990) isn't installed"
 
 
+Q2RTX_APPID = 1089130
+Q2RTX_WINDOW = "Quake II RTX"
+# A homedir of its own, wiped before each launch: the launch line alone sets every setting, the owner's q2config.cfg
+# stays as it is, and the console log is this launch's. Inside HOME, which pressure-vessel shows the game.
+Q2RTX_HOME = Path.home() / ".cache/nightcap-overhead/q2rtx"
+Q2RTX_CONSOLE = Q2RTX_HOME / "baseq2/logs/nc-overhead.log"
+# pak0.pak's demo of the map "demo2" (Installation): 630 server frames at 10 Hz, 63 s of game time. At timescale 0.5
+# it lasts 126 s, more than warm-up and window, so no reload falls into them (looping it would put a map load there).
+# Every frame is still path-traced anew. Not `timedemo`: its length would depend on the frame rate.
+Q2RTX_DEMO, Q2RTX_MAP = "q2demo1", "demo2"
+# the line the renderer prints as the map's load starts; the demo plays a few seconds later, well inside the warm-up
+Q2RTX_LOADING = re.compile(rf"\bloading {Q2RTX_MAP}\b")
+Q2RTX_ENDED = "Demo finished"
+Q2RTX_SETTINGS = {
+    "vid_rtx": "1",
+    "vid_fullscreen": "1",  # the first mode: "desktop", the primary output's size
+    "vid_display": "0",
+    "vid_vsync": "0",
+    "r_maxfps": "0",  # uncapped (the engine's limit is 1000)
+    "cl_async": "1",
+    "cl_autopause": "0",
+    "timescale": "0.5",
+    "viewsize": "100",  # resolution scale, no dynamic scaling, no FSR
+    "drs_enable": "0",
+    "flt_fsr_enable": "0",
+    "flt_enable": "1",
+    "flt_taa": "2",
+    "pt_num_bounce_rays": "1",
+    "pt_reflect_refract": "2",
+    "pt_caustics": "1",
+    "gr_enable": "1",
+    "bloom_enable": "1",
+    "ray_tracing_api": "query",
+    "sun_preset": "5",  # morning: a fixed sun, not the time of day
+}
+
+
+def _q2rtx_args(steam: Steam) -> list[str]:
+    cvars = {"homedir": str(Q2RTX_HOME), "logfile_name": Q2RTX_CONSOLE.stem, "logfile_flush": "1", "logfile": "1"}
+    sets = [a for k, v in (cvars | Q2RTX_SETTINGS).items() for a in ("+set", k, v)]
+    return [*sets, "+demo", Q2RTX_DEMO]
+
+
+def _q2rtx_prepare() -> None:
+    shutil.rmtree(Q2RTX_HOME, ignore_errors=True)
+    Q2RTX_CONSOLE.parent.mkdir(parents=True)
+
+
+def _q2rtx_ready(ctx: Ctx) -> float:
+    def loading():
+        keep_in_front(ctx, Q2RTX_WINDOW)  # unfocused, it renders at 60 FPS at most
+        try:
+            return Q2RTX_LOADING.search(Q2RTX_CONSOLE.read_text(errors="replace"))
+        except OSError:
+            return False
+
+    if not wait_until(loading, 180, 1):
+        raise RuntimeError(f"Quake II RTX didn't load its demo within 180 s ({Q2RTX_CONSOLE} shows no "
+                           f"{Q2RTX_LOADING.pattern!r})")  # fmt: skip
+    return time.monotonic()
+
+
+def _q2rtx_check(steam: Steam) -> str | None:
+    inst = steam.installed(Q2RTX_APPID)
+    return None if inst and (inst / "baseq2/pak0.pak").is_file() else "Quake II RTX (1089130) isn't fully installed"
+
+
+def sequence_ended(console: Path, ended: str) -> bool:
+    try:
+        return ended in console.read_text(errors="replace")
+    except OSError:
+        return False
+
+
 BENCHMARKS = {
     "cs2": Benchmark("cs2", CS2_APPID, _cs2_args, _cs2_ready, _cs2_check, CS2_WINDOW),
+    "q2rtx": Benchmark(
+        "q2rtx",
+        Q2RTX_APPID,
+        _q2rtx_args,
+        _q2rtx_ready,
+        _q2rtx_check,
+        Q2RTX_WINDOW,
+        prepare=_q2rtx_prepare,
+        console=Q2RTX_CONSOLE,
+        ended=Q2RTX_ENDED,
+        settings=Q2RTX_SETTINGS,
+    ),
     "wukong": Benchmark(
         "wukong",
         WUKONG_APPID,
@@ -381,6 +478,25 @@ def footage_bytes(dirs: list[Path], since: float, until: float | None = None) ->
     return total
 
 
+def target_bitrate(root: Path, since: float, until: float) -> int | None:
+    """The video bit rate (bits per second) a Recording under `root` written in [since, until] names as its
+    target, or None."""
+    for meta in root.glob("video/*/nightcap.json"):
+        if footage_bytes([meta.parent], since, until):
+            try:
+                return int(json.loads(meta.read_text())["videoBitrate"])
+            except (OSError, ValueError, KeyError):
+                continue
+    return None
+
+
+def recorded_since(videos: Path, appid: int, since: float) -> dict[str, int]:
+    """Steam's recording folders of `appid` (`bg_<appid>_...` under `videos`) with footage written since `since`
+    (wall clock): name -> bytes."""
+    found = {d.name: footage_bytes([d], since) for d in sorted(videos.glob(f"bg_{appid}_*"))}
+    return {name: n for name, n in found.items() if n}
+
+
 def screenshot(path: Path) -> None:
     subprocess.run(["spectacle", "-b", "-n", "-f", "-o", str(path)], timeout=30, check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
@@ -427,6 +543,8 @@ def run_pass(steam: Steam, bench: Benchmark, cond: str, pass_dir: Path, warmup: 
         if bench.appid in running_games():
             raise RuntimeError(f"{bench.name} still runs from before: a launch now would only bring it forward")
         log(f"{bench.name} / {cond}: launching")
+        if bench.prepare:
+            bench.prepare()
         steam.launch(bench.appid, bench.args(steam))
         ctx.reaper = wait_until(lambda: running_games().get(bench.appid), 120, 0.5)
         if not ctx.reaper:
@@ -475,6 +593,9 @@ def run_pass(steam: Steam, bench: Benchmark, cond: str, pass_dir: Path, warmup: 
                 mangohud.stop_log(s)
             sampler.mark("end")
             wall1 = time.time()
+        if bench.ended and bench.console and sequence_ended(bench.console, bench.ended):
+            raise RuntimeError(f"{bench.name}'s sequence was over before the window's end ({bench.ended!r} in "
+                               f"{bench.console}): warm-up and window are too long for it")  # fmt: skip
         res["window"] = [wall0, wall1]
         logs = [f for f in LOGS.glob("*.csv") if not f.name.endswith("_summary.csv")]
         if not logs:
@@ -492,6 +613,8 @@ def run_pass(steam: Steam, bench: Benchmark, cond: str, pass_dir: Path, warmup: 
             nc = footage_bytes([nightcap.root], wall0, wall1)
             res["nightcap_footage_mb"] = round(nc / 1e6, 1)
             res["nightcap_gb_per_h"] = round(nc / (wall1 - wall0) * 3600 / 1e9, 2)
+            if target := target_bitrate(nightcap.root, wall0, wall1):
+                res["nightcap_video_bitrate"] = target
         return res
     finally:
         if shooter:
@@ -501,6 +624,8 @@ def run_pass(steam: Steam, bench: Benchmark, cond: str, pass_dir: Path, warmup: 
             quit_game(bench, res)
             time.sleep(10)  # Proton's wineserver and Steam's bookkeeping wind down before the next launch
         sampler.stop()
+        if bench.console and ctx.reaper and bench.console.is_file():
+            shutil.copyfile(bench.console, pass_dir / "console.log")
         if nightcap:
             nightcap.stop()
         res |= {k: ctx.notes[k] for k in ("wukong_screens", "activate_errors") if ctx.notes.get(k)}
@@ -609,15 +734,13 @@ def judge(results: list[dict], benchmarks: list[str], conditions: list[str],
     return lines
 
 
+def settings_notes(benches: list[Benchmark]) -> list[tuple[str, str, str, str]]:
+    return [("NOTE", b.name, "settings", " ".join(f"{k}={v}" for k, v in b.settings.items()))
+            for b in benches if b.settings]  # fmt: skip
+
+
 def footage_notes(results: list[dict], benches: list[Benchmark], output: tuple[int, int] | None) -> list[tuple]:
-    """The footage rates, against what Steam's default and Nightcap's Standard quality come to at `output`'s size."""
-
-    def expected(cond: str) -> str:
-        if not output:
-            return "expected n/a: the primary output's size is unknown"
-        gbh = expected_gb_per_h(*output, AUDIO_TRACKS[cond])
-        return f"expected about {gbh:.1f} at {output[0]}x{output[1]}"
-
+    """The footage rates, against what Steam's default comes to at `output`'s size and Nightcap's own target."""
     notes = []
     for b in benches:
         rates = [r["steam_gb_per_h"] for r in results if r["benchmark"] == b.name and r["condition"] == "steam"]
@@ -625,14 +748,21 @@ def footage_notes(results: list[dict], benches: list[Benchmark], output: tuple[i
             notes.append(("NOTE", b.name, "footage.steam", ("Steam recording doesn't record it (no video from the "
                           f"Steam overlay): {np.mean(rates):.2f} GB/h")))  # fmt: skip
         elif rates:
+            expected = "expected n/a: the primary output's size is unknown"
+            if output:
+                gbh = expected_gb_per_h(steam_video_bitrate(*output), AUDIO_TRACKS["steam"])
+                expected = f"expected about {gbh:.1f} at {output[0]}x{output[1]}"
             notes.append(("NOTE", b.name, "footage.steam",
-                          f"Steam recording wrote {np.mean(rates):.2f} GB/h ({expected('steam')})"))  # fmt: skip
-        rates = [
-            r.get("nightcap_gb_per_h") for r in results if r["benchmark"] == b.name and r["condition"] == "nightcap"
-        ]
+                          f"Steam recording wrote {np.mean(rates):.2f} GB/h ({expected})"))  # fmt: skip
+        passes = [r for r in results if r["benchmark"] == b.name and r["condition"] == "nightcap"]
+        rates = [r.get("nightcap_gb_per_h") for r in passes]
         if rates and None not in rates:
-            notes.append(("NOTE", b.name, "footage.nightcap",
-                          f"Nightcap wrote {np.mean(rates):.2f} GB/h ({expected('nightcap')})"))  # fmt: skip
+            expected = "expected n/a: no Recording names its target"
+            if target := next((r["nightcap_video_bitrate"] for r in passes if "nightcap_video_bitrate" in r), None):
+                gbh = expected_gb_per_h(target, AUDIO_TRACKS["nightcap"])
+                expected = (f"expected about {gbh:.1f}: its target of {target / 1e6:.1f} Mbit/s of video and "
+                            f"{AUDIO_TRACKS['nightcap']} audio tracks")  # fmt: skip
+            notes.append(("NOTE", b.name, "footage.nightcap", f"Nightcap wrote {np.mean(rates):.2f} GB/h ({expected})"))
     return notes
 
 
@@ -724,11 +854,15 @@ def estimate_min(passes: int, benches: int, restarts: int, warmup: float, measur
     return round((passes * per_pass + (benches * (per_pass + 60) if prime else 0) + restarts * 60) / 60)
 
 
+DEFAULT_BENCHMARKS = "cs2,q2rtx"
+PROBE_MEASURE = 10  # seconds of frame times a probe logs, to see MangoHud answer
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="e2e/overhead", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
     p.add_argument("--yes", action="store_true", help="the owner has said yes: don't ask")
-    p.add_argument("--benchmarks", default="cs2,wukong")
+    p.add_argument("--benchmarks", default=DEFAULT_BENCHMARKS)
     p.add_argument("--conditions", help="default off,steam, plus nightcap with --nightcap")
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--warmup", type=float, default=30)
@@ -737,8 +871,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--nightcap", metavar="CMD", help="shell command that starts Nightcap (the nightcap condition)")
     p.add_argument("--nightcap-root", type=Path, help="Nightcap's root, for its footage rate")
     p.add_argument("--nightcap-ready", type=float, default=10, help="seconds Nightcap gets to start (default 10)")
-    p.add_argument("--probe", choices=sorted(BENCHMARKS), help="one unmeasured pass in the running Steam, "
-                   "with a screenshot every 5 s: to pin down a launch line or a click")  # fmt: skip
+    p.add_argument("--probe", choices=sorted(BENCHMARKS), help="one pass in the running Steam with "
+                   "Steam recording on and a screenshot every 5 s: to pin down a launch line or a click, and see "
+                   "what Steam records")  # fmt: skip
     p.add_argument("--restore", action="store_true", help="only put back what a broken run left changed")
     args = p.parse_args(argv)
 
@@ -769,8 +904,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def probe(steam: Steam, bench: Benchmark, seconds: float) -> int:
-    """One unmeasured pass with a screenshot every 5 s. Steam is restarted with MangoHud (the benchmarks find
-    the game's first frame through its socket) and put back as it was afterwards; its recording isn't touched."""
+    """One pass with a screenshot every 5 s, Steam recording on: after `seconds` of the sequence it logs a few
+    seconds of frame times (does MangoHud answer?), then says what Steam recorded. Steam is restarted with MangoHud
+    and put back as it was afterwards, its recording setting too."""
     if problems := [x for x in [bench.check(steam)] if x] + [x for x in preflight(steam, [], None) if "game" in x]:
         print("\n".join(problems), file=sys.stderr)
         return 2
@@ -780,17 +916,24 @@ def probe(steam: Steam, bench: Benchmark, seconds: float) -> int:
     lc = realsteam.localconfig(steam.root)
     JOURNAL.write({"localconfig": str(lc), "record_mode": realsteam.record_mode(lc.read_text()),
                    "steam_was_running": steam.running(), "appids": [bench.appid], "run": str(d)})  # fmt: skip
+    since = None
     try:
         steam.shutdown()
+        realsteam.set_record_mode(lc, "1")
         steam.start(mangohud.env(LOGS), d / "steam.log")
         time.sleep(20)
-        res = run_pass(steam, bench, "probe", d, warmup=seconds, measure=0, shots_every=5)
+        since = time.time()
+        res = run_pass(steam, bench, "probe", d, warmup=seconds, measure=PROBE_MEASURE, shots_every=5)
         print(json.dumps(res, indent=2, default=str))
-    except BaseException as e:  # noqa: BLE001 - report it, restore Steam, then show the screenshots
+    except BaseException as e:  # noqa: BLE001 - report it, restore Steam, then show what there is
         print(f"probe failed: {e!r}", file=sys.stderr)
     finally:
         restore(steam)
-    print(f"screenshots: {d}")
+    if since:
+        found = recorded_since(realsteam.recordings_dir(steam.root), bench.appid, since)
+        line = ", ".join(f"{name} {n / 1e6:.1f} MB" for name, n in found.items())
+        print(f"Steam recording: {line or f'wrote nothing for appid {bench.appid}'}")
+    print(f"screenshots and logs: {d}")
     return 0
 
 
@@ -893,7 +1036,7 @@ def measure_run(steam: Steam, benches: list[Benchmark], conditions: list[str], n
     loads = [r["load_before"][0] for r in results if "load_before" in r]
     notes = [("NOTE", "run", "host load", (f"1-min load before the passes {min(loads):.1f}-{max(loads):.1f} on "
               f"{os.cpu_count()} threads; ananicy-cpp renices by name every 15 s"))] if loads else []  # fmt: skip
-    notes += footage_notes(results, benches, output)
+    notes += settings_notes(benches) + footage_notes(results, benches, output)
 
     lines = [f"{s:5} {scope:8} {name:18} {summary}" for s, scope, name, summary in harness + budget + notes]
     passed = all(s != "FAIL" for s, *_ in harness)
@@ -905,6 +1048,7 @@ def measure_run(steam: Steam, benches: list[Benchmark], conditions: list[str], n
         "started": started.isoformat(timespec="seconds"), "finished": datetime.now(UTC).isoformat(timespec="seconds"),
         "argv": sys.argv[1:], "primary_output": output, "conditions": conditions, "plan": passes,
         "steam_restarts": steam.starts,
+        "benchmark_settings": {b.name: b.settings for b in benches if b.settings},
         "passes": results, "checks": [dict(zip(("status", "scope", "check", "summary"), x)) for x in harness + budget + notes],
         "passed": passed,
     }, indent=2, default=str) + "\n")  # fmt: skip
