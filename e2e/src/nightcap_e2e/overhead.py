@@ -399,7 +399,8 @@ class Nightcap:
 
     def start(self, out: Path) -> str:
         self.n += 1
-        self.unit = f"nc-overhead-nightcap-{os.getpid()}-{self.n}"
+        # with the suffix: without it `systemctl show` looks for a service, and the sampler finds no cgroup
+        self.unit = f"nc-overhead-nightcap-{os.getpid()}-{self.n}.scope"
         with open(out, "ab") as f:
             subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={self.unit}",
                               "sh", "-c", self.cmd], env=realsteam.user_environment(), stdin=subprocess.DEVNULL,
@@ -409,7 +410,7 @@ class Nightcap:
 
     def stop(self) -> None:
         if self.unit:
-            subprocess.run(["systemctl", "--user", "stop", f"{self.unit}.scope"], check=False, capture_output=True)
+            subprocess.run(["systemctl", "--user", "stop", self.unit], check=False, capture_output=True)
             self.unit = None
 
 
@@ -484,6 +485,8 @@ def run_pass(steam: Steam, bench: Benchmark, cond: str, pass_dir: Path, warmup: 
         shutil.move(best, pass_dir / "mangohud.csv")
         res |= mangohud.stats(mangohud.frametimes(pass_dir / "mangohud.csv"))
         res["resources"] = sampler.summary("start", "end")
+        if problems := sampler.problems("start", "end"):
+            res["sampler_problems"] = problems
         steam_dirs = [d for d in [realsteam.recordings_dir(steam.root)] if d.exists()]
         steam_bytes = footage_bytes([d for d in steam_dirs], wall0, wall1)
         res["steam_footage_mb"] = round(steam_bytes / 1e6, 1)
@@ -650,6 +653,13 @@ def verify_conditions(results: list[dict], unrecorded: frozenset[str] = frozense
         if r["condition"] == "nightcap" and not r.get("nightcap_footage_mb"):
             bad.append(f"{name}: Nightcap wrote nothing to its root")
     return bad
+
+
+def resources_line(results: list[dict]) -> tuple[str, str, str, str]:
+    """The `resources.sampled` check: FAIL with what `Sampler.problems` found, pass by pass."""
+    bad = [f"{r['benchmark']} r{r.get('round', '?')} {r['condition']}: {'; '.join(r['sampler_problems'])}"
+           for r in results if r.get("sampler_problems")]  # fmt: skip
+    return "FAIL" if bad else "PASS", "run", "resources.sampled", " | ".join(bad) or "every pass's resources sampled"
 
 
 def tables(results: list[dict], benchmarks: list[str], conditions: list[str]) -> str:
@@ -881,6 +891,7 @@ def measure_run(steam: Steam, benches: list[Benchmark], conditions: list[str], n
     bad = verify_conditions(results, unrecorded)
     harness.append(("FAIL" if bad else "PASS", "run", "conditions.hold",
                     "; ".join(bad) or "Steam recording wrote footage in its passes and in no other"))  # fmt: skip
+    harness.append(resources_line(results))
     for b in benches:
         rs = [r for r in results if r["benchmark"] == b.name]
         if rs:

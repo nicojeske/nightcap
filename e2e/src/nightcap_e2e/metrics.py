@@ -73,25 +73,29 @@ def _pct(text: str) -> float | None:
 @dataclass
 class Sample:
     t: float  # monotonic
-    cpu_us: int
+    cpu_us: int | None  # None without a unit, or if its cgroup couldn't be read; then rss and vram are 0
     rss_mb: float
     vram_mb: float
     nvenc: float | None
     gpu: float | None = None
+    missing: str = ""  # why the unit's cgroup couldn't be read
 
 
 @dataclass
 class Sampler:
     """Samples a scope's CPU time and RSS (every process in its cgroup), its VRAM and the NVENC and GPU load.
-    Without a unit, only the GPU's load (the real-desktop overhead run's conditions without a recorder)."""
+    Without a unit, only the GPU's load (the real-desktop overhead run's conditions without a recorder). The
+    GPU is sampled whether or not the scope can be read; `problems` says what couldn't be."""
 
-    unit: str | None
+    unit: str | None  # with its suffix: without `.scope`, systemd looks for a service of that name
     interval: float = 1.0
     samples: list[Sample] = field(default_factory=list)
     marks: dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self):
         self._stop = threading.Event()
+        self._cgroup = ""
+        self._errors: list[tuple[float, str]] = []
         self._thread = threading.Thread(target=self._loop, daemon=True)
 
     def start(self) -> Sampler:
@@ -106,30 +110,46 @@ class Sampler:
         self.marks[name] = time.monotonic()
 
     def _loop(self) -> None:
-        cg = None
         while not self._stop.is_set():
-            if self.unit is None:
-                util, _, load = _gpu()
-                self.samples.append(Sample(time.monotonic(), 0, 0, 0, util, load))
-                self._stop.wait(self.interval)
-                continue
-            if not cg:
-                cg = _systemctl_show(self.unit, "ControlGroup")
-            d = Path(f"/sys/fs/cgroup{cg}") if cg else None
-            if d and (d / "cpu.stat").exists():
-                try:
-                    cpu = int(next(l.split()[1] for l in (d / "cpu.stat").read_text().splitlines()
-                                   if l.startswith("usage_usec")))  # fmt: skip
-                    pids = [int(p) for p in (d / "cgroup.procs").read_text().split()]
-                except (OSError, StopIteration, ValueError):
-                    pids, cpu = [], None
-                if cpu is not None:
-                    rss = sum(_rss_kb(p) for p in pids) / 1024
-                    util, vram, load = _gpu()
-                    self.samples.append(
-                        Sample(time.monotonic(), cpu, rss, sum(vram.get(p, 0) for p in pids), util, load)
-                    )
+            try:
+                self.samples.append(self._sample())
+            except Exception as e:  # noqa: BLE001 - a dead thread would leave nothing, and say nothing
+                self._errors.append((time.monotonic(), f"{type(e).__name__}: {e}"))
             self._stop.wait(self.interval)
+
+    def _sample(self) -> Sample:
+        cpu, pids, missing = None, [], ""
+        if self.unit is not None:
+            try:
+                self._cgroup = self._cgroup or _systemctl_show(self.unit, "ControlGroup")
+                if not self._cgroup:
+                    raise OSError(f"systemd has no control group for {self.unit}")
+                d = Path(f"/sys/fs/cgroup{self._cgroup}")
+                cpu = int(next(l.split()[1] for l in (d / "cpu.stat").read_text().splitlines()
+                               if l.startswith("usage_usec")))  # fmt: skip
+                pids = [int(p) for p in (d / "cgroup.procs").read_text().split()]
+            except (OSError, StopIteration, ValueError) as e:
+                cpu, missing = None, str(e)
+        rss = sum(_rss_kb(p) for p in pids) / 1024
+        util, vram, load = _gpu()
+        return Sample(time.monotonic(), cpu, rss, sum(vram.get(p, 0) for p in pids), util, load, missing)
+
+    def problems(self, start: str, end: str) -> list[str]:
+        """What kept the window from being sampled, for the run's report: more than the odd missed sample."""
+        w = self.window(start, end)
+        a, b = self.marks.get(start, 0), self.marks.get(end, 0)
+        errors = [e for t, e in self._errors if a <= t <= b]
+        if len(w) < 2:
+            return [f"{len(w)} samples in the window" + (f": {errors[-1]}" if errors else "")]
+        out = []
+        if len(errors) > len(w) / 10:
+            out.append(f"{len(errors)} samples failed: {errors[-1]}")
+        if all(s.gpu is None for s in w):
+            out.append("no GPU load from nvidia-smi")
+        missed = [s for s in w if s.cpu_us is None]
+        if self.unit is not None and len(missed) > len(w) / 10:
+            out.append(f"{self.unit} not sampled in {len(missed)} of {len(w)} samples: {missed[-1].missing}")
+        return out
 
     def window(self, start: str, end: str) -> list[Sample]:
         a, b = self.marks.get(start), self.marks.get(end)
@@ -143,23 +163,24 @@ class Sampler:
         w = self.window(start, end)
         if len(w) < 2:
             return {}
-        steady = [s for s in w if s.t >= w[0].t + steady_after]
-        steady = steady if len(steady) >= 2 else w
-        cpu_s = (steady[-1].cpu_us - steady[0].cpu_us) / 1e6
-        mins = (steady[-1].t - steady[0].t) / 60
+        rec = [s for s in w if s.cpu_us is not None]
+        steady = [s for s in rec if s.t >= w[0].t + steady_after]
+        steady = steady if len(steady) >= 2 else rec
+        cpu_s = (steady[-1].cpu_us - steady[0].cpu_us) / 1e6 if steady else 0
+        mins = (steady[-1].t - steady[0].t) / 60 if steady else 0
         util = [s.nvenc for s in w if s.nvenc is not None]
         load = [s.gpu for s in w if s.gpu is not None]
         return {
             "cpu_s_per_min": round(cpu_s / mins, 3) if mins > 0 else None,
-            "peak_rss_mb": round(max(s.rss_mb for s in w), 1),
-            "mean_rss_mb": round(float(np.mean([s.rss_mb for s in w])), 1),
-            "peak_vram_mb": round(max(s.vram_mb for s in w), 1),
+            "peak_rss_mb": round(max(s.rss_mb for s in rec), 1) if rec else None,
+            "mean_rss_mb": round(float(np.mean([s.rss_mb for s in rec])), 1) if rec else None,
+            "peak_vram_mb": round(max(s.vram_mb for s in rec), 1) if rec else None,
             "nvenc_util_pct": round(float(np.mean(util)), 1) if util else None,
             "gpu_util_pct": round(float(np.mean(load)), 1) if load else None,
         }
 
     def rss_series(self, start: str, end: str) -> list[tuple[float, float]]:
-        w = self.window(start, end)
+        w = [s for s in self.window(start, end) if s.cpu_us is not None]
         return [(round(s.t - w[0].t, 1), round(s.rss_mb, 1)) for s in w] if w else []
 
 

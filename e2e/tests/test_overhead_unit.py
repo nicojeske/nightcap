@@ -2,13 +2,15 @@
 localconfig.vdf, the restore journal, the pass order, MangoHud's log, the budget and the condition checks."""
 
 import os
+import shutil
+import subprocess
 import time
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from nightcap_e2e import mangohud, overhead, realsteam, uinput
+from nightcap_e2e import mangohud, metrics, overhead, realsteam, uinput
 
 LOCALCONFIG = """"UserLocalConfigStore"
 {
@@ -278,3 +280,73 @@ def test_nightcap_is_not_judged_on_a_benchmark_steam_does_not_record_only_its_co
     assert j["cost.nightcap"][0] == "NOTE" and "(-8.5 %" in j["cost.nightcap"][1]
     assert j["noise.steam"][0] == "NOTE"
     assert {st for st, _ in j.values()} <= {"NOTE", "SKIP"}
+
+
+def _user_systemd() -> bool:
+    if not shutil.which("systemd-run"):
+        return False
+    return subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, check=False).returncode == 0
+
+
+@pytest.mark.skipif(not _user_systemd(), reason="needs systemd --user")
+def test_what_the_nightcap_condition_starts_is_sampled_and_stopped(tmp_path: Path):
+    nightcap = overhead.Nightcap("while :; do :; done & sleep 60", tmp_path, ready_s=0.5)
+    unit = nightcap.start(tmp_path / "nightcap.log")
+    try:
+        sampler = metrics.Sampler(unit, interval=0.2).start()
+        sampler.mark("start")
+        time.sleep(1.5)
+        sampler.mark("end")
+        sampler.stop()
+    finally:
+        nightcap.stop()
+    got = sampler.summary("start", "end")
+    assert got["cpu_s_per_min"] > 1, got
+    assert got["peak_rss_mb"] > 0, got
+    active = subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit], check=False)
+    assert active.returncode != 0
+
+
+def _sample(sampler: metrics.Sampler, seconds: float = 0.5) -> None:
+    sampler.start()
+    sampler.mark("start")
+    time.sleep(seconds)
+    sampler.mark("end")
+    sampler.stop()
+
+
+def test_a_recorder_that_cant_be_sampled_is_a_problem_and_the_gpu_is_still_sampled(monkeypatch):
+    monkeypatch.setattr(metrics, "_gpu", lambda: (12.0, {}, 40.0))
+    monkeypatch.setattr(metrics, "_systemctl_show", lambda unit, prop: "")  # what it says of a unit it doesn't know
+    sampler = metrics.Sampler("gone.scope", interval=0.05)
+    _sample(sampler)
+    got = sampler.summary("start", "end")
+    assert (got["gpu_util_pct"], got["nvenc_util_pct"]) == (40.0, 12.0)
+    assert got["cpu_s_per_min"] is got["peak_rss_mb"] is got["peak_vram_mb"] is None
+    [problem] = sampler.problems("start", "end")
+    assert "gone.scope" in problem and "no control group" in problem
+
+
+def test_a_sampler_that_raises_or_gets_nothing_from_nvidia_smi_says_so(monkeypatch):
+    def boom():
+        raise PermissionError("nvidia-smi: not allowed")
+
+    monkeypatch.setattr(metrics, "_gpu", boom)
+    sampler = metrics.Sampler(None, interval=0.05)
+    _sample(sampler)
+    assert "nvidia-smi: not allowed" in "; ".join(sampler.problems("start", "end"))
+
+    monkeypatch.setattr(metrics, "_gpu", lambda: (None, {}, None))
+    sampler = metrics.Sampler(None, interval=0.05)
+    _sample(sampler)
+    [problem] = sampler.problems("start", "end")
+    assert "GPU load" in problem
+
+
+def test_a_pass_whose_resources_werent_sampled_fails_the_run_and_names_why():
+    good = {"benchmark": "cs2", "round": 1, "condition": "off"}
+    bad = {"benchmark": "cs2", "round": 2, "condition": "nightcap", "sampler_problems": ["no GPU load"]}
+    assert overhead.resources_line([good])[0] == "PASS"
+    status, scope, check, summary = overhead.resources_line([good, bad])
+    assert (status, scope, check) == ("FAIL", "run", "resources.sampled")
+    assert summary == "cs2 r2 nightcap: no GPU load"
