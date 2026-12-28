@@ -1,8 +1,12 @@
 //! The Tracks as captured: PCM that arrives in pieces with the time it was played, laid onto the Recording's
-//! timeline and mixed. Also which app's sound belongs on which Track. Platform-neutral.
+//! timeline and mixed, the mic cleaned on the way if wanted. Also which app's sound belongs on which Track.
+//! Platform-neutral.
 
 use std::collections::{HashMap, VecDeque};
 
+use anyhow::Result;
+
+use crate::mic_cleaner::{Cleaner, DELAY, FRAME};
 use crate::recording::writer::{SAMPLE_RATE, TRACKS};
 
 /// A Track with a source of its own; the Mix is made of them.
@@ -46,22 +50,60 @@ pub fn voice_apps_among(playing: &[String], voice_apps: &[String]) -> Vec<String
 }
 
 /// The four Tracks of one Recording and their Mix. A Track may have several sources (each with its own
-/// timing), which are added up; a Track without any is silent.
-#[derive(Default)]
+/// timing), which are added up; a Track without any is silent. The Mic track is cleaned if wanted, after its
+/// sources are added up and before the Mix is made.
 pub struct Mixer {
     sources: HashMap<(Track, u32), Timeline>,
     taken: u64,
+    /// None: the mic as delivered.
+    cleaning: Option<Cleaning>,
+}
+
+/// The cleaning of the Mic track. It hands out what it got 20 ms later, which is made up for by taking the
+/// mic that much further along the timeline than the other Tracks.
+struct Cleaning {
+    cleaner: Cleaner,
+    /// How far the mic's sources are taken.
+    taken: u64,
+    /// The cleaner's output still to come that belongs to before the Recording's start.
+    early: usize,
+    /// Cleaned mono samples not handed out yet.
+    ready: VecDeque<f32>,
 }
 
 impl Mixer {
-    pub fn new() -> Self {
-        Mixer::default()
+    /// The Mixer of a new Recording; `clean_mic`: whether the Mic track is cleaned. If the cleaning can't start,
+    /// the raw mic is recorded.
+    pub fn new(clean_mic: bool) -> Self {
+        if !clean_mic {
+            log::info!("the mic is recorded as delivered");
+            return Mixer::cleaning_with(None);
+        }
+        Mixer::cleaning_with(Some(Cleaner::new()))
+    }
+
+    fn cleaning_with(cleaner: Option<Result<Cleaner>>) -> Self {
+        let cleaning = match cleaner {
+            Some(Ok(cleaner)) => {
+                log::info!("the mic is cleaned");
+                Some(Cleaning { cleaner, taken: 0, early: DELAY, ready: VecDeque::new() })
+            }
+            Some(Err(e)) => {
+                log::warn!("can't clean the mic, so it is recorded as delivered: {e:#}");
+                None
+            }
+            None => None,
+        };
+        Mixer { sources: HashMap::new(), taken: 0, cleaning }
     }
 
     /// Adds a piece of `source`'s sound to its Track, as [`Timeline::push`] does.
     pub fn push(&mut self, track: Track, source: u32, at_us: i64, samples: &[f32]) {
-        let taken = self.taken as i64;
-        self.sources.entry((track, source)).or_insert_with(|| Timeline::starting_at(taken)).push(at_us, samples);
+        let taken = match &self.cleaning {
+            Some(cleaning) if track == Track::Mic => cleaning.taken,
+            _ => self.taken,
+        };
+        self.sources.entry((track, source)).or_insert_with(|| Timeline::starting_at(taken as i64)).push(at_us, samples);
     }
 
     /// The samples up to sample number `end` not handed out yet: the Mix, then the four Tracks in stream
@@ -71,18 +113,48 @@ impl Mixer {
         self.taken = self.taken.max(end);
         let mut out: [Vec<f32>; TRACKS] = std::array::from_fn(|_| vec![0.0; count]);
         for ((track, _), timeline) in &mut self.sources {
-            let samples = timeline.take_until(self.taken);
-            for (sum, v) in out[track.index()].iter_mut().zip(samples) {
-                *sum += v;
+            if self.cleaning.is_some() && *track == Track::Mic {
+                continue;
+            }
+            add(&mut out[track.index()], timeline.take_until(self.taken));
+        }
+        if let Some(cleaning) = &mut self.cleaning {
+            cleaning.fill(&mut self.sources, count / 2);
+            for (both, v) in out[Track::Mic.index()].chunks_mut(2).zip(cleaning.ready.drain(..count / 2)) {
+                both.fill(v);
             }
         }
         let [mix, tracks @ ..] = &mut out;
         for track in tracks {
-            for (sum, v) in mix.iter_mut().zip(track.iter()) {
-                *sum += v;
-            }
+            add(mix, track.iter().copied());
         }
         out
+    }
+}
+
+fn add(sum: &mut [f32], samples: impl IntoIterator<Item = f32>) {
+    for (sum, v) in sum.iter_mut().zip(samples) {
+        *sum += v;
+    }
+}
+
+impl Cleaning {
+    /// Cleans the mic's `sources` further until `count` samples are ready.
+    fn fill(&mut self, sources: &mut HashMap<(Track, u32), Timeline>, count: usize) {
+        while self.ready.len() < count {
+            self.taken += FRAME as u64;
+            let mut stereo = [0.0; FRAME * 2];
+            for (_, timeline) in sources.iter_mut().filter(|((track, _), _)| *track == Track::Mic) {
+                add(&mut stereo, timeline.take_until(self.taken));
+            }
+            // one bad sample would stay in the cleaning's state
+            let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+            let mono = std::array::from_fn(|i| (finite(stereo[2 * i]) + finite(stereo[2 * i + 1])) / 2.0);
+            let clean = self.cleaner.process(&mono);
+            let early = self.early.min(FRAME);
+            self.early -= early;
+            self.ready.extend(&clean[early..]);
+        }
     }
 }
 
@@ -375,7 +447,7 @@ mod tests {
 
     #[test]
     fn each_track_is_its_own_source_and_the_mix_holds_all_four() {
-        let mut m = Mixer::new();
+        let mut m = Mixer::new(false);
         for (track, v) in Track::ALL.into_iter().zip([0.1, 0.02, 0.003, 0.0004]) {
             m.push(track, 0, at(0), &block(480, v));
         }
@@ -387,7 +459,7 @@ mod tests {
 
     #[test]
     fn a_track_without_a_source_is_silent() {
-        let mut m = Mixer::new();
+        let mut m = Mixer::new(false);
         m.push(Track::Game, 0, at(0), &block(480, 0.5));
         let [_, _, mic, voice, other] = m.take_until(480);
         assert!(mic.iter().chain(&voice).chain(&other).all(|&v| v == 0.0));
@@ -396,7 +468,7 @@ mod tests {
 
     #[test]
     fn a_tracks_sources_are_added_up() {
-        let mut m = Mixer::new();
+        let mut m = Mixer::new(false);
         m.push(Track::Voice, 1, at(0), &block(480, 0.25));
         m.push(Track::Voice, 2, at(0), &block(480, 0.125));
         let [mix, _, _, voice, _] = m.take_until(480);
@@ -405,12 +477,20 @@ mod tests {
 
     #[test]
     fn a_source_that_appears_later_lands_where_its_time_says() {
-        let mut m = Mixer::new();
+        let mut m = Mixer::new(false);
         m.take_until(48_000);
         m.push(Track::Voice, 0, at(1010), &block(480, 0.5));
         let [_, _, _, voice, _] = m.take_until(48_960);
         assert!(voice[..960].iter().all(|&v| v == 0.0));
         assert!(voice[960..].iter().all(|&v| v == 0.5));
+    }
+
+    #[test]
+    fn a_cleaning_that_cant_start_leaves_the_mic_as_delivered() {
+        let mut m = Mixer::cleaning_with(Some(Err(anyhow::anyhow!("no"))));
+        let mic: Vec<f32> = (0..960).map(|i| i as f32 / 1000.0).collect();
+        m.push(Track::Mic, 0, at(0), &mic);
+        assert_eq!(m.take_until(480)[2], mic);
     }
 
     #[test]

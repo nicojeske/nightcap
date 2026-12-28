@@ -22,7 +22,7 @@ use super::frames::Frames;
 use super::tracks::Captures;
 use super::{now_us, window};
 use crate::audio::Mixer;
-use crate::config::{AudioSettings, VideoPrefs};
+use crate::config::{AudioSettings, VideoPrefs, load_clean_mic};
 use crate::encode::VideoSettings;
 use crate::game_window::{Picture, Presence};
 use crate::recording::muxer::Muxer;
@@ -146,7 +146,7 @@ fn record(
     Report::Recording { width: size.0, height: size.1, folder }.send();
 
     let start = now_us();
-    let mut mixer = Mixer::new();
+    let mut mixer = Mixer::new(load_clean_mic()?);
     let mut frames: u64 = 0;
     let mut written: u64 = 0;
     let mut presence = Presence::default();

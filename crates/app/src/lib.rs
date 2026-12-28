@@ -18,6 +18,7 @@ pub mod ipc;
 pub mod linux;
 pub mod logfile;
 pub mod markers;
+mod mic_cleaner;
 pub mod power;
 pub mod probe;
 pub mod process_tracks;

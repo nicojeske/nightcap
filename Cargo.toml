@@ -12,5 +12,17 @@ authors = ["Nico Jeske"]
 [profile.dev]
 panic = "abort"
 
+# The mic cleaning's gain, optimised in a debug build too: its tests run minutes of sound through it.
+[profile.dev.package.sonora]
+opt-level = 3
+[profile.dev.package.sonora-agc2]
+opt-level = 3
+[profile.dev.package.sonora-common-audio]
+opt-level = 3
+[profile.dev.package.sonora-fft]
+opt-level = 3
+[profile.dev.package.sonora-simd]
+opt-level = 3
+
 [profile.release]
 panic = "abort"

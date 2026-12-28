@@ -19,7 +19,7 @@ use super::protocol::{self, Msg, Received, SLOTS};
 use super::repeats::{self, Repeats};
 use super::ring::Ring;
 use crate::audio::Mixer;
-use crate::config::{AudioSettings, VideoPrefs};
+use crate::config::{AudioSettings, VideoPrefs, load_clean_mic};
 use crate::encode::{self, DISK_FULL_EXIT, NO_NVENC_EXIT, NoNvenc, VideoEncoder, VideoSettings};
 use crate::game_window::{Picture, Presence};
 use crate::recording::muxer::Muxer;
@@ -256,7 +256,7 @@ fn record(job: &Job, frames: &mut Frames, audio: &Capture, image: &mut Image<'_>
     frames.repeats.take();
     let start = now_us();
     let tick = |n: u64| start + (n * 1_000_000 / u64::from(FPS)) as i64;
-    let mut mixer = Mixer::new();
+    let mut mixer = Mixer::new(load_clean_mic()?);
     let mut encoded: u64 = 0;
     let mut written: u64 = 0;
     // the tick the next request is for

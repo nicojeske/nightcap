@@ -22,6 +22,7 @@ struct Settings {
     // read leniently: a value this version doesn't know means the default, not a broken file
     quality: Option<serde_json::Value>,
     codec: Option<serde_json::Value>,
+    clean_mic: Option<serde_json::Value>,
 }
 
 /// What the settings say about the Tracks (the keys are described in `settings`).
@@ -48,6 +49,17 @@ impl AudioSettings {
     pub fn load() -> Result<AudioSettings> {
         AudioSettings::new(&settings_text()?)
     }
+}
+
+/// Whether the settings file's text (`{}` if there is none) says to clean the mic (`clean_mic`).
+pub fn clean_mic(settings: &str) -> Result<bool> {
+    let settings: Settings = serde_json::from_str(settings).context("the settings file")?;
+    Ok(settings.clean_mic.is_some_and(|v| v == true))
+}
+
+/// [`clean_mic`] of this user's settings file.
+pub fn load_clean_mic() -> Result<bool> {
+    clean_mic(&settings_text()?)
 }
 
 /// What the settings say about the video.
@@ -279,5 +291,13 @@ mod tests {
         let a = AudioSettings::new(r#"{"voice_apps": ["Vesktop"], "mic": "alsa_input.usb-desk"}"#).unwrap();
         assert_eq!(a.voice_apps, ["Vesktop"]);
         assert_eq!(a.mic.as_deref(), Some("alsa_input.usb-desk"));
+    }
+
+    #[test]
+    fn the_mic_is_cleaned_only_when_the_file_says_true() {
+        assert!(!clean_mic("{}").unwrap());
+        assert!(clean_mic(r#"{"clean_mic": true}"#).unwrap());
+        assert!(!clean_mic(r#"{"clean_mic": false}"#).unwrap());
+        assert!(!clean_mic(r#"{"clean_mic": "yes"}"#).unwrap());
     }
 }
