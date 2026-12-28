@@ -79,16 +79,19 @@ class Sample:
     nvenc: float | None
     gpu: float | None = None
     missing: str = ""  # why the unit's cgroup couldn't be read
+    swap_mb: float = 0  # what of the processes is swapped out, which rss_mb doesn't hold
 
 
 @dataclass
 class Sampler:
-    """Samples a scope's CPU time and RSS (every process in its cgroup), its VRAM and the NVENC and GPU load.
+    """Samples a scope's CPU time, RSS and swap (every process in its cgroup), its VRAM and the NVENC and GPU load.
     Without a unit, only the GPU's load (the real-desktop overhead run's conditions without a recorder). The
-    GPU is sampled whether or not the scope can be read; `problems` says what couldn't be."""
+    GPU is sampled whether or not the scope can be read; `problems` says what couldn't be. With `log`, every
+    sample and mark is also appended there as a line of JSON when it happens."""
 
     unit: str | None  # with its suffix: without `.scope`, systemd looks for a service of that name
     interval: float = 1.0
+    log: Path | None = None
     samples: list[Sample] = field(default_factory=list)
     marks: dict[str, float] = field(default_factory=dict)
 
@@ -108,11 +111,22 @@ class Sampler:
 
     def mark(self, name: str) -> None:
         self.marks[name] = time.monotonic()
+        self._write({"mark": name, "t": self.marks[name]})
+
+    def _write(self, line: dict) -> None:
+        if self.log is None:
+            return
+        try:
+            with open(self.log, "a") as f:
+                f.write(json.dumps(line) + "\n")
+        except OSError as e:
+            self._errors.append((time.monotonic(), f"writing {self.log.name}: {e}"))
 
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
                 self.samples.append(self._sample())
+                self._write(self.samples[-1].__dict__)
             except Exception as e:  # noqa: BLE001 - a dead thread would leave nothing, and say nothing
                 self._errors.append((time.monotonic(), f"{type(e).__name__}: {e}"))
             self._stop.wait(self.interval)
@@ -130,9 +144,10 @@ class Sampler:
                 pids = [int(p) for p in (d / "cgroup.procs").read_text().split()]
             except (OSError, StopIteration, ValueError) as e:
                 cpu, missing = None, str(e)
-        rss = sum(_rss_kb(p) for p in pids) / 1024
+        kb = [_memory_kb(p) for p in pids]
+        rss, swap = sum(r for r, _ in kb) / 1024, sum(s for _, s in kb) / 1024
         util, vram, load = _gpu()
-        return Sample(time.monotonic(), cpu, rss, sum(vram.get(p, 0) for p in pids), util, load, missing)
+        return Sample(time.monotonic(), cpu, rss, sum(vram.get(p, 0) for p in pids), util, load, missing, swap)
 
     def problems(self, start: str, end: str) -> list[str]:
         """What kept the window from being sampled, for the run's report: more than the odd missed sample."""
@@ -179,19 +194,20 @@ class Sampler:
             "gpu_util_pct": round(float(np.mean(load)), 1) if load else None,
         }
 
-    def rss_series(self, start: str, end: str) -> list[tuple[float, float]]:
+    def memory_series(self, start: str, end: str) -> list[tuple[float, float, float]]:
+        """(seconds into the window, RSS, swap), in MB."""
         w = [s for s in self.window(start, end) if s.cpu_us is not None]
-        return [(round(s.t - w[0].t, 1), round(s.rss_mb, 1)) for s in w] if w else []
+        return [(round(s.t - w[0].t, 1), round(s.rss_mb, 1), round(s.swap_mb, 1)) for s in w] if w else []
 
 
-def _rss_kb(pid: int) -> int:
+def _memory_kb(pid: int) -> tuple[int, int]:
+    """A process's VmRSS and VmSwap (0 for one that is gone)."""
     try:
-        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
-            if line.startswith("VmRSS:"):
-                return int(line.split()[1])
+        lines = Path(f"/proc/{pid}/status").read_text().splitlines()
     except OSError:
-        pass
-    return 0
+        return 0, 0
+    kb = {k: int(v.split()[0]) for k, _, v in (line.partition(":") for line in lines) if k in ("VmRSS", "VmSwap")}
+    return kb.get("VmRSS", 0), kb.get("VmSwap", 0)
 
 
 def frame_times(csv: Path) -> np.ndarray | None:

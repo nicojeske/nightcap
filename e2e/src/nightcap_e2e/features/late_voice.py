@@ -53,14 +53,24 @@ def late_voice(ev: Evidence) -> Result:
     if "voice" not in ev.notes.get("tracks", ["voice"]):
         return skip("the recorder writes no Voice Track")
     started = (ev.notes["late_voice_started"] - datetime.fromisoformat(ev.recording.info["start"])).total_seconds()
+    # Of a trimmed Recording (--soak) the footage starts here. The pulses' times count from there; `started` and
+    # the stream's length (its end) count from the Recording's start.
+    trimmed = ev.recording.period_start
     voice = ev.tones[4].get("voice")
     if voice is None or not len(voice.onsets_ms):
         return fail(f"the Voice Track lacks the app started {started:.1f} s into the Recording")
-    first, last = voice.onsets_ms[0] / 1000, voice.onsets_ms[-1] / 1000
+    first, last = trimmed + voice.onsets_ms[0] / 1000, trimmed + voice.onsets_ms[-1] / 1000
     length = probe(ev.stream(0))["format_duration"]
     d = {"app_started_s": round(started, 1), "first_pulse_s": round(first, 1), "last_pulse_s": round(last, 1)}
-    if not started - 0.5 <= first <= started + FOUND_WITHIN_S[ev.platform]:
-        return fail(f"the app started at {started:.1f} s, its first pulse on the Voice Track is at {first:.1f} s", **d)
+    # An app that started before the footage that is left is expected at its start: when it joined can't be judged
+    gone = started < trimmed
+    expected = max(started, trimmed)
+    if trimmed:
+        d["footage_from_s"] = round(trimmed, 1)
+    if not expected - 0.5 <= first <= expected + FOUND_WITHIN_S[ev.platform]:
+        since = f"the footage starts at {trimmed:.1f} s" if gone else f"the app started at {started:.1f} s"
+        return fail(f"{since}, the app's first pulse on the Voice Track is at {first:.1f} s", **d)
     if last < length - 3:
         return fail(f"the app's pulses end at {last:.1f} s of {length:.1f} s", **d)
-    return ok(f"started {started:.1f} s into the Recording, on the Voice Track from {first:.1f} s", **d)
+    note = " (its start is trimmed off: judged from the footage's start)" if gone else ""
+    return ok(f"started {started:.1f} s into the Recording, on the Voice Track from {first:.1f} s{note}", **d)
