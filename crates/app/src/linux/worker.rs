@@ -135,9 +135,9 @@ impl Frames {
         Ok(None)
     }
 
-    /// Takes the newest arrived frame presented by `time_us` into `image`; true if there was one.
+    /// Takes the newest arrived frame presented before `time_us` into `image`; true if there was one.
     fn take(&mut self, image: &Image<'_>, time_us: i64, stats: &mut Stats) -> Result<bool> {
-        let Some((slot, sync)) = self.ring.newest_by(time_us) else { return Ok(false) };
+        let Some((slot, sync)) = self.ring.newest_before(time_us) else { return Ok(false) };
         let began = now_us();
         wait_for(sync)?;
         image.take(slot)?;

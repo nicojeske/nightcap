@@ -363,9 +363,10 @@ def test_hooks_of_a_check_run_only_on_its_platforms(platform):
 
 
 def test_a_repeat_counts_only_when_the_game_had_drawn_another_frame():
-    rendered = np.array([0, 2_000, 4_000, 34_000, 36_000])  # it stalled after frame 2
+    rendered = np.concatenate([np.arange(21) * 2_000, 70_000 + np.arange(20) * 2_000])  # it stalled after frame 20
 
     def shows(*frames):
         return [None if f is None else fakeapp.FrameCode(f, 0, False) for f in frames]
 
-    assert video_feature.missed_frames(shows(None, 0, 0, 2, 2, 3, 4, 4), rendered) == ([2], 6)
+    # frame 18 was drawn just before the stall: the frames after it were too early for the next video frame
+    assert video_feature.missed_frames(shows(None, 0, 0, 18, 18, 20, 20, 21, 40, 40), rendered) == ([2], 8)

@@ -33,11 +33,13 @@ impl<F> Ring<F> {
         }
     }
 
-    /// The newest frame presented by `time_us`. Its slot and those of the frames it supersedes are free
-    /// again: take it before the next `ask`.
-    pub fn newest_by(&mut self, time_us: i64) -> Option<(usize, F)> {
+    /// The newest frame presented before `time_us`. Its slot and those of the frames it supersedes are free
+    /// again: take it before the next `ask`. One presented at `time_us` itself answers the request for that
+    /// time and belongs to the next video frame, like those presented just after it: taken now, it would
+    /// supersede this video frame's own and leave the next one nothing new.
+    pub fn newest_before(&mut self, time_us: i64) -> Option<(usize, F)> {
         let mut newest = None;
-        while self.arrived.front().is_some_and(|a| a.1 <= time_us) {
+        while self.arrived.front().is_some_and(|a| a.1 < time_us) {
             let (slot, _, frame) = self.arrived.pop_front()?;
             self.busy[slot] = false;
             newest = Some((slot, frame));
@@ -77,10 +79,19 @@ mod tests {
         ring.arrived(0, 10, 'a');
         ring.arrived(1, 27, 'b');
         ring.arrived(2, 44, 'c');
-        assert_eq!(ring.newest_by(17), Some((0, 'a')));
-        assert_eq!(ring.newest_by(33), Some((1, 'b')));
-        assert_eq!(ring.newest_by(50), Some((2, 'c')));
-        assert_eq!(ring.newest_by(67), None);
+        assert_eq!(ring.newest_before(17), Some((0, 'a')));
+        assert_eq!(ring.newest_before(33), Some((1, 'b')));
+        assert_eq!(ring.newest_before(50), Some((2, 'c')));
+        assert_eq!(ring.newest_before(67), None);
+    }
+
+    #[test]
+    fn a_frame_presented_exactly_at_a_tick_is_the_next_video_frames() {
+        let mut ring = all_asked();
+        ring.arrived(0, 10, 'a');
+        ring.arrived(1, 17, 'b');
+        assert_eq!(ring.newest_before(17), Some((0, 'a')));
+        assert_eq!(ring.newest_before(33), Some((1, 'b')));
     }
 
     #[test]
@@ -89,7 +100,7 @@ mod tests {
         ring.arrived(3, 10, 'a');
         ring.arrived(5, 12, 'b');
         assert_eq!(ring.ask(), None, "an arrived frame still holds its slot");
-        assert_eq!(ring.newest_by(17), Some((5, 'b')));
+        assert_eq!(ring.newest_before(17), Some((5, 'b')));
         let mut free = [ring.ask(), ring.ask(), ring.ask()];
         free.sort_unstable();
         assert_eq!(free, [None, Some(3), Some(5)]);
@@ -99,7 +110,7 @@ mod tests {
     fn a_frame_presented_later_stays() {
         let mut ring = all_asked();
         ring.arrived(0, 20, 'a');
-        assert_eq!(ring.newest_by(17), None);
+        assert_eq!(ring.newest_before(17), None);
         assert_eq!(ring.ask(), None);
     }
 
@@ -108,7 +119,7 @@ mod tests {
         let mut ring = all_asked();
         ring.arrived(4, 20, 'a');
         ring.discard_arrived();
-        assert_eq!(ring.newest_by(100), None);
+        assert_eq!(ring.newest_before(100), None);
         assert_eq!((ring.ask(), ring.ask()), (Some(4), None));
     }
 }

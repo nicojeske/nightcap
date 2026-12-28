@@ -25,6 +25,7 @@ MIN_FAST_FPS = 200
 MAX_REPEATS = 0.005
 # the Game itself stalled when it took this long for its next frame: nothing new to show
 STALL_US = 10_000
+VIDEO_FRAME_US = 1_000_000 // 60
 NO_NVENC = "Nightcap can't record: no NVENC"
 # what a game records of 2560x1440 at Standard: about 3 Mbit/s per megapixel
 STANDARD_BPS = 2560 * 1440 * 3
@@ -267,7 +268,8 @@ def quality(ev: Evidence) -> Result:
 def missed_frames(codes: list, rendered_us: np.ndarray) -> tuple[list[int], int]:
     """The footage frames that repeat the one before though the game had drawn another (indexes), and how many
     footage frames could have: those after a decodable one. `rendered_us` is when the game began each of its
-    frames, by number."""
+    frames, by number. A stall that began within a video frame of the picture shown is the game's: what it drew
+    just before the stall was too early for the next video frame."""
     missed, judged = [], 0
     for i in range(1, len(codes)):
         a, b = codes[i - 1], codes[i]
@@ -275,7 +277,10 @@ def missed_frames(codes: list, rendered_us: np.ndarray) -> tuple[list[int], int]
             continue
         judged += 1
         f = a.frame
-        if b.frame == f and f + 1 < len(rendered_us) and rendered_us[f + 1] - rendered_us[f] < STALL_US:
+        if b.frame != f or f + 1 >= len(rendered_us):
+            continue
+        soon = np.searchsorted(rendered_us, rendered_us[f] + VIDEO_FRAME_US, side="right")
+        if np.diff(rendered_us[f : soon + 1]).max() < STALL_US:
             missed.append(i)
     return missed, judged
 
