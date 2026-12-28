@@ -222,7 +222,7 @@ def run_linux(r: Run) -> Evidence:
         rec.evidence(logs / "recorder")
         shutil.copytree(s.log, logs / "session", dirs_exist_ok=True)
         r.notes["fixture_underruns"] = {
-            role: (logs / f"{role}.log").read_text(errors="replace").count("skipped ahead")
+            role: (logs / f"{role}.log").read_text(errors="replace").count("the clock")
             for role in ("game", "voice", "other")
             if (logs / f"{role}.log").exists()
         }
