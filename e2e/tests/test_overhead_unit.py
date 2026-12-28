@@ -1,6 +1,7 @@
 """The real-desktop overhead run's pure parts, without Steam, games or the desktop: the recording setting in
 localconfig.vdf, the restore journal, the pass order, MangoHud's log, the budget and the condition checks."""
 
+import json
 import os
 import time
 from pathlib import Path
@@ -159,23 +160,45 @@ def test_nightcap_misses_parity_beyond_the_noise_and_its_cost_against_off_is_onl
     assert not any("ceiling" in name or "ceiling" in summary for name, (_, summary) in j.items())
 
 
-def test_the_expected_footage_rate_follows_the_games_size():
-    assert overhead.expected_gb_per_h(5120, 1440, overhead.AUDIO_TRACKS["nightcap"]) == pytest.approx(10.2, abs=0.1)
-    assert overhead.expected_gb_per_h(1920, 1080, overhead.AUDIO_TRACKS["nightcap"]) == pytest.approx(3.0, abs=0.1)
+def test_the_expected_footage_rate_is_the_video_and_the_audio_tracks():
     # Steam's default on the ultrawide: 22 Mbit/s; the 2026-12-26 run measured 10.4 GB/h
-    assert overhead.expected_gb_per_h(5120, 1440, overhead.AUDIO_TRACKS["steam"]) == pytest.approx(10.0, abs=0.1)
+    assert overhead.expected_gb_per_h(overhead.steam_video_bitrate(5120, 1440), 1) == pytest.approx(10.0, abs=0.1)
+    # Nightcap's AV1 Standard target there, with its five Tracks
+    assert overhead.expected_gb_per_h(15_482_880, 5) == pytest.approx(7.26, abs=0.01)
 
 
-def test_footage_notes_name_the_expectation_at_the_outputs_size():
+def test_the_target_is_read_from_the_recording_the_pass_wrote(tmp_path):
+    def recording(name: str, meta: dict, written: float):
+        folder = tmp_path / "video" / name
+        folder.mkdir(parents=True)
+        (folder / "nightcap.json").write_text(json.dumps(meta))
+        (folder / "chunk-stream0-00001.m4s").write_bytes(b"x")
+        for f in folder.iterdir():
+            os.utime(f, (written, written))
+
+    recording("bg_730_old", {"videoBitrate": 22_118_400}, 100)
+    recording("bg_730_new", {"videoBitrate": 15_482_880}, 1030)
+    assert overhead.target_bitrate(tmp_path, 1000, 1060) == 15_482_880
+    assert overhead.target_bitrate(tmp_path, 2000, 2060) is None
+    recording("bg_730_bare", {}, 3000)  # an earlier build's
+    assert overhead.target_bitrate(tmp_path, 2990, 3060) is None
+
+
+def test_footage_notes_name_the_expectation():
     benches = [overhead.Benchmark("cs2", 730, lambda s: [], lambda c: 0.0, lambda s: None, "x")]
     rs = [
         {"benchmark": "cs2", "condition": "steam", "steam_gb_per_h": 10.4},
-        {"benchmark": "cs2", "condition": "nightcap", "steam_gb_per_h": 0, "nightcap_gb_per_h": 10.1},
-    ]
+        {"benchmark": "cs2", "condition": "nightcap", "steam_gb_per_h": 0, "nightcap_gb_per_h": 7.6,
+         "nightcap_video_bitrate": 15_482_880},
+    ]  # fmt: skip
     notes = {n[2]: n[3] for n in overhead.footage_notes(rs, benches, (5120, 1440))}
     assert notes["footage.steam"] == "Steam recording wrote 10.40 GB/h (expected about 10.0 at 5120x1440)"
-    assert notes["footage.nightcap"] == "Nightcap wrote 10.10 GB/h (expected about 10.2 at 5120x1440)"
+    assert notes["footage.nightcap"] == (
+        "Nightcap wrote 7.60 GB/h (expected about 7.3: its target of 15.5 Mbit/s of video and 5 audio tracks)"
+    )
     assert "expected n/a" in overhead.footage_notes(rs, benches, None)[0][3]
+    del rs[1]["nightcap_video_bitrate"]
+    assert "expected n/a" in overhead.footage_notes(rs, benches, (5120, 1440))[1][3]
 
 
 def test_conditions_hold_only_when_steam_wrote_footage_in_its_passes_alone():
