@@ -1,6 +1,6 @@
 //! How the Mic track sounds with cleaning on, judged at the `Mixer`: pieces go in as the captures hand them
-//! over, the Mic track and the Mix come out. Never compares exact samples with cleaning on: RNNoise's output
-//! depends on the CPU. The limits are those of the spec (issue #73, "Testing Decisions").
+//! over, the Mic track and the Mix come out. Never compares exact samples with cleaning on with fixed ones:
+//! RNNoise's output depends on the CPU. The limits are those of the spec (issue #73, "Testing Decisions").
 
 use std::f32::consts::TAU;
 use std::ops::Range;
@@ -14,16 +14,21 @@ const FRAME: usize = RATE / 100;
 /// What a Recording gets from `mic` (interleaved stereo), pushed piece by piece and taken 200 ms behind as
 /// the workers do, without the pieces starting in `lost`: the Mix and the four Tracks, as long as `mic`.
 fn record(mixer: &mut Mixer, mic: &[f32], lost: Range<usize>) -> [Vec<f32>; 5] {
+    record_in_pieces(mixer, mic, FRAME, lost)
+}
+
+/// The same with pieces of `piece_len` samples.
+fn record_in_pieces(mixer: &mut Mixer, mic: &[f32], piece_len: usize, lost: Range<usize>) -> [Vec<f32>; 5] {
     let mut out: [Vec<f32>; 5] = Default::default();
     let mut take = |mixer: &mut Mixer, end: usize| {
         for (all, more) in out.iter_mut().zip(mixer.take_until(end as u64)) {
             all.extend(more);
         }
     };
-    for (i, piece) in mic.chunks(FRAME * 2).enumerate() {
-        let at = i * FRAME;
+    for (i, piece) in mic.chunks(piece_len * 2).enumerate() {
+        let at = i * piece_len;
         if !lost.contains(&at) {
-            mixer.push(Track::Mic, 0, (at / FRAME) as i64 * 10_000, piece);
+            mixer.push(Track::Mic, 0, (at * 1_000_000 / RATE) as i64, piece);
         }
         take(mixer, at.saturating_sub(RATE / 5));
     }
@@ -207,7 +212,11 @@ fn noise_and_clicks_go_down_and_the_voice_stays_at_an_even_level() {
 
     // relative to the voice, so that the gain doesn't matter
     let noise = |l: &[f32]| percentile(at(l, &scene.pauses), 0.5) - voice(l);
-    let click = |l: &[f32]| percentile(at(l, &scene.clicks), 0.95) - voice(l);
+    // wherever it comes out: up to 20 ms early, should the raw share be out of step
+    let click = |l: &[f32]| {
+        let loudest = scene.clicks.iter().map(|&i| l[i - 2..=i].iter().copied().fold(f32::MIN, f32::max));
+        percentile(loudest.collect(), 0.95) - voice(l)
+    };
     let change: Vec<f32> = scene.loud.iter().map(|&i| out[i] - raw[i]).collect();
     let worst_tenth = percentile(change.clone(), 0.1) - percentile(change, 0.5);
     println!(
@@ -220,6 +229,20 @@ fn noise_and_clicks_go_down_and_the_voice_stays_at_an_even_level() {
     assert!(click(&raw) - click(&out) >= 10.0);
     assert!(worst_tenth >= -2.0);
     assert!((-25.0..=-18.0).contains(&voice(&out)));
+}
+
+// The share of the raw mic has to line up with what RNNoise hands out, or each click is heard twice.
+#[test]
+fn a_click_is_not_heard_ahead_of_itself() {
+    let scene = scene();
+    let out = levels(&cleaned(&scene.raw));
+    for ahead in [1, 2] {
+        let louder: Vec<f32> = scene.clicks.iter().map(|&i| out[i - ahead] - out[i]).collect();
+        let louder = percentile(louder, 0.5);
+        println!("{} ms before a click: {louder:.1} dB against the click", ahead * 10);
+        // in step, only noise is there: about -30 dB
+        assert!(louder <= -20.0, "{} ms before a click: {louder:.1} dB", ahead * 10);
+    }
 }
 
 #[test]
@@ -257,6 +280,18 @@ fn a_tone_rnnoise_deletes_is_still_there() {
     let change = level(&out[judged.clone()]) - level(&raw[judged]);
     println!("the tone: {change:.1} dB");
     assert!(change >= -20.0, "{change}");
+}
+
+#[test]
+fn the_size_of_the_mics_pieces_makes_no_difference() {
+    let scene = scene();
+    let mic = stereo(&scene.raw[..10 * RATE]);
+    let [_, _, whole_frames, _, _] = record(&mut Mixer::new(true), &mic, 0..0);
+    // the workers take 800 samples at a time; 437 fits neither that nor a frame
+    for piece_len in [800, 437] {
+        let [_, _, out, _, _] = record_in_pieces(&mut Mixer::new(true), &mic, piece_len, 0..0);
+        assert!(out == whole_frames, "pieces of {piece_len}");
+    }
 }
 
 #[test]
@@ -350,7 +385,8 @@ fn the_owners_laughing_and_shouting_stay_whole() {
         samples
     };
     // 40 s of talk or more, the take always whole: RNNoise still hears what came just before, and a talk cut off
-    // mid-sentence moves take 05's worst tenth by up to 1.7 dB
+    // mid-sentence moves take 05's worst tenth by up to 1.7 dB. The talk is 48 s long this way: after exactly 40 s
+    // of it, take 05's worst tenth is -3.4 dB, over the spec's 3 dB
     let talk = take("03-talk");
     let talk = talk.repeat((40 * RATE).div_ceil(talk.len()));
     for (name, worst_tenth_at_least) in [("05-laugh-shout", Some(-3.0)), ("06-laugh-shout-keys-mouse", None)] {
