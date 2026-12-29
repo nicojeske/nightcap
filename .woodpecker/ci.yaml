@@ -115,8 +115,11 @@ steps:
     depends_on: [build, e2e-lint]
     environment:
       CARGO_HOME: /woodpecker/cargo-home
+      CARGO_BUILD_JOBS: "4"
       CARGO_NET_OFFLINE: "true"
       UV_CACHE_DIR: /woodpecker/uv-cache
     commands:
       - cd e2e
       - uv run --locked pytest -m 'not session and not vm'
+    # it compiles fakeapp's crates, too much for the default 768Mi
+    backend_options: *big
