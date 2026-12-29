@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
 import time
 import wave
 from datetime import UTC, datetime
@@ -182,11 +183,11 @@ def _game_folder() -> str:
 def _switch_while_recording(r) -> None:
     if r.recorder.name != "nightcap":
         return
-    time.sleep(3)  # the worker reads the settings just after it says it records
+    time.sleep(2)  # the worker reads the settings just after it says it records
     _set(r, clean_mic=True)
-    time.sleep(SWITCHED_S)
-    _set(r, clean_mic=False)
-    r.notes["mic_switched"] = True
+    # off again from a thread: the checks' hooks that follow need the Game still running
+    off = r.notes["mic_off_again"] = threading.Timer(SWITCHED_S, _set, (r,), {"clean_mic": False})
+    off.start()
 
 
 def _record_linux(r, out: Path) -> str:
@@ -260,6 +261,10 @@ def _short(r) -> dict:
 
 
 def _after(r) -> None:
+    off = r.notes.pop("mic_off_again", None)
+    if off:
+        off.join()
+        r.notes["mic_switched"] = True
     again.scenario(r, "mic_cleaning", _short)
 
 

@@ -46,6 +46,7 @@ def settings_file(r, text: str | None = None) -> str:
     file = r.session.home / ".config/nightcap/settings.json"
     before = file.read_text() if file.exists() else ""
     if text is not None:
+        file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text)
     return before
 
