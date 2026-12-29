@@ -27,7 +27,7 @@ Linux takes about 2 minutes, Windows about 4 (most of it resuming the VM). The a
 
 ### The checks
 
-The layout they hold a Recording to is the contract, `docs/format.md`. They judge only what a user could observe: the files under Nightcap's root and what fakeapp drew and played (`nightcap_e2e/checks.py`; thresholds per platform in `EXPECT`).
+The layout they hold a Recording to is the contract, `docs/format.md`. They judge only what a user could observe: the files under Nightcap's root and what fakeapp drew and played (`nightcap_e2e/checks.py`; thresholds per platform in `EXPECT`). `audio.mic_cleaning` also looks at the settings file and at whether the harness switched the cleaning during the run.
 
 | Check | Passes when |
 |---|---|

@@ -5,6 +5,7 @@ with the stand-in as recorder they are skipped."""
 from __future__ import annotations
 
 import contextlib
+import json
 import shutil
 import time
 import traceback
@@ -49,6 +50,12 @@ def settings_file(r, text: str | None = None) -> str:
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text)
     return before
+
+
+def change_settings(r, **changes) -> None:
+    """Puts `changes` into Nightcap's settings file, beside what is in it; None takes a key out."""
+    settings = json.loads(settings_file(r) or "{}") | changes
+    settings_file(r, json.dumps({k: v for k, v in settings.items() if v is not None}, indent=2) + "\n")
 
 
 @contextlib.contextmanager

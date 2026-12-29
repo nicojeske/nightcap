@@ -10,7 +10,6 @@ stand-in.
 
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
 import time
@@ -45,10 +44,10 @@ def _prepare(r) -> None:
             shutil.copy2(home / Path(r.app).relative_to(r.session.inside_home), folder / "fakeapp")
         (steam / config).parent.mkdir(parents=True, exist_ok=True)
         (steam / config).write_text(localconfig("1"))
-        _add_settings(r)
+        again.change_settings(r, **SETTINGS)
         return
 
-    from ..vm import GUEST_DIR, STEAM_DIR, ps_quote, write_files_script
+    from ..vm import STEAM_DIR, install_fakeapp_script, write_files_script
 
     files = {
         rf"{STEAM_DIR}\steamapps\appmanifest_{g.appid}.acf": acf(g).encode() for g in (SKIPPED_GAME, SKIPPABLE_GAME)
@@ -56,17 +55,9 @@ def _prepare(r) -> None:
     files[rf"{STEAM_DIR}\{config.replace('/', chr(92))}"] = localconfig("1").encode()
     script = write_files_script(files)
     for game in (SKIPPED_GAME, SKIPPABLE_GAME):
-        folder = rf"{STEAM_DIR}\steamapps\common\{game.installdir}"
-        script += f"\nNew-Item -ItemType Directory -Force {ps_quote(folder)} | Out-Null"
-        script += f"\nCopy-Item '{GUEST_DIR}\\apps\\fakeapp.exe' {ps_quote(folder + chr(92) + 'fakeapp.exe')}"
+        script += "\n" + install_fakeapp_script(game.installdir)
     r.vm.ps(script)
-    _add_settings(r)
-
-
-def _add_settings(r) -> None:
-    """SETTINGS, beside what other checks have put into the file."""
-    settings = json.loads(again.settings_file(r) or "{}") | SETTINGS
-    again.settings_file(r, json.dumps(settings, indent=2) + "\n")
+    again.change_settings(r, **SETTINGS)
 
 
 def _warnings(status: dict) -> list[str]:

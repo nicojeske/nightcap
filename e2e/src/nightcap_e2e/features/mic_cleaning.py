@@ -12,7 +12,6 @@ when a Recording begins isn't known.
 
 from __future__ import annotations
 
-import json
 import shutil
 import threading
 import time
@@ -33,6 +32,7 @@ SPEECH = fakeapp.REPO / "crates/app/tests/speech"
 VOICES = ("en", "de", "gb")
 RATE = 48000
 FRAME = RATE // 100  # 10 ms, what levels are judged in
+FRAMES_A_SECOND = RATE // FRAME
 VOICE_DB = -28.0  # the speech's loud frames, dBFS
 NOISE_DB = -50.0  # the white noise the mic adds
 PAUSE_S = 1.5
@@ -111,9 +111,6 @@ def _likeness(track: np.ndarray, phrase: np.ndarray) -> tuple[float, int]:
     return float(r[at]), at
 
 
-FRAMES_A_SECOND = RATE // FRAME
-
-
 def judge_speech(x: np.ndarray) -> dict:
     """What a Track of the short Recording holds: the voice (the 90th percentile of the 10 ms levels) over
     the noise (the 10th, which falls in the pauses), and which phrases are there."""
@@ -153,40 +150,24 @@ def problems(seen: dict) -> list[str]:
 # --- the run --------------------------------------------------------------------------------------
 
 
-def _set(r, **changes) -> None:
-    """Puts `changes` into Nightcap's settings file as its window would; None takes a key out."""
-    settings = json.loads(again.settings_file(r) or "{}") | changes
-    again.settings_file(r, json.dumps({k: v for k, v in settings.items() if v is not None}, indent=2) + "\n")
-
-
 def _prepare(r) -> None:
     """The run's Recordings have the cleaning off, and the short one's Game is there to be launched."""
     if r.recorder.name != "nightcap":
         return
-    _set(r, clean_mic=False)
+    again.change_settings(r, clean_mic=False)
     if r.platform == "windows":
-        from ..vm import GUEST_DIR, ps_quote
+        from ..vm import install_fakeapp_script
 
-        folder = _game_folder()
-        r.vm.ps(
-            f"New-Item -ItemType Directory -Force {ps_quote(folder)} | Out-Null\n"
-            f"Copy-Item '{GUEST_DIR}\\apps\\fakeapp.exe' {ps_quote(folder + chr(92) + 'fakeapp.exe')}"
-        )
-
-
-def _game_folder() -> str:
-    from ..vm import STEAM_DIR
-
-    return rf"{STEAM_DIR}\steamapps\common\{MIC_GAME.installdir}"
+        r.vm.ps(install_fakeapp_script(MIC_GAME.installdir))
 
 
 def _switch_while_recording(r) -> None:
     if r.recorder.name != "nightcap":
         return
     time.sleep(2)  # the worker reads the settings just after it says it records
-    _set(r, clean_mic=True)
+    again.change_settings(r, clean_mic=True)
     # off again from a thread: the checks' hooks that follow need the Game still running
-    off = r.notes["mic_off_again"] = threading.Timer(SWITCHED_S, _set, (r,), {"clean_mic": False})
+    off = r.notes["mic_off_again"] = threading.Timer(SWITCHED_S, again.change_settings, (r,), {"clean_mic": False})
     off.start()
 
 
@@ -216,7 +197,7 @@ def _record_linux(r, out: Path) -> str:
 
 def _record_windows(r, out: Path) -> str:
     """The same in the VM, with the speech played into VB-CABLE."""
-    from ..vm import GUEST_DIR, ps_quote
+    from ..vm import GUEST_DIR, STEAM_DIR, ps_quote
 
     vm, rec = r.vm, r.recorder
     # the run's other apps are still playing: the mic's tone would be in this Recording's mic too
@@ -234,7 +215,8 @@ def _record_windows(r, out: Path) -> str:
 
     before = len(folders("bg_*"))
     vm.console(f'"{r.companion}" play --file "{wav}" --device "CABLE Input"', wait=False, elevated=False)
-    game = f'"{_game_folder()}\\fakeapp.exe" --size 1280x720 --fps 30 --duration {SECONDS} --no-audio'
+    app = rf"{STEAM_DIR}\steamapps\common\{MIC_GAME.installdir}\fakeapp.exe"
+    game = f'"{app}" --size 1280x720 --fps 30 --duration {SECONDS} --no-audio'
     task = vm.steam_launch(MIC_GAME.appid, game, elevated=False)
     rec.wait_recording(60)
     res = task.wait(SECONDS + 180)
@@ -249,7 +231,7 @@ def _record_windows(r, out: Path) -> str:
 def _short(r) -> dict:
     out = r.dir / "mic_cleaning"
     out.mkdir(exist_ok=True)
-    _set(r, clean_mic=None)  # the default
+    again.change_settings(r, clean_mic=None)  # the default
     write_wav(out / "mic.wav", mic_input(MIC_S))
     started = datetime.now(UTC)
     try:
@@ -257,7 +239,7 @@ def _short(r) -> dict:
         # copied now: a later check's scenario may trim the footage
         return {"folder": folder, "settings": again.settings_file(r), "started": started}
     finally:
-        _set(r, clean_mic=False)  # for the checks' launches after this one
+        again.change_settings(r, clean_mic=False)  # for the checks' launches after this one
 
 
 def _after(r) -> None:

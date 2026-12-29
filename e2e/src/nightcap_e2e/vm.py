@@ -159,6 +159,15 @@ def write_files_script(files: dict[str, bytes]) -> str:
     return "\n".join(lines)
 
 
+def install_fakeapp_script(installdir: str) -> str:
+    """PowerShell that puts fakeapp into the fake Steam library as the game in `installdir`."""
+    folder = rf"{STEAM_DIR}\steamapps\common\{installdir}"
+    return (
+        f"New-Item -ItemType Directory -Force {ps_quote(folder)} | Out-Null\n"
+        f"Copy-Item '{GUEST_DIR}\\apps\\fakeapp.exe' {ps_quote(folder + chr(92) + 'fakeapp.exe')}"
+    )
+
+
 def cmd_script(cmdline: str) -> bytes:
     """A .cmd file (CRLF) that runs `cmdline`; its exit code is the script's."""
     return f"@echo off\r\n{cmdline}\r\nexit /b %ERRORLEVEL%\r\n".encode()

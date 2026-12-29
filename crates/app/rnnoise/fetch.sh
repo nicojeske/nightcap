@@ -37,7 +37,8 @@ gcc -O1 -w -DDISABLE_DEBUG_FLOAT -DDUMP_BINARY_WEIGHTS -I"$src/include" -I"$src/
 (cd "$work" && ./dump)
 echo "$weights  $work/weights_blob.bin" | sha256sum -c -
 
-# The files build.rs compiles and what they include.
+# The files build.rs compiles and what they include. The units and defines here are build.rs's list too
+# (`rnnoise()`): change both.
 rm -rf "$here/src" "$here/include"
 mkdir -p "$here/include"
 cp "$src/include/rnnoise.h" "$here/include/"

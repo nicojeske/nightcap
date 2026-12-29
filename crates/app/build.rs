@@ -15,6 +15,7 @@ fn main() {
 
 /// RNNoise, the noise removal of the mic cleaning (`src/mic_cleaner.rs`), from the sources in `rnnoise/`, with
 /// whatever C compiler cargo's target uses: gcc, mingw or MSVC.
+/// The units and defines here are `rnnoise/fetch.sh`'s list too, which picks the files to keep: change both.
 fn rnnoise() {
     println!("cargo:rerun-if-changed=rnnoise");
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
