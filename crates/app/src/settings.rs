@@ -17,6 +17,8 @@
 //! - `checklist_done`: the first-run checklist was closed with Done. Absent: it is shown.
 //! - `mic`: the microphone for the Mic Track, as the sound system names the device (PipeWire's
 //!   `node.name`; on Windows the endpoint's id, or its name). Absent or null: the system's default.
+//! - `clean_mic`: whether the Mic track is cleaned (noise down, level evened out, ADR 0005). Absent: false, the
+//!   mic as delivered.
 //!
 //! - `beta_updates`: the Beta updates switch. Absent: false.
 //! - `update_notified`: the newest version a notification was shown for.
@@ -311,6 +313,15 @@ mod tests {
         assert_eq!(load_audio(&path).unwrap(), audio);
         let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!((&file["root"], &file["later"]["a"]), (&"/mnt/big".into(), &1.into()));
+    }
+
+    #[test]
+    fn saving_the_audio_settings_leaves_the_mic_cleaning_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"clean_mic": true}"#).unwrap();
+        save_audio(&path, &AudioSettings { voice_apps: vec![], mic: None }).unwrap();
+        assert!(crate::config::clean_mic(&std::fs::read_to_string(&path).unwrap()).unwrap());
     }
 
     #[test]
