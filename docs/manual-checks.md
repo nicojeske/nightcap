@@ -35,6 +35,18 @@ Pass when:
 
 Note the Discord build (stable, Canary, browser, Vesktop) and, on Linux, whether it ran as a Flatpak: those change the process Nightcap has to find.
 
+## Windows: the clean Mic track by ear
+
+Nightcap cleans the microphone by default. The tests judge that with synthetic speech; how a real voice and a real keyboard sound is judged by ear, on a Windows PC, before the first normal release (nicojeske/nightcap#76). Use a beta.
+
+1. With **Clean up the microphone** on (Audio tracks), record a Game for about 5 minutes: talk, type, click, laugh, shout.
+2. Turn it off, start the Game again and record about a minute of the same.
+3. Listen to the **Mic track** of both Recordings.
+
+Listen for clicks while you talk, shouts and laughs that are cut off, and a volume that pumps or is too loud. A few known things aren't bugs: faint clicks stay, pauses are quiet rather than silent, and the volume takes about 30 s of speech to settle.
+
+Report the microphone, the headset's software (whether it cleans the mic itself) and what you heard.
+
 ## Windows: an evening of play
 
 The Windows VM has no GPU, so it gives no overhead numbers and never touches NVENC. This check covers both.

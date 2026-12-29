@@ -12,6 +12,7 @@ import time
 
 from ..checks import Evidence, Result, check, fail, ok, skip, warn
 from ..home import localconfig
+from . import again
 from .achievement_markers import LOCALCONFIG, _write
 from .single_instance import RUN_SCRIPT, _until, _windows
 
@@ -83,24 +84,6 @@ def _shoot(r, name: str) -> str | None:
     return file.name
 
 
-def _settings(r, text: str | None = None) -> str:
-    """Nightcap's settings file: written if `text` is given, and what it held before."""
-    if r.platform == "windows":
-        from ..nightcap import GUEST_ROAMING
-        from ..vm import write_files_script
-
-        path = f"{GUEST_ROAMING}\\Nightcap\\settings.json"
-        before = r.vm.ps(f"if (Test-Path '{path}') {{ Get-Content -Raw '{path}' }}").stdout
-        if text is not None:
-            r.vm.ps(write_files_script({path: text.encode()}))
-        return before
-    file = r.session.home / ".config/nightcap/settings.json"
-    before = file.read_text() if file.exists() else ""
-    if text is not None:
-        file.write_text(text)
-    return before
-
-
 def _start(r, log: str, env: dict[str, str] | None = None) -> None:
     if r.platform == "windows":
         r.recorder.start(r.vm, env)
@@ -128,7 +111,7 @@ def _after(r) -> None:
     seen["shots"].append(_shoot(r, "fine"))
     if r.platform == "linux":
         voice.terminate()
-    seen["settings"] = before = _settings(r)
+    seen["settings"] = before = again.settings_file(r)
 
     # and everything left to do
     rec.stop()
@@ -138,7 +121,7 @@ def _after(r) -> None:
         broken.mkdir(exist_ok=True)
         (broken / "libnvidia-encode.so.1").write_bytes(b"")
         env = {"LD_LIBRARY_PATH": f"{r.session.inside_home}/e2e/first-run-nvenc"}
-    _settings(r, todo_settings(before))
+    again.settings_file(r, todo_settings(before))
     _write(r, {LOCALCONFIG: localconfig("1").encode()})
     try:
         _start(r, "recorder-first-run.log", env)
@@ -146,7 +129,7 @@ def _after(r) -> None:
         seen["shots"].append(_shoot(r, "todo"))
     finally:
         rec.stop()
-        _settings(r, before or "{}")
+        again.settings_file(r, before or "{}")
         _write(r, {LOCALCONFIG: localconfig("0").encode()})
         _start(r, "recorder-after-first-run.log")
 
