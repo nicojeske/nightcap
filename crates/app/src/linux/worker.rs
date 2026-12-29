@@ -29,6 +29,8 @@ use crate::report::Report;
 pub const FPS: u32 = 60;
 /// How long a window that was said to present may take for its first frame.
 const FIRST_FRAME_WITHIN: Duration = Duration::from_secs(10);
+/// The size from which an allocation gets a mapping of its own. Fixed, glibc no longer raises it as big ones go.
+const MAPPED_ALONE: libc::c_int = 512 * 1024;
 /// How far the Tracks are written behind the video, for the captured audio to arrive.
 const AUDIO_LAG: u64 = SAMPLE_RATE as u64 / 5;
 
@@ -160,6 +162,11 @@ enum End {
 /// driver deadlocks in the default teardown, so this never returns.
 pub fn run(job: Job) -> ! {
     stop_on_signals();
+    // What the NVIDIA driver keeps of each frame's glFinish (some 21 bytes) it keeps in one array, which it moves
+    // to one half as big again when full. In the heap the arrays left behind stay the process's, more than twice
+    // what is kept; mapped on its own, each goes back when freed.
+    // SAFETY: only sets the allocator's threshold
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, MAPPED_ALONE) };
     let code = match record_game(&job) {
         Ok(()) => 0,
         Err(e) => {

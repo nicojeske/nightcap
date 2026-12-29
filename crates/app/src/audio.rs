@@ -165,6 +165,13 @@ impl Cleaning {
 /// How far a piece's time may be from where the last one ended before the timeline follows the time rather
 /// than the sample count (a long gap, or a source clock that drifted that far): 100 ms.
 const DRIFT: i64 = SAMPLE_RATE as i64 / 10;
+/// How far the pieces' times may stay from where the sound is put before it is drawn towards them: 10 ms,
+/// which is more than the times' jitter averages to.
+const TOLERANCE: f64 = SAMPLE_RATE as f64 / 100.0;
+/// Where the drawing stops: 1 ms.
+const SETTLED: f64 = SAMPLE_RATE as f64 / 1000.0;
+/// One sample in this many is added or taken out while drawing: 0.5 %, too little to hear.
+const SLEW: i64 = 200;
 /// The shortest hole between two pieces' times that counts as sound lost in between: 2 ms.
 const LOSS: i64 = SAMPLE_RATE as i64 / 500;
 
@@ -202,6 +209,12 @@ pub struct Timeline {
     taken: i64,
     /// The last piece, if there was one.
     last: Option<Last>,
+    /// How much later than they are put the pieces' times have been of late (samples, averaged over 1 s).
+    off: f64,
+    /// Whether the sound is being drawn towards the times.
+    drawing: bool,
+    /// Samples passed while drawing that have not had theirs added or taken out yet.
+    slewed: i64,
 }
 
 struct Last {
@@ -209,6 +222,8 @@ struct Last {
     stamped: i64,
     at: i64,
     count: i64,
+    /// How many samples it was put down as: `count`, give or take what drawing changed.
+    length: i64,
     /// The silence left before it for what seemed lost.
     hole: i64,
 }
@@ -230,6 +245,10 @@ impl Timeline {
     /// least half a piece later than the last one's end says, a piece between them was lost, and its place
     /// stays silent: each capture cycle's sound arrives with the time of that cycle or not at all. Should the
     /// piece after it be on time again, only that one stamp was late: the silence is taken back.
+    ///
+    /// What the times say on average is followed all the same: once the sound is more than `TOLERANCE` off
+    /// them (a source clock that drifts, times that went back after a stall), each piece is stretched or
+    /// squeezed by a little until it is back.
     pub fn push(&mut self, at_us: i64, samples: &[f32]) {
         let stamped = at_us * i64::from(SAMPLE_RATE) / 1_000_000;
         let count = (samples.len() / 2) as i64;
@@ -240,20 +259,31 @@ impl Timeline {
             let (at, hole) = (last.at, std::mem::take(&mut last.hole));
             last.at -= hole;
             last.stamped -= hole;
-            let length = last.count;
+            let length = last.length;
             self.move_back(at, length, hole);
         }
         let (at, hole) = match &self.last {
-            Some(last) if (stamped - (last.at + last.count)).abs() <= DRIFT => {
+            Some(last) if (stamped - (last.at + last.length)).abs() <= DRIFT => {
                 let hole = stamped - last.stamped - last.count;
                 let lost = if hole > (last.count / 2).max(LOSS) { hole } else { 0 };
-                (last.at + last.count + lost, lost)
+                (last.at + last.length + lost, lost)
             }
-            _ => (stamped, 0),
+            _ => {
+                (self.off, self.drawing) = (0.0, false);
+                (stamped, 0)
+            }
         };
-        self.last = Some(Last { stamped, at, count, hole });
-        let skip = (self.taken - at).clamp(0, count);
-        if skip == count {
+        let length = count + self.draw(stamped - at, count);
+        self.last = Some(Last { stamped, at, count, length, hole });
+        let stretched;
+        let samples = if length == count {
+            samples
+        } else {
+            stretched = stretch(samples, length as usize);
+            &stretched
+        };
+        let skip = (self.taken - at).clamp(0, length);
+        if skip == length {
             return;
         }
         let offset = (at + skip - self.taken) as usize * 2;
@@ -264,6 +294,22 @@ impl Timeline {
         for (out, &v) in self.pending.iter_mut().skip(offset).zip(samples) {
             *out = v;
         }
+    }
+
+    /// How many samples to add to (negative: take from) a piece of `count` whose time is `late` samples
+    /// later than the place it goes to.
+    fn draw(&mut self, late: i64, count: i64) -> i64 {
+        self.off += (late as f64 - self.off) * (count as f64 / f64::from(SAMPLE_RATE)).min(1.0);
+        self.drawing = self.off.abs() > if self.drawing { SETTLED } else { TOLERANCE };
+        if !self.drawing {
+            return 0;
+        }
+        self.slewed += count;
+        let by = (self.slewed / SLEW) * if self.off > 0.0 { 1 } else { -1 };
+        self.slewed %= SLEW;
+        // the end moves by that much, and with it what the next pieces' times are compared with
+        self.off -= by as f64;
+        by
     }
 
     /// Moves the `count` samples at `at` (those not handed out yet) `by` samples earlier.
@@ -288,6 +334,21 @@ impl Timeline {
         out.resize(count, 0.0);
         out
     }
+}
+
+/// `samples` (interleaved stereo) as `length` samples, the first and last where they were and the others
+/// spread evenly between them.
+fn stretch(samples: &[f32], length: usize) -> Vec<f32> {
+    let last = (samples.len() / 2).saturating_sub(1);
+    let step = last as f64 / length.saturating_sub(1).max(1) as f64;
+    (0..length)
+        .flat_map(|n| {
+            let at = n as f64 * step;
+            let (from, share) = (at as usize, at.fract() as f32);
+            let (from, to) = (from.min(last) * 2, (from + 1).min(last) * 2);
+            [0, 1].map(|c| samples[from + c] + (samples[to + c] - samples[from + c]) * share)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -413,6 +474,88 @@ mod tests {
         assert_eq!(steady.time(None, 10_000, false), None);
         steady.time(Some(5_000), 10_000, false);
         assert_eq!(steady.time(None, 10_000, false), Some(15_000));
+    }
+
+    /// Feeds `t` `pieces` pieces of `count` samples of a 500 Hz tone, the n-th stamped `stamp(n)` samples after the
+    /// start, and returns how many samples before its stamp the last one was put.
+    fn run(t: &mut Timeline, count: i64, pieces: i64, stamp: impl Fn(i64) -> i64) -> i64 {
+        for n in 0..pieces {
+            let tone: Vec<f32> = (n * count..(n + 1) * count)
+                .flat_map(|i| [((i % 96) as f32 * std::f32::consts::TAU / 96.0).sin(); 2])
+                .collect();
+            t.push((stamp(n) * 1_000_000 + 47_999) / 48_000, &tone);
+        }
+        let last = t.last.as_ref().unwrap();
+        last.stamped - last.at
+    }
+
+    /// The largest step between two neighbouring samples of the left channel.
+    fn steepest(samples: &[f32]) -> f32 {
+        samples.chunks(2).map(|c| c[0]).collect::<Vec<_>>().windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn times_that_went_back_after_a_gap_are_caught_up_with() {
+        // as measured on a mic after PipeWire stalled: two pieces stamped 43 ms late, the rest on time again,
+        // which left the sound 43 ms behind for the rest of the Recording
+        let stamp = |n: i64| n * 2048 + if n == 10 || n == 11 { 2048 } else { 0 };
+        for (seconds, within) in [(1, 2100), (15, 480)] {
+            let mut t = Timeline::new();
+            let early = run(&mut t, 2048, seconds * 48_000 / 2048 + 12, stamp);
+            assert!(early.abs() <= within, "{early} after {seconds} s");
+        }
+    }
+
+    #[test]
+    fn drawing_the_sound_back_makes_no_click_and_no_hole() {
+        // the stamps jump 43 ms back (and later, forth) for good: less than DRIFT
+        for by in [-2064, 2064] {
+            let mut t = Timeline::new();
+            let early = run(&mut t, 480, 2000, |n| 4800 + n * 480 + if n >= 100 { by } else { 0 });
+            assert!(early.abs() <= 480, "{early}");
+            let out = t.take_until(2000 * 480);
+            let sound = &out[9600..out.len() - 9600];
+            // where the stamps jump forth, the silence for what seemed lost is as before
+            let steps = if by < 0 { sound } else { &sound[200 * 960..] };
+            assert!(steepest(steps) < 0.07, "{}", steepest(steps));
+            assert!(steps.chunks(960).all(|piece| piece.iter().any(|&v| v.abs() > 0.5)));
+        }
+    }
+
+    #[test]
+    fn a_drifting_source_clock_does_not_leave_the_sound_behind() {
+        // 200 ppm either way for 10 minutes: 120 ms, more than DRIFT, without ever jumping
+        for ppm in [-200, 200] {
+            let mut t = Timeline::new();
+            let early = run(&mut t, 480, 60_000, |n| n * 480 + n * 480 * ppm / 1_000_000);
+            assert!(early.abs() <= 530, "{early} at {ppm} ppm");
+        }
+    }
+
+    #[test]
+    fn jitter_changes_no_sample() {
+        // every stamp a few ms off, now and then 9 ms late, as Windows' are
+        let jitter = |n: i64| [0, 100, -50, 432, 50, -60, 80][(n % 7) as usize];
+        let mut jittery = Timeline::new();
+        run(&mut jittery, 480, 1000, |n| 480 + n * 480 + jitter(n));
+        let mut steady = Timeline::new();
+        run(&mut steady, 480, 1000, |n| 480 + n * 480);
+        assert!(jittery.take_until(480_000) == steady.take_until(480_000));
+    }
+
+    #[test]
+    fn a_mics_jittery_and_drifting_stamps_are_steadied_and_followed() {
+        let (mut steady, mut t) = (Steady::default(), Timeline::new());
+        // 10 minutes: 100 ppm fast, every seventh stamp 9 ms late
+        let mut early = 0;
+        for n in 0..60_000 {
+            let stamp = n * 10_001 + if n % 7 == 3 { 9_000 } else { 0 };
+            let at = steady.time(Some(stamp), 10_000, false).unwrap();
+            t.push(at, &block(480, 0.5));
+            early = n * 10_001 * 48 / 1000 - t.last.as_ref().unwrap().at;
+        }
+        assert!(early.abs() <= 720, "{early}");
+        assert!(t.take_until(60_000 * 480).iter().all(|&v| v == 0.5));
     }
 
     #[test]

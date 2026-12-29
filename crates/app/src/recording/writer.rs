@@ -19,6 +19,8 @@ pub const SAMPLE_RATE: u32 = 48_000;
 pub const TRACKS: usize = 5;
 /// The muxer's own manifest, which nobody reads.
 const MUXER_MPD: &str = ".muxer.mpd";
+/// A chunk's length in samples of a Track.
+const CHUNK_SAMPLES: i64 = (CHUNK_MS * SAMPLE_RATE as u64 / 1000) as i64;
 
 /// What a Recording starts from.
 pub struct NewRecording<'a> {
@@ -49,6 +51,8 @@ pub struct Writer {
     height: u32,
     bitrate: u64,
     frames: u64,
+    /// The chunks each stream has under their names.
+    taken: [u32; TRACKS + 1],
     /// Chunks every stream has finished.
     chunks: u32,
     /// The first chunk still on disk (the Buffer trims from the oldest end).
@@ -103,12 +107,18 @@ impl Writer {
             tracks.push(Track { encoder, pending: vec![], sent: 0 });
         }
         let sets: Vec<_> = (0..=TRACKS).map(|k| format!("id={k},streams={k}")).collect();
+        // Without a window the muxer keeps an entry per chunk and stream for as long as the Recording runs. With
+        // one it also deletes the files of the chunks that leave it, which is the Buffer's job: so it writes them
+        // under names of its own, and `take_chunks` moves each to the chunk's name long before the muxer, eight
+        // chunks on, deletes what is left under its own.
         let options: ffmpeg::Dictionary = [
             ("seg_duration", "3"),
             ("use_template", "1"),
             ("use_timeline", "0"),
             ("init_seg_name", "init-stream$RepresentationID$.m4s"),
-            ("media_seg_name", "chunk-stream$RepresentationID$-$Number%05d$.m4s"),
+            ("media_seg_name", ".muxed-stream$RepresentationID$-$Number%05d$.m4s"),
+            ("window_size", "1"),
+            ("extra_window_size", "7"),
             ("adaptation_sets", &sets.join(" ")),
         ]
         .into_iter()
@@ -123,6 +133,7 @@ impl Writer {
             height,
             bitrate: new.bitrate,
             frames: 0,
+            taken: [0; TRACKS + 1],
             chunks: 0,
             first: 1,
             codecs: None,
@@ -205,19 +216,42 @@ impl Writer {
             if packet.pts().is_some_and(|pts| pts < 0 || pts >= limit as i64) {
                 continue;
             }
+            // one call can bring many chunks' worth of sound: take them as they come
+            let starts_a_chunk = packet.pts().is_some_and(|pts| pts % CHUNK_SAMPLES < 1024);
             packet.set_stream(k + 1);
             packet.rescale_ts((1, SAMPLE_RATE as i32), tb);
             packet.write_interleaved(&mut self.output)?;
+            if starts_a_chunk {
+                self.take_chunks()?;
+            }
         }
+    }
+
+    /// Moves the chunks the muxer finished to their names, leaving an empty file for the muxer to delete.
+    fn take_chunks(&mut self) -> Result<()> {
+        for (k, taken) in self.taken.iter_mut().enumerate() {
+            loop {
+                let n = *taken + 1;
+                let muxed = self.folder.join(format!(".muxed-stream{k}-{n:05}.m4s"));
+                if !muxed.exists() {
+                    break;
+                }
+                let chunk = self.folder.join(format!("chunk-stream{k}-{n:05}.m4s"));
+                fs::rename(&muxed, &chunk).with_context(|| format!("writing {}", chunk.display()))?;
+                // without it the muxer only logs that it found nothing to delete
+                let _ = fs::File::create(&muxed);
+                *taken = n;
+            }
+        }
+        Ok(())
     }
 
     /// Rewrites `session.mpd` when every stream has finished another chunk.
     fn publish(&mut self) -> Result<()> {
-        let done = (self.chunks + 1..)
-            .take_while(|n| (0..=TRACKS).all(|k| self.folder.join(format!("chunk-stream{k}-{n:05}.m4s")).exists()))
-            .count() as u32;
-        if done > 0 {
-            self.chunks += done;
+        self.take_chunks()?;
+        let done = self.taken.into_iter().min().unwrap_or(0);
+        if done > self.chunks {
+            self.chunks = done;
             self.write_manifest(u64::from(self.chunks) * CHUNK_MS)?;
         }
         Ok(())
@@ -266,6 +300,7 @@ impl Writer {
             self.write_packets(k, end)?;
         }
         self.output.write_trailer()?;
+        self.take_chunks()?;
         if self.frames > 0 {
             self.write_manifest(self.frames * 1000 / u64::from(self.fps))?;
         }
@@ -453,6 +488,47 @@ pub(crate) mod tests {
         assert!(mpd.contains("startNumber=\"2\""), "{mpd}");
         assert!(mpd.contains("<Period id=\"0\" start=\"PT3.0S\">"), "{mpd}");
         assert!(mpd.contains("mediaPresentationDuration=\"PT5.0S\""), "{mpd}");
+    }
+
+    #[test]
+    fn sound_that_arrives_all_at_once_loses_no_chunk() {
+        // 42 s of video, then its sound in one piece: 14 chunks a Track, more than the muxer remembers
+        let dir = tempfile::tempdir().unwrap();
+        let settings =
+            VideoSettings { width: 320, height: 240, fps: FPS, quality: Default::default(), codec: Default::default() };
+        let mut enc = VideoEncoder::open_software("libx265", settings, ffmpeg::format::Pixel::YUV420P).unwrap();
+        let new = NewRecording {
+            version: "0.1.0",
+            appid: 4_000_001,
+            game: "G",
+            fps: FPS,
+            video: enc.parameters(),
+            bitrate: 1,
+        };
+        let mut w = Writer::create(dir.path(), new, || datetime!(2026-12-27 19:30:05 UTC)).unwrap();
+        for n in 0..42 * u64::from(FPS) {
+            let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::YUV420P, 320, 240);
+            for p in 0..3 {
+                frame.data_mut(p).fill(128);
+            }
+            frame.set_pts(Some(n as i64));
+            for packet in enc.encode(&frame).unwrap() {
+                w.write_video(packet).unwrap();
+            }
+        }
+        for packet in enc.finish().unwrap() {
+            w.write_video(packet).unwrap();
+        }
+        let silence = vec![0.0; 42 * SAMPLE_RATE as usize * 2];
+        w.write_audio([silence.as_slice(); TRACKS]).unwrap();
+        let folder = w.finish().unwrap();
+        for k in 0..6 {
+            for n in 1..=14 {
+                let chunk = folder.join(format!("chunk-stream{k}-{n:05}.m4s"));
+                assert!(std::fs::metadata(&chunk).is_ok_and(|m| m.len() > 0), "{}", chunk.display());
+            }
+        }
+        assert!(files(&folder).iter().all(|f| !f.starts_with('.')), "{:?}", files(&folder));
     }
 
     #[test]
