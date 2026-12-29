@@ -18,7 +18,7 @@ use super::now_us;
 use super::protocol::{self, Msg, Received, SLOTS};
 use super::repeats::{self, Repeats};
 use super::ring::Ring;
-use crate::audio::Mixer;
+use crate::audio::{AUDIO_LAG, Mixer};
 use crate::config::{AudioSettings, VideoPrefs, load_clean_mic};
 use crate::encode::{self, DISK_FULL_EXIT, NO_NVENC_EXIT, NoNvenc, VideoEncoder, VideoSettings};
 use crate::game_window::{Picture, Presence};
@@ -31,8 +31,6 @@ pub const FPS: u32 = 60;
 const FIRST_FRAME_WITHIN: Duration = Duration::from_secs(10);
 /// The size from which an allocation gets a mapping of its own. Fixed, glibc no longer raises it as big ones go.
 const MAPPED_ALONE: libc::c_int = 512 * 1024;
-/// How far the Tracks are written behind the video, for the captured audio to arrive.
-const AUDIO_LAG: u64 = SAMPLE_RATE as u64 / 5;
 
 /// What the main process hands a worker.
 pub struct Job {

@@ -5,7 +5,7 @@
 use std::f32::consts::TAU;
 use std::ops::Range;
 
-use nightcap::audio::{Mixer, Track};
+use nightcap::audio::{AUDIO_LAG, Mixer, Track};
 
 const RATE: usize = 48_000;
 /// 10 ms: a piece as the captures deliver it, and what the levels are judged in.
@@ -327,6 +327,74 @@ fn without_a_mic_its_track_is_silent() {
     let [_, _, mic, _, _] = mixer.take_until(RATE as u64 / 2);
     assert_eq!(mic.len(), RATE);
     assert!(mic.iter().all(|&v| v == 0.0));
+}
+
+/// A Recording as the workers make it, of `said` on the Mic and on the Game Track: in 10 ms pieces, the n-th
+/// stamped `stamp(n)` samples after the start and arriving `late` samples after its place. The Game and the
+/// Mic Track's left sides.
+fn record_live(clean_mic: bool, said: &[f32], late: usize, stamp: impl Fn(usize) -> usize) -> (Vec<f32>, Vec<f32>) {
+    let mut mixer = Mixer::new(clean_mic);
+    let (mut game, mut mic) = (Vec::new(), Vec::new());
+    let mut take = |mixer: &mut Mixer, until: u64| {
+        let [_, g, m, _, _] = mixer.take_until(until);
+        game.extend(g);
+        mic.extend(m);
+    };
+    let pieces = stereo(said);
+    let mut arriving = pieces.chunks(FRAME * 2).enumerate().peekable();
+    for now in (0..said.len() + late).step_by(FRAME) {
+        while let Some((n, piece)) = arriving.next_if(|(n, _)| n * FRAME + late <= now) {
+            let at_us = (stamp(n) * 1_000_000).div_ceil(RATE) as i64;
+            for track in [Track::Game, Track::Mic] {
+                mixer.push(track, 0, at_us, piece);
+            }
+        }
+        take(&mut mixer, (now as u64).saturating_sub(AUDIO_LAG));
+    }
+    take(&mut mixer, said.len() as u64);
+    (left(&game), left(&mic))
+}
+
+#[test]
+fn after_a_stall_and_with_a_drifting_clock_the_mic_stays_in_step_with_the_other_tracks() {
+    let voice = scene().voice;
+    let voice = &voice[..30 * RATE];
+    // two pieces stamped 43 ms late after a stall and the rest on time again, on a clock 200 ppm fast or slow
+    for ppm in [-200i64, 200] {
+        let stamp = |n: usize| {
+            let at = (n * FRAME) as i64;
+            (at + at * ppm / 1_000_000) as usize + if n == 500 || n == 501 { 2064 } else { 0 }
+        };
+        for clean_mic in [false, true] {
+            let (game, mic) = record_live(clean_mic, voice, FRAME, stamp);
+            if !clean_mic {
+                assert!(mic == game, "{ppm} ppm");
+                continue;
+            }
+            // while the sound is drawn back after the stall, and long after
+            for from in [6, 26] {
+                let judged = from * RATE..(from + 3) * RATE;
+                assert_eq!(offset(&game[judged.clone()], &mic[judged.clone()]), 0, "{ppm} ppm, from {from} s");
+                // and the 43 ms are made up for
+                if from == 26 {
+                    let behind = offset(&voice[judged.clone()], &mic[judged]);
+                    assert!(behind.abs() <= 600, "{behind} samples, {ppm} ppm, from {from} s");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_piece_that_comes_200_ms_late_is_recorded_with_cleaning_on_too() {
+    let voice = scene().voice;
+    let voice = &voice[..6 * RATE];
+    for clean_mic in [false, true] {
+        let (game, mic) = record_live(clean_mic, voice, RATE / 5, |n| n * FRAME);
+        let judged = RATE..5 * RATE;
+        assert!(db(&mic[judged.clone()]) > -45.0, "cleaning {clean_mic}: {} dB", db(&mic[judged.clone()]));
+        assert_eq!(offset(&game[judged.clone()], &mic[judged]), 0, "cleaning {clean_mic}");
+    }
 }
 
 #[test]

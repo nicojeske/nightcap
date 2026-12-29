@@ -49,6 +49,10 @@ pub fn voice_apps_among(playing: &[String], voice_apps: &[String]) -> Vec<String
     playing.iter().filter(|p| is_voice_app([p.as_str()], voice_apps)).cloned().collect()
 }
 
+/// How far behind the video the workers take the Tracks, for the captured audio to arrive: 200 ms, and what the
+/// cleaning reads the mic ahead of the other Tracks (up to 30 ms), so that it has the same 200 ms.
+pub const AUDIO_LAG: u64 = SAMPLE_RATE as u64 / 5 + (DELAY + FRAME) as u64;
+
 /// The largest sample the cleaning takes in.
 const MOST_CLEANED: f32 = 16.0;
 

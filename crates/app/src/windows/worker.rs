@@ -21,7 +21,7 @@ use super::capture::WindowCapture;
 use super::frames::Frames;
 use super::tracks::Captures;
 use super::{now_us, window};
-use crate::audio::Mixer;
+use crate::audio::{AUDIO_LAG, Mixer};
 use crate::config::{AudioSettings, VideoPrefs, load_clean_mic};
 use crate::encode::VideoSettings;
 use crate::game_window::{Picture, Presence};
@@ -30,8 +30,6 @@ use crate::recording::writer::{NewRecording, SAMPLE_RATE, Writer};
 use crate::report::Report;
 
 pub const FPS: u32 = 60;
-/// How far the Tracks are written behind the video, for the captured audio to arrive.
-const AUDIO_LAG: u64 = SAMPLE_RATE as u64 / 5;
 
 /// What the main process hands a worker.
 pub struct Job {
