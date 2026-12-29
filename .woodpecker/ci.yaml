@@ -83,6 +83,8 @@ steps:
     environment:
       CARGO_HOME: /woodpecker/cargo-home
       CARGO_TARGET_DIR: target/windows
+      # compiling the `windows` crate beside many others runs over the step's 6Gi
+      CARGO_BUILD_JOBS: "2"
       FFMPEG_DIR: /opt/ffmpeg/win64
     commands:
       - cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu --frozen -- -D warnings
