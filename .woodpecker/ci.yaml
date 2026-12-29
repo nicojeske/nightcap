@@ -18,6 +18,8 @@ steps:
     environment: &cargo
       # On the shared workspace volume, so the crate cache survives between steps.
       CARGO_HOME: /woodpecker/cargo-home
+      # cargo starts a job per core, and the nodes have 32: too many for a step's 6Gi.
+      CARGO_BUILD_JOBS: "4"
     commands:
       - cargo fetch --locked
 
