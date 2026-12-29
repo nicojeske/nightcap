@@ -1,6 +1,6 @@
 [package]
 name = "nightcap"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 description = "Records Steam games in the background"
 edition.workspace = true
 license.workspace = true
