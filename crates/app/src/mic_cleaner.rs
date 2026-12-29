@@ -88,7 +88,8 @@ impl Cleaner {
     }
 
     /// The next frame of the mic goes in; the cleaned frame from [`DELAY`] samples earlier comes out. The
-    /// samples have to be finite: the state would carry a bad one along.
+    /// samples have to be finite and not far over full scale: the state would carry a bad one
+    /// along, and RNNoise's sums overflow on a huge one.
     pub fn process(&mut self, frame: &[f32; FRAME]) -> [f32; FRAME] {
         // RNNoise works on the 16-bit scale
         let scaled = frame.map(|v| v * 32768.0);

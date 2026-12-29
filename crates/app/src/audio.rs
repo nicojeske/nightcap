@@ -49,6 +49,9 @@ pub fn voice_apps_among(playing: &[String], voice_apps: &[String]) -> Vec<String
     playing.iter().filter(|p| is_voice_app([p.as_str()], voice_apps)).cloned().collect()
 }
 
+/// The largest sample the cleaning takes in.
+const MOST_CLEANED: f32 = 16.0;
+
 /// The four Tracks of one Recording and their Mix. A Track may have several sources (each with its own
 /// timing), which are added up; a Track without any is silent. The Mic track is cleaned if wanted, after its
 /// sources are added up and before the Mix is made.
@@ -147,9 +150,10 @@ impl Cleaning {
             for (_, timeline) in sources.iter_mut().filter(|((track, _), _)| *track == Track::Mic) {
                 add(&mut stereo, timeline.take_until(self.taken));
             }
-            // one bad sample would stay in the cleaning's state
-            let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
-            let mono = std::array::from_fn(|i| (finite(stereo[2 * i]) + finite(stereo[2 * i + 1])) / 2.0);
+            // one bad sample would stay in the cleaning's state, and a huge one overflows its sums: bounded far
+            // over full scale (+24 dB), so that a mic somewhat over it goes in as it is
+            let sane = |v: f32| if v.is_finite() { v.clamp(-MOST_CLEANED, MOST_CLEANED) } else { 0.0 };
+            let mono = std::array::from_fn(|i| (sane(stereo[2 * i]) + sane(stereo[2 * i + 1])) / 2.0);
             let clean = self.cleaner.process(&mono);
             let early = self.early.min(FRAME);
             self.early -= early;

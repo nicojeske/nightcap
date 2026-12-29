@@ -263,7 +263,7 @@ fn a_tone_rnnoise_deletes_is_still_there() {
 fn with_cleaning_off_the_mic_is_exactly_as_delivered() {
     let mut noise = Noise(3);
     let mut mic = noise.at(-20.0, 2 * RATE);
-    (mic[10], mic[11]) = (f32::INFINITY, -1.5);
+    (mic[10], mic[11], mic[12]) = (f32::INFINITY, -1.5, 1e20);
     let [mix, _, out, _, _] = record(&mut Mixer::new(false), &mic, 0..0);
     assert_eq!(out, mic);
     assert_eq!(mix, mic);
@@ -319,6 +319,18 @@ fn a_sample_that_is_no_number_spoils_nothing_after_it() {
     let out = cleaned(&raw);
     assert!(out.iter().all(|v| v.is_finite()));
     assert!(db(&out[5 * RATE..]) > -40.0, "{}", db(&out[5 * RATE..]));
+}
+
+#[test]
+fn a_sample_far_over_full_scale_spoils_nothing_after_it() {
+    let scene = scene();
+    for huge in [1e17, 1e20, f32::MAX] {
+        let mut raw = scene.raw[..10 * RATE].to_vec();
+        raw[RATE] = huge;
+        let out = cleaned(&raw);
+        assert!(out.iter().all(|v| v.is_finite()), "{huge}");
+        assert!(db(&out[5 * RATE..]) > -40.0, "{huge}: {}", db(&out[5 * RATE..]));
+    }
 }
 
 /// The takes of the owner's mic, which are voices: they are only on the owner's PC and never in the repo.
