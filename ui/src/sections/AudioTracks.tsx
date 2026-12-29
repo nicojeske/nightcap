@@ -2,8 +2,27 @@ import { useEffect, useState } from "react";
 import { api, type Audio, type Devices } from "../api";
 import { addApp, offered, removeApp } from "../model";
 
+export function MicCleaning({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <>
+      <div className="field">
+        <label className="choice">
+          <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} />
+          Clean up the microphone
+        </label>
+      </div>
+      <div className="muted">
+        Removes background noise, softens keyboard and mouse clicks and evens out your volume. Turn it off if other
+        software already does this, such as NVIDIA Broadcast or EasyEffects.
+      </div>
+    </>
+  );
+}
+
 export function AudioTracks() {
   const [audio, setAudio] = useState<Audio | null>(null);
+  // saved on its own: the other audio settings leave it as the file has it
+  const [clean, setClean] = useState<boolean | null>(null);
   const [devices, setDevices] = useState<Devices>({ mics: [], apps: [] });
   const [adding, setAdding] = useState(false);
   const [typed, setTyped] = useState("");
@@ -12,6 +31,7 @@ export function AudioTracks() {
   const look = () => api.audioDevices().then(setDevices, (e) => setError(String(e)));
   useEffect(() => {
     api.audio().then(setAudio, (e) => setError(String(e)));
+    api.cleanMic().then(setClean, (e) => setError(String(e)));
     api.audioDevices().then(setDevices, (e) => setError(String(e)));
   }, []);
 
@@ -19,6 +39,13 @@ export function AudioTracks() {
     setError(null);
     api.setAudio(next).then(
       () => setAudio(next),
+      (e) => setError(String(e)),
+    );
+  };
+  const saveClean = (next: boolean) => {
+    setError(null);
+    api.setCleanMic(next).then(
+      () => setClean(next),
       (e) => setError(String(e)),
     );
   };
@@ -61,6 +88,7 @@ export function AudioTracks() {
                     <option value={audio.mic}>{audio.mic} (not connected)</option>
                   )}
                 </select>
+                {clean !== null && <MicCleaning on={clean} onChange={saveClean} />}
               </td>
             </tr>
             <tr>

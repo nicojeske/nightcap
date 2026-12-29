@@ -54,7 +54,7 @@ impl AudioSettings {
 /// Whether the settings file's text (`{}` if there is none) says to clean the mic (`clean_mic`).
 pub fn clean_mic(settings: &str) -> Result<bool> {
     let settings: Settings = serde_json::from_str(settings).context("the settings file")?;
-    Ok(settings.clean_mic.is_some_and(|v| v == true))
+    Ok(settings.clean_mic.is_none_or(|v| v != false))
 }
 
 /// [`clean_mic`] of this user's settings file.
@@ -294,10 +294,11 @@ mod tests {
     }
 
     #[test]
-    fn the_mic_is_cleaned_only_when_the_file_says_true() {
-        assert!(!clean_mic("{}").unwrap());
+    fn the_mic_is_cleaned_unless_the_file_says_false() {
+        assert!(clean_mic("{}").unwrap());
         assert!(clean_mic(r#"{"clean_mic": true}"#).unwrap());
         assert!(!clean_mic(r#"{"clean_mic": false}"#).unwrap());
-        assert!(!clean_mic(r#"{"clean_mic": "yes"}"#).unwrap());
+        // a value this version doesn't know means the default
+        assert!(clean_mic(r#"{"clean_mic": "no"}"#).unwrap());
     }
 }

@@ -34,6 +34,8 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + '
         set_video,
         audio,
         set_audio,
+        clean_mic,
+        set_clean_mic,
         audio_devices,
         games,
         set_skipped,
@@ -219,6 +221,19 @@ fn audio(shell: State<Shell>) -> Result<AudioSettings, String> {
 #[tauri::command]
 fn set_audio(shell: State<Shell>, audio: AudioSettings) -> Result<(), String> {
     settings::save_audio(&shell.files.settings, &audio).map_err(|e| {
+        log::error!("can't save the settings: {e:#}");
+        format!("{e:#}")
+    })
+}
+
+#[tauri::command]
+fn clean_mic(shell: State<Shell>) -> Result<bool, String> {
+    settings::load_clean_mic(&shell.files.settings).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn set_clean_mic(shell: State<Shell>, clean: bool) -> Result<(), String> {
+    settings::save_clean_mic(&shell.files.settings, clean).map_err(|e| {
         log::error!("can't save the settings: {e:#}");
         format!("{e:#}")
     })

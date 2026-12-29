@@ -17,8 +17,8 @@
 //! - `checklist_done`: the first-run checklist was closed with Done. Absent: it is shown.
 //! - `mic`: the microphone for the Mic Track, as the sound system names the device (PipeWire's
 //!   `node.name`; on Windows the endpoint's id, or its name). Absent or null: the system's default.
-//! - `clean_mic`: whether the Mic track is cleaned (noise down, level evened out, ADR 0005). Absent: false, the
-//!   mic as delivered.
+//! - `clean_mic`: whether the Mic track is cleaned (noise down, level evened out, ADR 0005). Absent: true;
+//!   false: the mic as delivered. Only its switch in the window writes it.
 //!
 //! - `beta_updates`: the Beta updates switch. Absent: false.
 //! - `update_notified`: the newest version a notification was shown for.
@@ -55,6 +55,18 @@ pub fn save_video(path: &Path, video: &VideoPrefs) -> Result<()> {
 /// The Audio tracks settings in the file at `path` (the defaults without one), read as a Recording reads them.
 pub fn load_audio(path: &Path) -> Result<AudioSettings> {
     AudioSettings::new(&read_or_empty(path)?).with_context(|| format!("reading {}", path.display()))
+}
+
+/// Whether the file at `path` says to clean the mic, read as a Recording reads it.
+pub fn load_clean_mic(path: &Path) -> Result<bool> {
+    crate::config::clean_mic(&read_or_empty(path)?).with_context(|| format!("reading {}", path.display()))
+}
+
+pub fn save_clean_mic(path: &Path, clean: bool) -> Result<()> {
+    change(path, |settings| {
+        settings.insert("clean_mic".into(), clean.into());
+        Ok(())
+    })
 }
 
 /// The Skipped games in the file at `path`.
@@ -316,12 +328,30 @@ mod tests {
     }
 
     #[test]
+    fn the_mic_cleaning_is_on_until_switched_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert!(load_clean_mic(&path).unwrap());
+        save_clean_mic(&path, false).unwrap();
+        assert!(!load_clean_mic(&path).unwrap());
+        save_clean_mic(&path, true).unwrap();
+        assert!(load_clean_mic(&path).unwrap());
+    }
+
+    #[test]
     fn saving_the_audio_settings_leaves_the_mic_cleaning_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        std::fs::write(&path, r#"{"clean_mic": true}"#).unwrap();
-        save_audio(&path, &AudioSettings { voice_apps: vec![], mic: None }).unwrap();
-        assert!(crate::config::clean_mic(&std::fs::read_to_string(&path).unwrap()).unwrap());
+        let change_mic_and_voice_apps = || {
+            save_audio(&path, &AudioSettings { voice_apps: vec!["vesktop".into()], mic: Some("m".into()) }).unwrap();
+            save_audio(&path, &AudioSettings { voice_apps: vec![], mic: None }).unwrap();
+        };
+        // never switched: the key stays out
+        change_mic_and_voice_apps();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("clean_mic"));
+        save_clean_mic(&path, false).unwrap();
+        change_mic_and_voice_apps();
+        assert!(!load_clean_mic(&path).unwrap());
     }
 
     #[test]
