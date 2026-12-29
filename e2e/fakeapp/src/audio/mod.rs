@@ -1,5 +1,6 @@
 //! Each role's tone, played through the platform's normal audio API and locked to the same
 //! clock (T0) as the game role's frames, or written to a WAV file.
+use std::collections::VecDeque;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -54,16 +55,56 @@ fn fill(role: &Role, buf: &mut Vec<f32>, first: u64, offset_s: f64) {
     }
 }
 
+/// How many checks in a row must be off the same way before the sound is moved: 2 s of them.
+const CHECKS: usize = 20;
+
+/// Decides when to move the sound back in line with the clock. The latency an audio server reports
+/// swings by tens of ms for seconds after an underrun: moving on two readings left the sound some
+/// 35 ms early, and 190 ms after a longer stall, for good. So it moves only once every reading of
+/// the last 2 s is off the same way, by the smallest of them, and in either direction.
+struct Resync {
+    /// How far off the sound may stay (s).
+    within: f64,
+    seen: VecDeque<f64>,
+}
+
+impl Resync {
+    fn new(within: f64) -> Self {
+        Resync { within, seen: VecDeque::new() }
+    }
+
+    /// Takes how late the sound is now (s, negative: early) and returns how far to move it forward
+    /// (negative: back).
+    fn check(&mut self, late: f64) -> Option<f64> {
+        self.seen.push_back(late);
+        if self.seen.len() > CHECKS {
+            self.seen.pop_front();
+        }
+        if self.seen.len() < CHECKS {
+            return None;
+        }
+        let min = self.seen.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = self.seen.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let by = if min > self.within {
+            min
+        } else if max < -self.within {
+            max
+        } else {
+            return None;
+        };
+        self.seen.clear();
+        Some(by)
+    }
+}
+
 /// Plays the role's tone until `until` or `stop`. The first 10 ms are silence; from the
 /// latency reported after them, sample n is heard at P0 + n/rate and carries the pattern at
 /// that time since `t0`, so the tone lines up with the frames drawn at the same moment.
 ///
 /// If the stream underruns (a starved host or VM), later samples are heard later than that: one
 /// stall shifted the sound by over half a second for the rest of a run. So every 100 ms it checks
-/// when the last queued sample will be heard, and late twice in a row it skips ahead by the smaller
-/// lateness: the pulse in flight is cut, but the tone stays locked to the clock. "Late" is 30 ms on
-/// Linux and 150 ms on Windows, where the VM's buffer padding jitters by tens of ms (at 30 ms it cut
-/// hundreds of pulses in one run).
+/// when the last queued sample will be heard, and steps back in line as [`Resync`] says: skipping
+/// ahead if it is late (the pulse in flight is cut), pausing if it is early.
 pub fn play(
     role: &Role,
     sink: &mut dyn Sink,
@@ -79,8 +120,8 @@ pub fn play(
     let p0 = heard_last.checked_sub(Duration::from_secs_f64(n as f64 / rate)).unwrap_or(t0);
     let offset_s = p0.saturating_duration_since(t0).as_secs_f64();
     eprintln!("fakeapp: audio sample 0 at t={:.1} ms", offset_s * 1000.0);
-    let late_after = Duration::from_millis(if cfg!(windows) { 150 } else { 30 });
-    let (mut chunks, mut was_late) = (0u32, None::<Duration>);
+    let mut resync = Resync::new(if cfg!(windows) { 0.150 } else { 0.015 });
+    let mut chunks = 0u32;
     while !stop.load(Ordering::Relaxed) && until.is_none_or(|u| Instant::now() < u) {
         fill(role, &mut buf, n, offset_s);
         sink.write(&buf)?;
@@ -89,17 +130,16 @@ pub fn play(
         if chunks.is_multiple_of(10) {
             let heard = Instant::now() + sink.latency()?;
             let due = p0 + Duration::from_secs_f64(n as f64 / rate);
-            let late = heard.checked_duration_since(due).filter(|l| *l > late_after);
-            if let (Some(now), Some(before)) = (late, was_late) {
-                let skip = now.min(before);
-                n += (skip.as_secs_f64() * rate).round() as u64;
-                eprintln!(
-                    "fakeapp: audio {:.0} ms behind the clock (an underrun): skipped ahead",
-                    skip.as_secs_f64() * 1e3
-                );
-                was_late = None;
+            let late =
+                heard.saturating_duration_since(due).as_secs_f64() - due.saturating_duration_since(heard).as_secs_f64();
+            let Some(by) = resync.check(late) else { continue };
+            let samples = (by.abs() * rate).round() as u64;
+            if by > 0.0 {
+                n += samples;
+                eprintln!("fakeapp: audio {:.0} ms behind the clock (an underrun): skipped ahead", by * 1e3);
             } else {
-                was_late = late;
+                sink.write(&vec![0.0; samples as usize * ch])?;
+                eprintln!("fakeapp: audio {:.0} ms ahead of the clock: paused", -by * 1e3);
             }
         }
     }
@@ -131,4 +171,32 @@ pub fn write_wav(role: &Role, seconds: f64, path: &Path) -> Result<()> {
         }
     }
     std::fs::File::create(path).and_then(|mut f| f.write_all(&out)).with_context(|| format!("write {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `resync` does about each of `late` (ms), one check each.
+    fn moves(resync: &mut Resync, late: impl IntoIterator<Item = f64>) -> Vec<f64> {
+        late.into_iter().filter_map(|l| resync.check(l / 1e3)).map(|by| (by * 1e3).round()).collect()
+    }
+
+    #[test]
+    fn a_swinging_latency_reading_moves_nothing() {
+        // as measured after an underrun: the reading ramps past 30 ms and falls back
+        let readings = [14., 18., 21., 24., 27., 29., 31., 32., 7., 15., 24., 28., 26., 15., 8., 9., -13., -22., 9.];
+        let mut r = Resync::new(0.015);
+        assert_eq!(moves(&mut r, readings.into_iter().cycle().take(100)), Vec::<f64>::new());
+    }
+
+    #[test]
+    fn a_lasting_offset_is_corrected_either_way() {
+        let mut r = Resync::new(0.015);
+        assert_eq!(moves(&mut r, [127.; CHECKS - 1]), Vec::<f64>::new());
+        assert_eq!(moves(&mut r, [126.]), [126.]);
+        // moved too far: back again, once the old readings are gone
+        assert_eq!(moves(&mut r, (0..CHECKS).map(|i| if i == 3 { -40. } else { -35. })), [-35.]);
+        assert_eq!(moves(&mut r, [-4.; 3 * CHECKS]), Vec::<f64>::new());
+    }
 }

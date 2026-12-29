@@ -184,6 +184,7 @@ def stubbed(tmp_path, platform="linux", frames=None, game_ms=None, fps=60, tones
     ev.__dict__["recording"] = object()  # cached_property: the stub stands in for a Recording
     ev.__dict__["video"] = (np.arange(n) / fps, codes)
     ev.__dict__["tones"] = tones or {}
+    ev.__dict__["audio_starts"] = {1: 0.0, 2: 0.0}
     ev.__dict__["frames"] = log
     return ev
 
@@ -271,6 +272,18 @@ def test_continuity_is_judged_on_the_mix_without_tracks(tmp_path):
     assert checks.continuity(mix_only(tmp_path, {1: heard | {"voice": tone("voice", bad=1)}})).status == "fail"
     missing = checks.continuity(mix_only(tmp_path, {1: {"game": tone("game"), "other": tone("other")}}))
     assert missing.status == "fail" and "voice" in missing.summary
+
+
+def test_av_sync_counts_from_where_trimmed_audio_starts(tmp_path):
+    n = 600
+    t_ms = np.arange(n) * 1000 / 60
+    ev = stubbed(tmp_path, frames=np.arange(n), game_ms=1000 + t_ms, tones={2: {"game": tone("game", 0.0)}})
+    # the video starts at 3 s, the audio at its first AAC frame there, 8 ms later: a pulse 992 ms into the track
+    # is in step with the picture
+    ev.__dict__["video"] = (3 + ev.video[0], ev.video[1])
+    ev.__dict__["audio_starts"] = {2: 3.008}
+    ev.__dict__["tones"] = {2: {"game": tone("game", 992.0)}}
+    assert checks.sync(ev).details["audio_lag_ms"] == pytest.approx(0, abs=1)
 
 
 def test_av_sync_is_judged_against_the_mix_without_tracks(tmp_path):
