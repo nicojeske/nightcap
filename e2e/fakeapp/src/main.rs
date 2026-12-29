@@ -50,6 +50,14 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Play a WAV file (48 kHz stereo 16-bit) once, e.g. speech into a virtual cable's input.
+    Play {
+        #[arg(long)]
+        file: PathBuf,
+        /// Playback device, as for a run; default: the default one.
+        #[arg(long)]
+        device: Option<String>,
+    },
 }
 
 #[derive(Args)]
@@ -204,6 +212,11 @@ fn real_main() -> Result<i32> {
         }
         Some(Cmd::Tone { role, seconds, out }) => {
             audio::write_wav(CONTRACT.role(role.key()), seconds, &out)?;
+            Ok(0)
+        }
+        Some(Cmd::Play { file, device }) => {
+            let stream = audio::Stream { app: "fakeapp", stream: "fakeapp play", device: device.as_deref() };
+            audio::play_wav(&file, audio::open(&stream)?.as_mut(), &AtomicBool::new(false))?;
             Ok(0)
         }
         None => run(cli.run),

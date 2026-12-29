@@ -38,9 +38,11 @@ SCENARIO_GAME = FakeGame(4000003, "Nightcap Window Game", "NightcapWindowGame")
 SECOND_GAME = FakeGame(4000004, "Nightcap Second Game", "NightcapSecondGame")
 # The Game the supervision checks break Nightcap under, so their Recordings are apart from the others'
 CRASH_GAME = FakeGame(4000005, "Nightcap Crash Game", "NightcapCrashGame")
+# The Game of the short Recording that has the mic cleaning on (features/mic_cleaning.py)
+MIC_GAME = FakeGame(4000006, "Nightcap Mic Game", "NightcapMicGame")
 SKIPPED_GAME = FakeGame(4000031, "Nightcap Skipped Game", "NightcapSkippedGame")
 SKIPPABLE_GAME = FakeGame(4000032, "Nightcap Skippable Game", "NightcapSkippableGame")
-FAKE_GAMES = [FAKE_GAME, FAKE_GAME32, SCENARIO_GAME, SECOND_GAME, CRASH_GAME]
+FAKE_GAMES = [FAKE_GAME, FAKE_GAME32, SCENARIO_GAME, SECOND_GAME, CRASH_GAME, MIC_GAME]
 
 
 # A disk of its own that is nearly full: just over Nightcap's floor of 10 GB free (features/buffer.py).

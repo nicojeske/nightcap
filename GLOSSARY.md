@@ -39,7 +39,7 @@ The **Track** with the sound of the **Game** being recorded.
 _Avoid_: Game audio
 
 **Mic track**:
-The **Track** with the user's own microphone.
+The **Track** with the user's own microphone, by default cleaned: noise and clicks reduced, the volume evened out.
 _Avoid_: Voice (that is the **Voice track**)
 
 **Voice track**:

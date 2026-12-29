@@ -1,12 +1,12 @@
 //! Each role's tone, played through the platform's normal audio API and locked to the same
-//! clock (T0) as the game role's frames, or written to a WAV file.
+//! clock (T0) as the game role's frames, or written to a WAV file. Also plays a WAV file (speech for the mic).
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
 use crate::contract::{self, CONTRACT, Role};
 
@@ -106,6 +106,38 @@ pub fn play(
     Ok(())
 }
 
+/// Plays a WAV file in the contract's format (16-bit PCM, 48 kHz stereo, a plain 44-byte header, as Python's
+/// `wave` writes it) until it ends or `stop`.
+pub fn play_wav(path: &Path, sink: &mut dyn Sink, stop: &AtomicBool) -> Result<()> {
+    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let samples = wav_samples(&bytes).with_context(|| format!("{}", path.display()))?;
+    let ch = CONTRACT.audio.channels as usize;
+    for chunk in samples.chunks(CHUNK * ch) {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        sink.write(chunk)?;
+    }
+    // what is still queued
+    std::thread::sleep(sink.latency()?);
+    Ok(())
+}
+
+fn wav_samples(bytes: &[u8]) -> Result<Vec<f32>> {
+    let (rate, ch) = (CONTRACT.audio.sample_rate, CONTRACT.audio.channels);
+    let header = bytes.get(..44).context("too short for a WAV")?;
+    let le16 = |at: usize| u16::from_le_bytes([header[at], header[at + 1]]);
+    let le32 = |at: usize| u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
+    ensure!(
+        &header[..4] == b"RIFF"
+            && &header[8..16] == b"WAVEfmt "
+            && &header[36..40] == b"data"
+            && (le16(20), le16(22), le32(24), le16(34)) == (1, ch, rate, 16),
+        "not a 16-bit PCM WAV of {ch} channels at {rate} Hz"
+    );
+    Ok(bytes[44..].as_chunks::<2>().0.iter().map(|&b| f32::from(i16::from_le_bytes(b)) / 32768.0).collect())
+}
+
 /// Writes `seconds` of the role's tone, from t = 0, as a 16-bit PCM WAV.
 pub fn write_wav(role: &Role, seconds: f64, path: &Path) -> Result<()> {
     let (rate, ch) = (CONTRACT.audio.sample_rate, CONTRACT.audio.channels);
@@ -131,4 +163,24 @@ pub fn write_wav(role: &Role, seconds: f64, path: &Path) -> Result<()> {
         }
     }
     std::fs::File::create(path).and_then(|mut f| f.write_all(&out)).with_context(|| format!("write {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wav_is_read_back_as_written() {
+        let role = CONTRACT.role("mic");
+        let path = std::env::temp_dir().join(format!("fakeapp-play-{}.wav", std::process::id()));
+        write_wav(role, 1.0, &path).unwrap();
+        let samples = wav_samples(&std::fs::read(&path).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        let samples = samples.unwrap();
+        assert_eq!(samples.len(), 2 * CONTRACT.audio.sample_rate as usize);
+        // the mic's pulse starts 750 ms into each second
+        assert!(samples[..2 * 36_000].iter().all(|&v| v == 0.0));
+        assert!(samples[2 * 36_000..].iter().any(|&v| v.abs() > 0.2));
+        assert!(wav_samples(b"RIFF").is_err());
+    }
 }

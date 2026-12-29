@@ -9,6 +9,7 @@ fakeapp [--role game|voice|other|mic] [--duration S] [--size WxH] [--fps N] [--f
 fakeapp contract                                        # print contract.json
 fakeapp frame --frame N [--time-ms T] [--size WxH] --out f.pgm   # one game frame, drawn on the CPU
 fakeapp tone --role R --seconds S --out f.wav           # a role's tone from t = 0 (feeds a virtual mic)
+fakeapp play --file f.wav [--device NAME]                # a 48 kHz stereo 16-bit WAV, once (speech for the mic)
 ```
 
 The `audio` feature (on by default) plays the tones. `--no-default-features` builds a fakeapp that only draws and needs no PulseAudio library, for the 32-bit Game (`--target i686-unknown-linux-gnu`); it runs with `--no-audio` only.

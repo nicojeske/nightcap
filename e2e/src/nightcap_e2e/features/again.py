@@ -32,6 +32,24 @@ def recordings(r) -> list[str]:
     return sorted(p.name for p in root.glob("video/bg_*")) if root else []
 
 
+def settings_file(r, text: str | None = None) -> str:
+    """Nightcap's settings file: written if `text` is given, and what it held before."""
+    if r.platform == "windows":
+        from ..nightcap import GUEST_ROAMING
+        from ..vm import write_files_script
+
+        path = f"{GUEST_ROAMING}\\Nightcap\\settings.json"
+        before = r.vm.ps(f"if (Test-Path '{path}') {{ Get-Content -Raw '{path}' }}").stdout
+        if text is not None:
+            r.vm.ps(write_files_script({path: text.encode()}))
+        return before
+    file = r.session.home / ".config/nightcap/settings.json"
+    before = file.read_text() if file.exists() else ""
+    if text is not None:
+        file.write_text(text)
+    return before
+
+
 @contextlib.contextmanager
 def running_game(s, appid: int, *cmd: str, **kw) -> Iterator:
     """A fake Steam launch whose Game is gone when the block ends: one left running after a scenario broke

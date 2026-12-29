@@ -20,13 +20,14 @@ from pathlib import Path
 from ..checks import Evidence, Result, check, fail, ok, skip
 from ..home import ACCOUNT, SKIPPABLE_GAME, SKIPPED_GAME, STEAM, FakeGame, acf, localconfig
 from ..recording import probe
+from . import again
 
 WARNING = "Steam recording is still on"
 SKIPPED_S = 12
 SKIPPABLE_S = 30
 SKIP_AFTER_S = 6  # into the Recording
 ENDS_WITHIN_S = 5
-SETTINGS = json.dumps({"skipped_games": [SKIPPED_GAME.appid]}, indent=2) + "\n"
+SETTINGS = {"skipped_games": [SKIPPED_GAME.appid]}
 CONNECTED = "a layer connected"
 
 
@@ -44,25 +45,28 @@ def _prepare(r) -> None:
             shutil.copy2(home / Path(r.app).relative_to(r.session.inside_home), folder / "fakeapp")
         (steam / config).parent.mkdir(parents=True, exist_ok=True)
         (steam / config).write_text(localconfig("1"))
-        settings = home / ".config/nightcap/settings.json"
-        settings.parent.mkdir(parents=True, exist_ok=True)
-        settings.write_text(SETTINGS)
+        _add_settings(r)
         return
 
-    from ..nightcap import GUEST_ROAMING
     from ..vm import GUEST_DIR, STEAM_DIR, ps_quote, write_files_script
 
     files = {
         rf"{STEAM_DIR}\steamapps\appmanifest_{g.appid}.acf": acf(g).encode() for g in (SKIPPED_GAME, SKIPPABLE_GAME)
     }
     files[rf"{STEAM_DIR}\{config.replace('/', chr(92))}"] = localconfig("1").encode()
-    files[rf"{GUEST_ROAMING}\Nightcap\settings.json"] = SETTINGS.encode()
     script = write_files_script(files)
     for game in (SKIPPED_GAME, SKIPPABLE_GAME):
         folder = rf"{STEAM_DIR}\steamapps\common\{game.installdir}"
         script += f"\nNew-Item -ItemType Directory -Force {ps_quote(folder)} | Out-Null"
         script += f"\nCopy-Item '{GUEST_DIR}\\apps\\fakeapp.exe' {ps_quote(folder + chr(92) + 'fakeapp.exe')}"
     r.vm.ps(script)
+    _add_settings(r)
+
+
+def _add_settings(r) -> None:
+    """SETTINGS, beside what other checks have put into the file."""
+    settings = json.loads(again.settings_file(r) or "{}") | SETTINGS
+    again.settings_file(r, json.dumps(settings, indent=2) + "\n")
 
 
 def _warnings(status: dict) -> list[str]:

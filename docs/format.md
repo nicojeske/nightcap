@@ -65,6 +65,7 @@ A Recording always has these six streams, each in its own init segment and chunk
 
 - **Video:** HEVC with the `hev1` sample entry (never `hvc1`), or AV1 (`av01`). H.264 (`avc1`) comes only from e2e builds. The Game window's own size, 60 frames per second (constant), SDR BT.709 8-bit.
 - **Every Track** (streams 1 to 5): AAC-LC, 48 kHz, stereo, 128 kbit/s. A Track whose source is absent holds silence; it is never left out.
+- The **Mic** Track is cleaned (noise and clicks reduced, the volume evened out) unless the user turned that off. Nothing in the Recording says which, and both sides of a cleaned Mic Track are the same.
 - The **Mix** is the other four Tracks mixed together.
 
 ## Chunks
